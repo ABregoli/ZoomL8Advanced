@@ -470,6 +470,18 @@ static void testLatencyMeasurement() {
     }
     CHECK(ls == zl8::AudioEngine::LatencyState::TimedOut);
     CHECK(!rig.e.startLatencyMeasurement(9, 0, err)); // uscita inesistente
+    {
+        // Avvio hardware fallito (dispositivo inesistente): nessuna misura accettata.
+        zl8::AudioEngine hw;
+        hw.prepare(48000, 512, 2, 2); // canali rimasti da una preparazione precedente
+        zl8::AudioSettings hs;
+        hs.demoMode = false;
+        hs.api = "auto";
+        hs.inputDevice = hs.outputDevice = "ZL8-dispositivo-inesistente-xyz";
+        std::string herr;
+        CHECK(!hw.start(hs, herr));
+        CHECK(!hw.startLatencyMeasurement(0, 0, herr));
+    }
 }
 
 // Accesso alla misura senza stream: un motore DEMO reale.

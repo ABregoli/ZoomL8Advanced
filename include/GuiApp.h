@@ -204,6 +204,7 @@ private:
     LevelMeterBank* inMeters_ = nullptr;
     LevelMeterBank* outMeters_ = nullptr;
     std::vector<std::string> apiNames_;
+    std::vector<unsigned> rates_, buffers_; // voci dei menu (standard + valore della configurazione)
     std::vector<std::string> inNames_, outNames_;
     std::string engineInfoText_, latText_;
     unsigned meterIn_ = 0, meterOut_ = 0;

@@ -48,9 +48,11 @@ int main(int argc, char** argv) {
             // Opzione del programma scritta con un solo trattino: non la si passa a FLTK.
             std::cerr << "Avviso: " << argv[i] << " ignorato, usa -" << argv[i] << "\n";
             if (!std::strcmp(argv[i], "-config") && i + 1 < argc) ++i;
-        } else if (argv[i][0] == '-' && argv[i][1] != '-') {
-            fltkArgs.push_back(argv[i]); // opzione FLTK/X11, con l'eventuale valore
-            if (i + 1 < argc && argv[i + 1][0] != '-') fltkArgs.push_back(argv[++i]);
+        } else if (int j = i; argv[i][0] == '-' && argv[i][1] != '-' && Fl::arg(argc, argv, j) > 0) {
+            // Opzione FLTK/X11 riconosciuta da FLTK stesso: si passano solo gli
+            // argomenti che consuma (il valore solo per le opzioni che ne hanno uno).
+            for (; i < j; ++i) fltkArgs.push_back(argv[i]);
+            --i;
         } else {
             std::cerr << "Avviso: argomento sconosciuto ignorato: " << argv[i] << "\n";
         }
