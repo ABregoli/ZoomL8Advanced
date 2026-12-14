@@ -8,6 +8,7 @@
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
+#include <FL/fl_ask.H>
 #include <FL/Fl_Box.H>
 #include <FL/Fl_Button.H>
 #include <FL/Fl_Check_Button.H>
@@ -160,6 +161,8 @@ void MainWindow::saveMixerState() {
     const auto tmp = paths_.root / "config" / "mixer.json.tmp";
     bool written = false;
     {
+        std::error_code dirEc;
+        std::filesystem::create_directories(file.parent_path(), dirEc);
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         out << mixer_.toJson();
         out.flush();
@@ -169,7 +172,11 @@ void MainWindow::saveMixerState() {
     // (rename atomico); altrimenti resta intatto e il temporaneo si elimina.
     std::error_code ec;
     if (written) std::filesystem::rename(tmp, file, ec);
-    if (!written || ec) std::filesystem::remove(tmp, ec);
+    if (!written || ec) {
+        std::filesystem::remove(tmp, ec);
+        // Siamo in chiusura: la barra di stato non si vedrebbe più.
+        fl_alert("Impossibile salvare lo stato del mixer in %s", file.string().c_str());
+    }
 }
 
 Fl_Group* MainWindow::buildScreen(Screen s, int x, int y, int w, int h) {
@@ -403,7 +410,9 @@ void MainWindow::rebuildMixerStrips() {
     std::vector<std::string> names;
     for (unsigned c = 0; c < meterIn_; ++c) names.push_back(engine_.inputChannelName(c));
     mixer_.setChannels(names, meterL8_);
-    if (!pendingMixerJson_.empty()) {
+    // Lo stato salvato si applica solo quando ci sono canali: con 0 ingressi
+    // (dispositivo non ancora pronto) resta in attesa.
+    if (!pendingMixerJson_.empty() && mixer_.size() > 0) {
         std::string err;
         if (!mixer_.fromJson(pendingMixerJson_, err)) {
             // Copia di sicurezza: il salvataggio in chiusura sovrascrive mixer.json.

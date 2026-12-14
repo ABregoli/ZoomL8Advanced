@@ -688,6 +688,15 @@ static void testMixerModel() {
     small.master().outRight = 3;
     small.fitOutputs(0);
     CHECK(small.master().outLeft == -1 && small.master().outRight == -1);
+    // Le uscite tornano: il Master si ricollega a quelle scelte.
+    small.fitOutputs(4);
+    CHECK(small.master().outLeft == 2 && small.master().outRight == 3);
+    // Cambio manuale mentre l'uscita voluta manca: vale la scelta manuale.
+    small.fitOutputs(2);
+    CHECK(small.master().outLeft == 0 && small.master().outRight == 1);
+    small.master().outLeft = 1;
+    small.fitOutputs(4);
+    CHECK(small.master().outLeft == 1 && small.master().outRight == 3);
 }
 
 static void testTripleBuffer() {
