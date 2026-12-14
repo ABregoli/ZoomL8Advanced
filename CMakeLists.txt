@@ -122,6 +122,10 @@ if(ZL8_BUILD_TESTS)
     add_test(NAME diag_demo
              COMMAND zl8_diag --demo --seconds 1 --latency 1 1
                      --report ${CMAKE_CURRENT_BINARY_DIR}/diag_demo_report.json)
+    add_test(NAME app_check_demo COMMAND ZoomL8Advanced --demo --check)
+    add_test(NAME app_rejects_demo_and_hardware
+             COMMAND ZoomL8Advanced --demo --hardware --check)
+    set_tests_properties(app_rejects_demo_and_hardware PROPERTIES WILL_FAIL TRUE)
     add_test(NAME default_config_valid
              COMMAND zl8_tests --check-config ${CMAKE_CURRENT_SOURCE_DIR}/config/default.json)
 endif()
