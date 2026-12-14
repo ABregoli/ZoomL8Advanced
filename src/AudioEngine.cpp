@@ -536,7 +536,6 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
     m.reconnections = 0;
     m.setMessage({});
     m.stopThreads = false;
-    m.analyzer.startThread();
 
     // Valori impossibili (es. da zl8_diag, che non passa per sanitizeConfig):
     // rifiutati qui, prima di allocare o di far girare la DEMO.
@@ -548,6 +547,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
         m.setMessage(error);
         return false;
     }
+    m.analyzer.startThread(); // solo dopo la validazione: un avvio rifiutato non lo lascia attivo
 
     if (settings.demoMode || settings.api == "demo") {
         m.demo = true;
