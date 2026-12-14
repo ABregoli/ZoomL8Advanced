@@ -390,6 +390,9 @@ public:
 
 private:
     std::vector<ChannelStrip> channels_;
+    // Canali salvati oltre quelli del dispositivo attuale: conservati e
+    // riscritti nel file, tornano in uso con un dispositivo più grande.
+    std::vector<ChannelStrip> hidden_;
     MasterStrip master_;
 };
 

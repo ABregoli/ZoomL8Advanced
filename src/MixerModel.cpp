@@ -340,8 +340,19 @@ float faderDbToPos(float db) {
 void MixerModel::setChannels(const std::vector<std::string>& names, bool zoomL8) {
     const size_t n = std::min<size_t>(names.size(), kMixerMaxChannels);
     const size_t old = channels_.size();
+    if (n < old) {
+        // I canali che spariscono restano da parte (prima di quelli già nascosti).
+        hidden_.insert(hidden_.begin(), channels_.begin() + static_cast<std::ptrdiff_t>(n), channels_.end());
+        channels_.resize(n);
+        return;
+    }
     channels_.resize(n);
+    size_t reused = 0;
     for (size_t i = old; i < n; ++i) {
+        if (reused < hidden_.size()) { // impostazioni salvate per questo canale
+            channels_[i] = hidden_[reused++];
+            continue;
+        }
         ChannelStrip c;
         c.name = names[i];
         if (zoomL8) {
@@ -353,6 +364,7 @@ void MixerModel::setChannels(const std::vector<std::string>& names, bool zoomL8)
         }
         channels_[i] = c;
     }
+    hidden_.erase(hidden_.begin(), hidden_.begin() + static_cast<std::ptrdiff_t>(reused));
 }
 
 bool MixerModel::anySolo() const {
@@ -386,8 +398,9 @@ MixerSnapshot MixerModel::snapshot() const {
 
 std::string MixerModel::toJson() const {
     json chans = json::array();
-    for (const auto& c : channels_)
-        chans.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
+    for (const auto* list : {&channels_, &hidden_})
+        for (const auto& c : *list)
+            chans.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
     json j = {{"format", "ZoomL8Advanced.Mixer"},
               {"version", kFormatVersion},
               {"channels", chans},
@@ -420,15 +433,17 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
     }
     // Si lavora su una copia: in caso di errore il mixer resta com'era.
     std::vector<ChannelStrip> chans = channels_;
+    std::vector<ChannelStrip> hidden = hidden_;
     MasterStrip master = master_;
     try {
         if (auto it = j.find("channels"); it != j.end() && it->is_array()) {
-            // Solo i canali che esistono sul dispositivo attuale.
-            const size_t n = std::min(it->size(), chans.size());
-            for (size_t i = 0; i < n; ++i) {
+            // I canali oltre quelli del dispositivo attuale vengono conservati a parte.
+            const size_t total = std::min<size_t>(it->size(), kMixerMaxChannels);
+            if (total > chans.size()) hidden.assign(total - chans.size(), ChannelStrip{});
+            for (size_t i = 0; i < total; ++i) {
                 const auto& c = (*it)[i];
                 if (!c.is_object()) continue;
-                auto& d = chans[i];
+                auto& d = i < chans.size() ? chans[i] : hidden[i - chans.size()];
                 d.name = c.value("name", d.name);
                 d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
                 d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
@@ -447,6 +462,7 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
         return false;
     }
     channels_ = std::move(chans);
+    hidden_ = std::move(hidden);
     master_ = master;
     return true;
 }

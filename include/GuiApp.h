@@ -24,6 +24,7 @@ class Fl_Choice;
 class Fl_Group;
 class Fl_Input;
 class Fl_Light_Button;
+class Fl_Scroll;
 class Fl_Tabs;
 
 namespace zl8::gui {
@@ -211,7 +212,7 @@ private:
     // Schermata MIXER (Fase 3)
     MixerModel mixer_;
     std::string pendingMixerJson_;     // stato salvato da applicare ai canali
-    Fl_Group* mixerArea_ = nullptr;    // contiene le strisce (ricostruite)
+    Fl_Scroll* mixerArea_ = nullptr;    // contiene le strisce (ricostruite)
     struct StripUi {
         Fl_Input* name = nullptr;
         PanKnob* pan = nullptr;
