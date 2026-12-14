@@ -653,7 +653,6 @@ void MainWindow::syncChannelLists() {
     fillChoice(latOut_, out, latOut_->value());
     fillChoice(latIn_, in, latIn_->value());
     if (toneBtn_->value()) toneBtn_->do_callback();
-    rebuildMixerStrips(); // anche con 0 ingressi: niente strisce di un dispositivo sparito
     // Anche con 0 ingressi: niente strisce di un dispositivo sparito.
     rebuildMixerStrips();
     rebuildMonitorStrips();
