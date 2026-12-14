@@ -1,6 +1,6 @@
 # Piano di lavoro – ZOOM L-8 ADVANCED
 
-Aggiornato: 14 dicembre 2026 · Fase corrente: **1 completata**, prossima **2**
+Aggiornato: 14 dicembre 2026 · Fase corrente: **2 completata** (da verificare sul mixer), prossima **3**
 
 ## 1. Cosa sappiamo dello Zoom L-8 via USB
 
@@ -86,19 +86,37 @@ CMake aggiornato, istruzioni, test e documentazione.
 - Test: 45 controlli su configurazione, versioni, file e cartelle + verifica di `default.json`.
 - **Verificato:** compilazione e test su Linux (GCC 13). **Da verificare:** compilazione con VS 2022 sul tuo PC.
 
-### Fase 2 – Motore audio e dispositivo L-8
-- Dipendenza: **RtAudio 6** (ASIO + WASAPI su Windows; ALSA, PulseAudio, JACK su Linux).
-- `ZoomL8Device`: rilevamento automatico per nome, selezione manuale,
-  numero canali, frequenze supportate, stato, riconnessione dopo scollegamento.
-- `AudioEngine`: stream full duplex, buffer configurabile, callback senza
-  allocazioni/lock/disco, code lock-free (SPSC) verso la GUI, conteggio
-  underrun/overrun, limiter di protezione sull'uscita.
-- Modalità DEMO: sorgenti virtuali (sinusoidi, rumore rosa, impulsi) su 12 canali.
-- Dispositivi separati per ingresso e uscita (modalità B): rimandato, non c'è un'interfaccia esterna.
-- **Strumento diagnostico** `zl8_diag`: elenca dispositivi, apre lo L-8, misura
-  livelli per canale, latenza loopback, scrive un report JSON (chiude H1–H8).
-- Schermata SETTINGS operativa.
-- Test: apertura stream in DEMO, assenza di allocazioni nel callback, ring buffer.
+### Fase 2 – Motore audio e dispositivo L-8 ✅ (da provare sul mixer reale)
+- **RtAudio 6.0.1**: ASIO + WASAPI su Windows; ALSA, PulseAudio, JACK su Linux.
+- `ZoomL8Device`: elenco API e dispositivi, riconoscimento dello L-8 per nome
+  (ipotesi: il nome contiene "L-8" o "LiveTrak"), scelta automatica dell'API
+  (prima quella in cui compare lo L-8: ASIO, JACK, ALSA, WASAPI, PulseAudio),
+  nomi dei 12 ingressi e delle 4 uscite secondo il manuale.
+- `AudioEngine`: stream full duplex float 32 bit non interleaved, buffer
+  32–4096, callback senza allocazioni, lock o I/O (verificato da un test che
+  conta le allocazioni); meter picco/RMS/clip per ogni canale con atomici;
+  `SpscRing` lock-free per le fasi successive; limiter di protezione
+  (tetto -0,3 dBFS, protegge anche da NaN/Inf); conteggio overflow/underflow;
+  carico DSP.
+- Riconnessione: watchdog che riapre il dispositivo per nome se RtAudio
+  segnala lo scollegamento, se lo stream si ferma o se il callback non viene
+  più chiamato per 1,5 s (driver ASIO che non segnalano nulla).
+- Modalità DEMO: 12 sorgenti virtuali (sinusoidi, rumore rosa, cassa a 120 BPM)
+  e loopback virtuale delle uscite, a ritmo reale su un thread dedicato.
+- Tono di prova (1 kHz, -20 dBFS) su un'uscita a scelta.
+- Misura di latenza andata/ritorno con impulso e soglia adattiva al rumore.
+- Strumento `zl8_diag`: elenco dispositivi, prova a 44,1/48 kHz, livelli per
+  canale, latenza, report JSON (chiude le ipotesi H1–H8).
+- Schermata SETTINGS: API, ingresso, uscita, frequenza, buffer, DEMO,
+  Avvia/Ferma/Salva, tono di prova, misura di latenza, stato del motore,
+  meter a LED di ingressi e uscite con peak hold e clip.
+- Test: 124 controlli + diagnostica DEMO in CTest; puliti anche con
+  ThreadSanitizer e AddressSanitizer/UBSan su Linux.
+- Rimandato: dispositivi separati per ingresso e uscita con ricampionatore
+  (modalità B), perché non c'è un'interfaccia esterna.
+- **Verificato:** compilazione, test e GUI su Linux (GCC 13, senza scheda audio:
+  solo DEMO). **Da verificare:** compilazione con VS 2022, ASIO/WASAPI, ALSA/JACK
+  reali e tutto il comportamento con lo L-8 collegato (`zl8_diag`).
 
 ### Fase 3 – Mixer
 - `MixerModel`: canali (nome, fader, mute, solo, pan), bus Master.

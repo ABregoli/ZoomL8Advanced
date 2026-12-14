@@ -6,3 +6,25 @@ CMakeUserPresets.json
 config/user.json
 Recordings/*
 !Recordings/.gitkeep
+
+# File generati da una build CMake eseguita dentro la cartella dei sorgenti
+CMakeCache.txt
+CMakeFiles/
+CMakeDoxyfile.in
+CMakeDoxygenDefaults.cmake
+cmake_install.cmake
+CTestTestfile.cmake
+DartConfiguration.tcl
+Testing/
+_deps/
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.sln
+*.dir/
+x64/
+Debug/
+Release/
+RelWithDebInfo/
+MinSizeRel/
+zl8_diag_report.json

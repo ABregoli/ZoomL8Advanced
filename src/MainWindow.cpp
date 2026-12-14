@@ -1,15 +1,23 @@
 // ZOOM L-8 ADVANCED - finestra principale e schermate.
 // Fase 1: finestra ridimensionabile con le 11 schermate previste. Ogni
 // schermata indica in modo esplicito in quale fase diventerà operativa.
+// Fase 2: schermata SETTINGS (dispositivi, frequenza, buffer, DEMO, tono di
+// prova, misura di latenza, meter di ingresso e uscita).
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
 #include <FL/Fl_Box.H>
+#include <FL/Fl_Button.H>
+#include <FL/Fl_Check_Button.H>
+#include <FL/Fl_Choice.H>
 #include <FL/Fl_Group.H>
+#include <FL/Fl_Light_Button.H>
 #include <FL/Fl_Tabs.H>
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cstdio>
 
 namespace zl8::gui {
 
@@ -40,6 +48,35 @@ constexpr ScreenInfo kScreens[] = {
 };
 static_assert(std::size(kScreens) == static_cast<size_t>(Screen::Count));
 
+constexpr double kTimerSec = 1.0 / 30.0;
+constexpr unsigned kRates[] = {44100, 48000, 88200, 96000};
+constexpr unsigned kBuffers[] = {32, 64, 128, 256, 512, 1024, 2048, 4096};
+
+// Le voci dei menu FLTK interpretano '/', '&', '\\' e '_': li neutralizza.
+std::string menuText(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (c == '/' || c == '\\' || c == '&' || c == '_') out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+void fillChoice(Fl_Choice* c, const std::vector<std::string>& items, int selected) {
+    c->clear();
+    for (const auto& it : items) c->add(menuText(it).c_str());
+    c->value(items.empty() ? -1 : std::clamp(selected, 0, static_cast<int>(items.size()) - 1));
+}
+
+Fl_Box* sectionTitle(int x, int y, int w, const char* text) {
+    auto* b = new Fl_Box(x, y, w, 24, text);
+    b->labelfont(FL_HELVETICA_BOLD);
+    b->labelsize(15);
+    b->labelcolor(fl_rgb_color(240, 130, 30));
+    b->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    return b;
+}
+
 std::string upper(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
     return s;
@@ -58,8 +95,8 @@ Screen screenFromName(const std::string& name) {
     return Screen::Mixer;
 }
 
-MainWindow::MainWindow(const AppConfig& cfg, const AppPaths& paths)
-    : Fl_Double_Window(cfg.ui.width, cfg.ui.height, "ZOOM L-8 ADVANCED"), cfg_(cfg), paths_(paths) {
+MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engine)
+    : Fl_Double_Window(cfg.ui.width, cfg.ui.height, "ZOOM L-8 ADVANCED"), cfg_(cfg), paths_(paths), engine_(engine) {
     const int W = w();
     const int H = h();
 
@@ -76,7 +113,8 @@ MainWindow::MainWindow(const AppConfig& cfg, const AppPaths& paths)
     const int cy = kHeaderH + kTabH;
     const int ch = H - cy - kStatusH;
     for (size_t i = 0; i < screens_.size(); ++i) {
-        screens_[i] = buildScreen(static_cast<Screen>(i), 0, cy, W, ch);
+        const auto sc = static_cast<Screen>(i);
+        screens_[i] = sc == Screen::Settings ? buildSettings(0, cy, W, ch) : buildScreen(sc, 0, cy, W, ch);
     }
     tabs_->end();
 
@@ -90,12 +128,12 @@ MainWindow::MainWindow(const AppConfig& cfg, const AppPaths& paths)
     resizable(tabs_);
     size_range(1024, 640);
 
-    setStatus(std::string(cfg_.audio.demoMode ? "Modalità DEMO" : "Modalità hardware") +
-              "  |  " + std::to_string(cfg_.audio.sampleRate) + " Hz, buffer " +
-              std::to_string(cfg_.audio.bufferFrames) + "  |  Dati: " + paths_.root.string() +
-              "  |  Motore audio: non ancora attivo (Fase 2)");
     showScreen(screenFromName(cfg_.ui.startScreen));
+    refreshDevices();
+    Fl::add_timeout(kTimerSec, timerCb, this);
 }
+
+MainWindow::~MainWindow() { Fl::remove_timeout(timerCb, this); }
 
 Fl_Group* MainWindow::buildScreen(Screen s, int x, int y, int w, int h) {
     const auto& info = kScreens[static_cast<size_t>(s)];
@@ -126,11 +164,274 @@ Fl_Group* MainWindow::buildScreen(Screen s, int x, int y, int w, int h) {
     return g;
 }
 
+Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Settings)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+
+    const int lx = x + 30, lw = 560, labW = 150;
+    const int cx = lx + labW, cw = lw - labW;
+    int yy = y + 20;
+
+    sectionTitle(lx, yy, lw, "DISPOSITIVO AUDIO");
+    yy += 32;
+    api_ = new Fl_Choice(cx, yy, cw, 28, "API audio");
+    api_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshDevices(); }, this);
+    yy += 36;
+    inDev_ = new Fl_Choice(cx, yy, cw, 28, "Ingresso");
+    yy += 36;
+    outDev_ = new Fl_Choice(cx, yy, cw, 28, "Uscita");
+    yy += 36;
+    rate_ = new Fl_Choice(cx, yy, 150, 28, "Frequenza");
+    for (unsigned r : kRates) rate_->add((std::to_string(r) + " Hz").c_str());
+    buffer_ = new Fl_Choice(cx + cw - 150, yy, 150, 28, "Buffer");
+    for (unsigned b : kBuffers) buffer_->add(std::to_string(b).c_str());
+    yy += 36;
+    demo_ = new Fl_Check_Button(cx, yy, cw, 28, "Modalità DEMO (sorgenti virtuali, senza mixer)");
+    yy += 40;
+
+    auto* refresh = new Fl_Button(cx, yy, 130, 32, "Aggiorna elenco");
+    refresh->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshDevices(); }, this);
+    auto* startB = new Fl_Button(cx + 140, yy, 80, 32, "Avvia");
+    startB->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startEngine(); }, this);
+    auto* stopB = new Fl_Button(cx + 230, yy, 80, 32, "Ferma");
+    stopB->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->engine_.stop();
+        self->toneBtn_->value(0);
+    }, this);
+    auto* saveB = new Fl_Button(cx + cw - 90, yy, 90, 32, "Salva");
+    saveB->tooltip("Salva le impostazioni in config/user.json");
+    saveB->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->readSettingsControls();
+        std::string err;
+        if (saveConfig(self->paths_.userConfig, self->cfg_, err))
+            self->setStatus("Impostazioni salvate in " + self->paths_.userConfig.string());
+        else
+            self->setStatus("Errore nel salvataggio: " + err);
+    }, this);
+    yy += 50;
+
+    sectionTitle(lx, yy, lw, "TONO DI PROVA (1 kHz, -20 dBFS)");
+    yy += 32;
+    toneOut_ = new Fl_Choice(cx, yy, cw - 130, 28, "Uscita");
+    toneBtn_ = new Fl_Light_Button(cx + cw - 120, yy, 120, 28, "Tono ON/OFF");
+    toneBtn_->selection_color(fl_rgb_color(240, 130, 30));
+    toneBtn_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const int ch = self->toneBtn_->value() ? self->toneOut_->value() : -1;
+        self->engine_.setTestTone(ch, 1000.0f, -20.0f);
+    }, this);
+    yy += 46;
+
+    sectionTitle(lx, yy, lw, "MISURA DI LATENZA (andata e ritorno)");
+    yy += 32;
+    latOut_ = new Fl_Choice(cx, yy, cw, 28, "Impulso su");
+    yy += 36;
+    latIn_ = new Fl_Choice(cx, yy, cw, 28, "Ascolta su");
+    yy += 36;
+    latBtn_ = new Fl_Button(cx, yy, 130, 32, "Misura");
+    latBtn_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        std::string err;
+        if (self->engine_.startLatencyMeasurement(static_cast<unsigned>(std::max(0, self->latOut_->value())),
+                                                  static_cast<unsigned>(std::max(0, self->latIn_->value())), err))
+            self->latText_ = "Misura in corso...";
+        else
+            self->latText_ = "Errore: " + err;
+        self->latResult_->label(self->latText_.c_str());
+    }, this);
+    latResult_ = new Fl_Box(cx + 140, yy, cw - 140, 32);
+    latResult_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    yy += 38;
+    auto* hint = new Fl_Box(lx, yy, lw, 54,
+                            "Con lo L-8: impulso su USB1 > CH7 L, ascolto su MASTER L.\n"
+                            "Sul mixer: INPUT SEL del canale 7 su USB e fader CH7 e MASTER alzati.");
+    hint->labelsize(12);
+    hint->labelcolor(fl_rgb_color(170, 170, 170));
+    hint->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+    yy += 60;
+
+    sectionTitle(lx, yy, lw, "STATO DEL MOTORE");
+    yy += 28;
+    engineInfo_ = new Fl_Box(lx, yy, lw, std::max(120, y + h - yy - 20));
+    engineInfo_->labelsize(13);
+    engineInfo_->labelfont(FL_COURIER);
+    engineInfo_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
+
+    // Meter a destra: ingressi sopra, uscite sotto.
+    const int mx = lx + lw + 40, mw = x + w - mx - 30;
+    sectionTitle(mx, y + 20, mw, "INGRESSI");
+    const int inH = (h - 120) * 2 / 3;
+    inMeters_ = new LevelMeterBank(mx, y + 50, mw, inH);
+    sectionTitle(mx, y + 60 + inH, mw, "USCITE (dopo il limiter di protezione, tetto -0,3 dBFS)");
+    outMeters_ = new LevelMeterBank(mx, y + 90 + inH, std::min(mw, 420), h - inH - 110);
+
+    auto* resetClip = new Fl_Button(mx + std::min(mw, 420) + 20, y + 90 + inH, 140, 30, "Azzera CLIP");
+    resetClip->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->engine_.resetClips(); }, this);
+
+    g->resizable(inMeters_);
+    g->end();
+    return g;
+}
+
+void MainWindow::refreshDevices() {
+    // Elenco API (solo la prima volta), poi dispositivi dell'API scelta.
+    if (apiNames_.empty()) {
+        apiNames_.push_back("auto");
+        for (const auto& a : ZoomL8Device::compiledApis()) apiNames_.push_back(a);
+        int sel = 0;
+        for (size_t i = 0; i < apiNames_.size(); ++i)
+            if (apiNames_[i] == cfg_.audio.api) sel = static_cast<int>(i);
+        fillChoice(api_, apiNames_, sel);
+        for (size_t i = 0; i < std::size(kRates); ++i)
+            if (kRates[i] == cfg_.audio.sampleRate) rate_->value(static_cast<int>(i));
+        for (size_t i = 0; i < std::size(kBuffers); ++i)
+            if (kBuffers[i] == cfg_.audio.bufferFrames) buffer_->value(static_cast<int>(i));
+        demo_->value(cfg_.audio.demoMode ? 1 : 0);
+    }
+    const std::string apiSel = apiNames_[static_cast<size_t>(std::max(0, api_->value()))];
+    const std::string api = apiSel == "auto" ? ZoomL8Device::resolveApi("auto") : apiSel;
+    std::string err;
+    const auto devs = api.empty() ? std::vector<AudioDeviceInfo>{} : ZoomL8Device::listDevices(api, err);
+
+    inNames_ = {"(automatico: Zoom L-8 o predefinito)"};
+    outNames_ = {"(automatico: stesso dispositivo dell'ingresso)"};
+    int inSel = 0, outSel = 0;
+    for (const auto& d : devs) {
+        if (d.inputs) {
+            if (d.name == cfg_.audio.inputDevice) inSel = static_cast<int>(inNames_.size());
+            inNames_.push_back(d.name);
+        }
+        if (d.outputs) {
+            if (d.name == cfg_.audio.outputDevice) outSel = static_cast<int>(outNames_.size());
+            outNames_.push_back(d.name);
+        }
+    }
+    fillChoice(inDev_, inNames_, inSel);
+    fillChoice(outDev_, outNames_, outSel);
+    if (!err.empty()) setStatus("Dispositivi: " + err);
+    redraw();
+}
+
+void MainWindow::readSettingsControls() {
+    auto& a = cfg_.audio;
+    a.api = apiNames_.empty() ? "auto" : apiNames_[static_cast<size_t>(std::max(0, api_->value()))];
+    a.inputDevice = inDev_->value() > 0 ? inNames_[static_cast<size_t>(inDev_->value())] : "";
+    a.outputDevice = outDev_->value() > 0 ? outNames_[static_cast<size_t>(outDev_->value())] : "";
+    a.sampleRate = kRates[static_cast<size_t>(std::max(0, rate_->value()))];
+    a.bufferFrames = kBuffers[static_cast<size_t>(std::max(0, buffer_->value()))];
+    a.demoMode = demo_->value() != 0;
+}
+
+void MainWindow::startEngine() {
+    if (!apiNames_.empty()) readSettingsControls();
+    toneBtn_->value(0);
+    std::string err;
+    if (engine_.start(cfg_.audio, err))
+        setStatus("Motore audio avviato");
+    else
+        setStatus("Motore audio non avviato: " + err);
+    syncChannelLists();
+}
+
+// Aggiorna nomi dei canali nei meter e nei menu quando cambia il dispositivo.
+void MainWindow::syncChannelLists() {
+    const unsigned nIn = engine_.inputChannels(), nOut = engine_.outputChannels();
+    const bool l8 = engine_.status().zoomL8;
+    if (nIn == meterIn_ && nOut == meterOut_ && l8 == meterL8_) return;
+    meterIn_ = nIn;
+    meterOut_ = nOut;
+    meterL8_ = l8;
+    std::vector<std::string> in, out;
+    for (unsigned c = 0; c < nIn; ++c) in.push_back(engine_.inputChannelName(c));
+    for (unsigned c = 0; c < nOut; ++c) out.push_back(engine_.outputChannelName(c));
+    inMeters_->setChannels(in);
+    outMeters_->setChannels(out);
+    fillChoice(toneOut_, out, 0);
+    fillChoice(latOut_, out, 0);
+    fillChoice(latIn_, in, 0);
+}
+
+void MainWindow::timerCb(void* self) {
+    static_cast<MainWindow*>(self)->onTimer();
+    Fl::repeat_timeout(kTimerSec, timerCb, self);
+}
+
+void MainWindow::onTimer() {
+    syncChannelLists();
+    const float dt = static_cast<float>(kTimerSec);
+    for (unsigned c = 0; c < meterIn_; ++c) {
+        auto m = engine_.readInputMeter(c);
+        inMeters_->update(c, m.peak, m.rms, m.clip, dt);
+    }
+    for (unsigned c = 0; c < meterOut_; ++c) {
+        auto m = engine_.readOutputMeter(c);
+        outMeters_->update(c, m.peak, m.rms, m.clip, dt);
+    }
+    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Settings)]) {
+        inMeters_->redraw();
+        outMeters_->redraw();
+    }
+
+    double ms = 0;
+    unsigned frames = 0;
+    switch (engine_.pollLatency(ms, frames)) {
+    case AudioEngine::LatencyState::Done: {
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "Latenza: %.2f ms (%u campioni)", ms, frames);
+        latText_ = buf;
+        latResult_->label(latText_.c_str());
+        break;
+    }
+    case AudioEngine::LatencyState::TimedOut:
+        latText_ = "Impulso non rilevato: controlla routing e fader";
+        latResult_->label(latText_.c_str());
+        break;
+    case AudioEngine::LatencyState::TooNoisy:
+        latText_ = "Ingresso troppo rumoroso: abbassa le altre sorgenti";
+        latResult_->label(latText_.c_str());
+        break;
+    default: break;
+    }
+
+    const auto st = engine_.status();
+    char buf[1024];
+    std::snprintf(buf, sizeof buf,
+                  "Stato        : %s\nAPI          : %s\nIngresso     : %s%s\nUscita       : %s\n"
+                  "Canali       : %u in / %u out\nFormato      : %u Hz, buffer %u\n"
+                  "Latenza drv  : %.2f ms\nCarico DSP   : %.1f %%\nOverflow/Underflow : %llu / %llu\n"
+                  "Riconnessioni: %llu\nLimiter      : %.1f dB\n%s",
+                  engineStateName(st.state), st.api.c_str(), st.inputDevice.c_str(), st.zoomL8 ? "  [Zoom L-8]" : "",
+                  st.outputDevice.c_str(), st.inputs, st.outputs, st.sampleRate, st.bufferFrames, st.streamLatencyMs,
+                  st.dspLoad * 100.0f, static_cast<unsigned long long>(st.inputOverflows),
+                  static_cast<unsigned long long>(st.outputUnderflows), static_cast<unsigned long long>(st.reconnections),
+                  st.limiterReductionDb, st.message.c_str());
+    if (engineInfoText_ != buf) {
+        engineInfoText_ = buf;
+        engineInfo_->label(engineInfoText_.c_str());
+        engineInfo_->redraw();
+    }
+
+    char sbuf[512];
+    std::snprintf(sbuf, sizeof sbuf, "Motore: %s  |  %s  |  %u Hz, buffer %u  |  %u in / %u out  |  DSP %.0f %%  |  Dati: %s",
+                  engineStateName(st.state), st.inputDevice.empty() ? "nessun dispositivo" : st.inputDevice.c_str(),
+                  st.sampleRate, st.bufferFrames, st.inputs, st.outputs, st.dspLoad * 100.0f, paths_.root.string().c_str());
+    // I messaggi di setStatus() restano visibili 4 s prima dello stato continuo.
+    if (std::chrono::steady_clock::now() >= statusHoldUntil_ && statusText_ != std::string("  ") + sbuf) {
+        statusText_ = std::string("  ") + sbuf;
+        status_->label(statusText_.c_str());
+        status_->redraw();
+    }
+}
+
 void MainWindow::showScreen(Screen s) {
     tabs_->value(screens_[static_cast<size_t>(s)]);
 }
 
 void MainWindow::setStatus(const std::string& text) {
+    statusHoldUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
     statusText_ = "  " + text;
     status_->label(statusText_.c_str());
     status_->redraw();

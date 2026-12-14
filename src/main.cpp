@@ -3,6 +3,7 @@
 // Uso:
 //   ZoomL8Advanced                 avvia l'interfaccia grafica
 //   ZoomL8Advanced --demo          forza la modalità DEMO (sorgenti virtuali)
+//   ZoomL8Advanced --hardware      forza la modalità hardware (Zoom L-8 o altra interfaccia)
 //   ZoomL8Advanced --config FILE   usa un file di configurazione specifico
 //   ZoomL8Advanced --check         verifica configurazione e cartelle, poi esce
 //   ZoomL8Advanced --version
@@ -20,6 +21,7 @@ namespace fs = std::filesystem;
 int main(int argc, char** argv) {
     bool checkOnly = false;
     bool forceDemo = false;
+    bool forceHardware = false;
     fs::path configFile;
 
     for (int i = 1; i < argc; ++i) {
@@ -30,13 +32,15 @@ int main(int argc, char** argv) {
             checkOnly = true;
         } else if (!std::strcmp(argv[i], "--demo")) {
             forceDemo = true;
+        } else if (!std::strcmp(argv[i], "--hardware")) {
+            forceHardware = true;
         } else if (!std::strcmp(argv[i], "--config") && i + 1 < argc) {
             configFile = argv[++i];
         } else if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
-            std::cout << "Uso: ZoomL8Advanced [--demo] [--config FILE] [--check] [--version]\n";
+            std::cout << "Uso: ZoomL8Advanced [--demo | --hardware] [--config FILE] [--check] [--version]\n";
             return 0;
         }
-        // Gli altri argomenti (es. -display di X11) restano a FLTK.
+        // Gli argomenti sconosciuti vengono ignorati.
     }
 
     // 1. Cartella dati e configurazione.
@@ -60,6 +64,7 @@ int main(int argc, char** argv) {
     }
     for (const auto& w : res.warnings) std::cerr << "Avviso: " << w << "\n";
     if (forceDemo) cfg.audio.demoMode = true;
+    if (forceHardware) cfg.audio.demoMode = false;
 
     // Le cartelle possono essere state personalizzate nella configurazione.
     if (!zl8::prepareAppPaths(root, cfg, paths, err)) {
@@ -78,10 +83,15 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    // 2. Interfaccia grafica.
+    // 2. Motore audio (indipendente dalla GUI) e interfaccia grafica.
+    zl8::AudioEngine engine;
     zl8::gui::applyL8Theme();
     Fl::visual(FL_DOUBLE | FL_INDEX);
-    auto* win = new zl8::gui::MainWindow(cfg, paths);
-    win->show(argc, argv);
-    return Fl::run();
+    auto* win = new zl8::gui::MainWindow(cfg, paths, engine);
+    win->show(); // gli argomenti sono già stati interpretati sopra
+    win->startEngine(); // DEMO o hardware secondo la configurazione
+    const int rc = Fl::run();
+    delete win;   // ferma il timer della GUI prima del motore
+    engine.stop();
+    return rc;
 }
