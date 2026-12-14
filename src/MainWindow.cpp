@@ -308,10 +308,11 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     sectionTitle(mx, y + 20, mw, "INGRESSI");
     const int inH = (h - 120) * 2 / 3;
     inMeters_ = new LevelMeterBank(mx, y + 50, mw, inH);
-    sectionTitle(mx, y + 60 + inH, mw, "USCITE (dopo il limiter di protezione, tetto -0,3 dBFS)");
+    sectionTitle(mx, y + 60 + inH, mw - 150, "USCITE (dopo il limiter di protezione, tetto -0,3 dBFS)");
     outMeters_ = new LevelMeterBank(mx, y + 90 + inH, std::min(mw, 420), h - inH - 110);
 
-    auto* resetClip = new Fl_Button(mx + std::min(mw, 420) + 20, y + 90 + inH, 140, 30, "Azzera CLIP");
+    // Sulla riga del titolo, allineato a destra: resta visibile anche a 1024 px.
+    auto* resetClip = new Fl_Button(mx + mw - 140, y + 56 + inH, 140, 30, "Azzera CLIP");
     resetClip->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->engine_.resetClips(); }, this);
 
     g->resizable(inMeters_);

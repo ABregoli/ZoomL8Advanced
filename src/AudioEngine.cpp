@@ -530,6 +530,17 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
     m.stopThreads = false;
     m.analyzer.startThread();
 
+    // Valori impossibili (es. da zl8_diag, che non passa per sanitizeConfig):
+    // rifiutati qui, prima di allocare o di far girare la DEMO.
+    if (settings.sampleRate < 8000 || settings.sampleRate > 384000 || settings.bufferFrames == 0 ||
+        settings.bufferFrames > kMaxFrames) {
+        error = "frequenza (" + std::to_string(settings.sampleRate) + " Hz) o buffer (" +
+                std::to_string(settings.bufferFrames) + ") non validi; buffer massimo " + std::to_string(kMaxFrames);
+        m.state = EngineState::Error;
+        m.setMessage(error);
+        return false;
+    }
+
     if (settings.demoMode || settings.api == "demo") {
         m.demo = true;
         m.api = "demo";

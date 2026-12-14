@@ -146,9 +146,10 @@ std::optional<AudioDeviceInfo> ZoomL8Device::findByName(const std::vector<AudioD
     }
     for (const auto& d : devices)
         if (usable(d) && d.name == name) return d;
+    // Poi il nome come parola intera ("L-8" non trova "USB L-80 Interface").
     const std::string n = lower(name);
     for (const auto& d : devices)
-        if (usable(d) && lower(d.name).find(n) != std::string::npos) return d;
+        if (usable(d) && hasToken(lower(d.name), n)) return d;
     return std::nullopt;
 }
 
