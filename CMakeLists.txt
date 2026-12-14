@@ -34,6 +34,11 @@ set(FLTK_BUILD_FLUID         OFF CACHE BOOL "" FORCE)
 set(FLTK_BUILD_FLTK_OPTIONS  OFF CACHE BOOL "" FORCE)
 set(FLTK_BUILD_GL            OFF CACHE BOOL "" FORCE)
 set(FLTK_BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
+# Niente documentazione di FLTK: se Doxygen è installato, FLTK creerebbe il
+# progetto "html" che in Visual Studio fallisce con "convert_doxyfile" (MSB8066).
+set(FLTK_BUILD_HTML_DOCS     OFF CACHE BOOL "" FORCE)
+set(FLTK_BUILD_PDF_DOCS      OFF CACHE BOOL "" FORCE)
+set(FLTK_BUILD_FLUID_DOCS    OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(fltk
     GIT_REPOSITORY https://github.com/fltk/fltk.git
     GIT_TAG        release-1.4.5
