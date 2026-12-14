@@ -268,6 +268,11 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     toneOut_ = new Fl_Choice(cx, yy, cw - 130, 28, "Uscita");
     toneBtn_ = new Fl_Light_Button(cx + cw - 120, yy, 120, 28, "Tono ON/OFF");
     toneBtn_->selection_color(fl_rgb_color(240, 130, 30));
+    // Cambio di uscita a tono acceso: il tono si sposta subito.
+    toneOut_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (self->toneBtn_->value()) self->toneBtn_->do_callback();
+    }, this);
     toneBtn_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         const int ch = self->toneBtn_->value() ? self->toneOut_->value() : -1;
@@ -643,9 +648,12 @@ void MainWindow::syncChannelLists() {
     for (unsigned c = 0; c < nOut; ++c) out.push_back(engine_.outputChannelName(c));
     inMeters_->setChannels(in);
     outMeters_->setChannels(out);
-    fillChoice(toneOut_, out, 0);
-    fillChoice(latOut_, out, 0);
-    fillChoice(latIn_, in, 0);
+    // Le scelte precedenti restano (limitate ai canali del nuovo dispositivo).
+    fillChoice(toneOut_, out, toneOut_->value());
+    fillChoice(latOut_, out, latOut_->value());
+    fillChoice(latIn_, in, latIn_->value());
+    if (toneBtn_->value()) toneBtn_->do_callback();
+    rebuildMixerStrips(); // anche con 0 ingressi: niente strisce di un dispositivo sparito
     // Anche con 0 ingressi: niente strisce di un dispositivo sparito.
     rebuildMixerStrips();
     rebuildMonitorStrips();
