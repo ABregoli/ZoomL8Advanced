@@ -73,6 +73,7 @@ public:
 private:
     int dragStartY_ = 0;
     double dragStartValue_ = 0;
+    bool dragFine_ = false;
     int slotTop() const;
     int slotBottom() const;
 };

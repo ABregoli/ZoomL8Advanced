@@ -188,6 +188,15 @@ static void testFilesAndPaths() {
     CHECK(zl8::loadEffectiveConfig(paths, eff).ok);
     CHECK(eff.audio.bufferFrames == 1024);
     CHECK(!fs::exists(fs::path(paths.userConfig).concat(".tmp")));
+    // Secondo salvataggio sopra un file esistente (rename con sostituzione).
+    user.audio.bufferFrames = 512;
+    CHECK(zl8::saveConfig(paths.userConfig, user, err));
+    CHECK(zl8::loadEffectiveConfig(paths, eff).ok);
+    CHECK(eff.audio.bufferFrames == 512);
+    user.audio.bufferFrames = 1024;
+    CHECK(zl8::saveConfig(paths.userConfig, user, err));
+    CHECK(zl8::loadEffectiveConfig(paths, eff).ok);
+    CHECK(eff.audio.bufferFrames == 1024);
 
     // user.json corrotto: ripiego su default.json con avviso.
     { std::ofstream(paths.userConfig) << "{ rotto"; }
@@ -533,6 +542,8 @@ static void testGainsAndPan() {
     CHECK(std::fabs(zl8::faderPosToDb(0.76f)) < 1e-4f);
     CHECK(zl8::faderDbToPos(zl8::kFaderMinDb) == 0.0f);
     CHECK(zl8::faderDbToPos(50.0f) == 1.0f);
+    CHECK(std::fabs(zl8::faderDbToPos(zl8::faderPosToDb(1.0f)) - 1.0f) < 1e-6f);
+    CHECK(std::fabs(zl8::faderDbToPos(zl8::kFaderMaxDb) - 1.0f) < 1e-6f);
     bool roundTrip = true, monotonic = true;
     float prev = -1000.0f;
     for (float p = 0.01f; p <= 1.0f; p += 0.01f) {

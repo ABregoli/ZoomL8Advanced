@@ -439,7 +439,8 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
         if (auto it = j.find("channels"); it != j.end() && it->is_array()) {
             // I canali oltre quelli del dispositivo attuale vengono conservati a parte.
             const size_t total = std::min<size_t>(it->size(), kMixerMaxChannels);
-            if (total > chans.size()) hidden.assign(total - chans.size(), ChannelStrip{});
+            if (total > chans.size() && total - chans.size() > hidden.size())
+                hidden.resize(total - chans.size()); // conserva i nascosti oltre il file
             for (size_t i = 0; i < total; ++i) {
                 const auto& c = (*it)[i];
                 if (!c.is_object()) continue;

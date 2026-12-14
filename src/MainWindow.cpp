@@ -400,7 +400,13 @@ void MainWindow::rebuildMixerStrips() {
     mixer_.setChannels(names, meterL8_);
     if (!pendingMixerJson_.empty()) {
         std::string err;
-        if (!mixer_.fromJson(pendingMixerJson_, err)) setStatus("mixer.json ignorato: " + err);
+        if (!mixer_.fromJson(pendingMixerJson_, err)) {
+            // Copia di sicurezza: il salvataggio in chiusura sovrascrive mixer.json.
+            const auto bad = paths_.root / "config" / "mixer.invalid.json";
+            std::ofstream out{bad, std::ios::binary | std::ios::trunc};
+            out << pendingMixerJson_;
+            setStatus("mixer.json ignorato (" + err + "), copia in config/mixer.invalid.json");
+        }
         pendingMixerJson_.clear();
     }
 
@@ -627,7 +633,7 @@ void MainWindow::syncChannelLists() {
     fillChoice(toneOut_, out, 0);
     fillChoice(latOut_, out, 0);
     fillChoice(latIn_, in, 0);
-    if (nIn > 0) rebuildMixerStrips();
+    rebuildMixerStrips(); // anche con 0 ingressi: niente strisce di un dispositivo sparito
     rebuildSpectrumPanels();
 }
 
