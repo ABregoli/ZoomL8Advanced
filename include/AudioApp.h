@@ -11,13 +11,17 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace zl8 {
@@ -55,11 +59,20 @@ struct UiSettings {
     std::string startScreen = "MIXER";
 };
 
+// Fase 4: impostazioni comuni degli analizzatori FFT.
+inline constexpr unsigned kFftSizes[] = {1024, 2048, 4096, 8192};
+struct AnalyzerSettings {
+    unsigned fftSize = 4096;       // 1024 | 2048 | 4096 | 8192
+    float averagingMs = 300.0f;    // media temporale (0 = nessuna), 0..5000
+    float peakHoldSec = 2.0f;      // tempo di tenuta dei picchi (0 = infinito), 0..60
+};
+
 struct AppConfig {
     int version = kConfigVersion;
     AudioSettings audio;
     PathSettings paths;
     UiSettings ui;
+    AnalyzerSettings analyzer;
 };
 
 // Esito di un'operazione di caricamento/validazione: gli avvisi non bloccano,
@@ -380,6 +393,123 @@ private:
     MasterStrip master_;
 };
 
+// ===========================================================================
+// FASE 4 - Analizzatori di spettro (DSPProcessor.cpp)
+// ===========================================================================
+// Sorgenti analizzabili: gli ingressi (0..31) e, dalla Fase 5, i quattro bus
+// monitor (kMonitorSourceBase + n, somma mono L+R).
+inline constexpr unsigned kMonitorBuses = 4;
+inline constexpr unsigned kMonitorSourceBase = kMixerMaxChannels;
+inline constexpr unsigned kAnalyzerSources = kMixerMaxChannels + kMonitorBuses;
+inline constexpr float kSpectrumFloorDb = -140.0f;
+inline constexpr float kSpectrumMinHz = 20.0f;
+inline constexpr float kSpectrumMaxHz = 20000.0f;
+
+// FFT reale con finestra di Hann, senza thread (usata dall'analizzatore e dai
+// test). Lo spettro è in potenza normalizzata: una sinusoide di ampiezza A
+// centrata su un bin vale A^2, quindi una sinusoide a piena scala = 0 dBFS.
+class SpectrumCore {
+public:
+    SpectrumCore();
+    ~SpectrumCore();
+    SpectrumCore(const SpectrumCore&) = delete;
+    SpectrumCore& operator=(const SpectrumCore&) = delete;
+
+    void prepare(unsigned fftSize);            // alloca (non nel callback)
+    unsigned size() const { return n_; }
+    unsigned bins() const { return n_ / 2 + 1; }
+    // in: n campioni, dal più vecchio al più recente. outPower: bins() valori.
+    void compute(const float* in, float* outPower) noexcept;
+
+private:
+    struct Fft;
+    std::unique_ptr<Fft> fft_;
+    unsigned n_ = 0;
+    std::vector<float> window_;
+    std::vector<float> buf_;
+    float norm_ = 1.0f;
+};
+
+struct SpectrumPeak {
+    float hz = 0;
+    float db = kSpectrumFloorDb;
+};
+
+// Trova fino a maxPeaks massimi locali (20 Hz..20 kHz) sopra minDb, dal più
+// forte, distanti almeno un semitono. Frequenza e livello sono raffinati con
+// interpolazione parabolica sui dB. db: spettro in dB (bins valori).
+std::vector<SpectrumPeak> findSpectrumPeaks(const float* db, unsigned bins, unsigned fftSize,
+                                            unsigned sampleRate, unsigned maxPeaks, float minDb);
+
+inline float powerToDb(float p) {
+    return p > 1e-14f ? 10.0f * std::log10(p) : kSpectrumFloorDb;
+}
+
+// Risultato pubblicato per la GUI.
+struct SpectrumFrame {
+    bool valid = false;
+    unsigned sampleRate = 0;
+    unsigned fftSize = 0;
+    uint64_t serial = 0;              // cresce a ogni nuova analisi
+    std::vector<float> avgDb;         // spettro mediato (bins valori)
+    std::vector<float> holdDb;        // peak hold
+    std::vector<SpectrumPeak> peaks;  // frequenze dominanti
+};
+
+// Analizzatore multi-sorgente. Il callback audio copia i campioni in code
+// lock-free (push); un thread dedicato calcola le FFT e pubblica i risultati.
+class SpectrumAnalyzer {
+public:
+    SpectrumAnalyzer();
+    ~SpectrumAnalyzer();
+    SpectrumAnalyzer(const SpectrumAnalyzer&) = delete;
+    SpectrumAnalyzer& operator=(const SpectrumAnalyzer&) = delete;
+
+    // Alloca le code per i primi 'inputs' ingressi e per i bus monitor.
+    // Da chiamare con lo stream fermo.
+    void prepare(unsigned sampleRate, unsigned inputs);
+    // Thread audio: accoda un blocco se la sorgente è attiva. Non alloca e non blocca.
+    void push(unsigned source, const float* data, unsigned frames) noexcept;
+    bool wants(unsigned source) const noexcept {
+        return source < kAnalyzerSources && enabled_[source].load(std::memory_order_relaxed);
+    }
+
+    // Thread GUI.
+    void setEnabled(unsigned source, bool on);
+    bool enabled(unsigned source) const { return wants(source); }
+    void setSettings(const AnalyzerSettings& s);
+    AnalyzerSettings settings() const;
+    void resetPeakHold(unsigned source);        // kAnalyzerSources = tutte
+    // Copia l'ultimo risultato; false se non c'è ancora nulla.
+    bool read(unsigned source, SpectrumFrame& out) const;
+
+    void startThread();
+    void stopThread();
+    // Elabora i campioni in coda (thread di analisi; i test la chiamano
+    // direttamente). Restituisce il numero di spettri calcolati.
+    unsigned analyzeNow();
+
+private:
+    struct Source;
+    void configureLocked();
+    std::array<std::atomic<bool>, kAnalyzerSources> enabled_{};
+    std::array<std::atomic<bool>, kAnalyzerSources> resetHold_{};
+    mutable std::mutex work_;      // code, stato di analisi
+    mutable std::mutex results_;   // frame pubblicati
+    std::vector<std::unique_ptr<Source>> src_;
+    std::vector<SpectrumFrame> frames_;
+    AnalyzerSettings settings_;
+    AnalyzerSettings active_;
+    std::atomic<bool> settingsDirty_{false};
+    unsigned sampleRate_ = 48000;
+    SpectrumCore core_;
+    std::vector<float> scratch_, ordered_, power_;
+    std::thread thread_;
+    std::mutex wakeMutex_;
+    std::condition_variable wake_;
+    bool stop_ = false;
+};
+
 class AudioEngine {
 public:
     static constexpr unsigned kMaxChannels = kMixerMaxChannels;
@@ -409,6 +539,10 @@ public:
     // Fase 3: pubblica nuovi parametri del mixer (thread GUI). Il motore li
     // applica all'inizio del buffer successivo con rampe di 10 ms.
     void setMixer(const MixerSnapshot& snapshot);
+
+    // Fase 4: analizzatore di spettro (ingressi e bus monitor). Il thread di
+    // analisi parte con start() e si ferma con stop().
+    SpectrumAnalyzer& analyzer();
 
     // Tono di prova su un'uscita (-1 = spento). Livello in dBFS.
     void setTestTone(int outputChannel, float frequencyHz, float levelDb);

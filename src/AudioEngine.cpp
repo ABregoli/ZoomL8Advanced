@@ -3,6 +3,7 @@
 // Fase 2: stream RtAudio full duplex (o sorgenti DEMO), buffer configurabili,
 // meter di ingresso/uscita, tono di prova, misura di latenza, limiter di
 // protezione, conteggio underrun/overrun, riconnessione automatica.
+// Fase 4: copia degli ingressi verso l'analizzatore di spettro (thread a parte).
 // Fase 3: mixing degli ingressi sul bus Master stereo con parametri ricevuti
 // dalla GUI tramite TripleBuffer e rampe lineari di 10 ms (niente click).
 //
@@ -203,6 +204,7 @@ struct AudioEngine::Impl {
     std::array<float*, kMaxChannels> outPtr{};
     DemoSource demoSource;
     OutputLimiter limiter;
+    SpectrumAnalyzer analyzer;   // Fase 4
 
     std::array<AtomicMeter, kMaxChannels> inMeters;
     std::array<AtomicMeter, kMaxChannels> outMeters;
@@ -299,6 +301,7 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.startMaster = 0.0f;
     m.rampPos = 0;
     m.demoSource.prepare(sampleRate, nIn);
+    m.analyzer.prepare(sampleRate, nIn);
     m.limiter.prepare(sampleRate);
     m.rmsCoef = static_cast<float>(std::exp(-1.0 / (kRmsWindowSec * sampleRate)));
     for (auto& mt : m.inMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
@@ -345,6 +348,7 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         atomicMax(mt.peak, pk);
         mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
         if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
+        m.analyzer.push(c, x, frames); // copia in coda lock-free (solo se attivo)
     }
 
     // 2. Mixer: ingressi -> bus Master stereo, con rampe sui guadagni.
@@ -524,6 +528,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
     m.reconnections = 0;
     m.setMessage({});
     m.stopThreads = false;
+    m.analyzer.startThread();
 
     if (settings.demoMode || settings.api == "demo") {
         m.demo = true;
@@ -737,6 +742,7 @@ void AudioEngine::stop() {
     m.wake.notify_all();
     if (m.watchdog.joinable()) m.watchdog.join();
     if (m.demoThread.joinable()) m.demoThread.join();
+    m.analyzer.stopThread();
 
     std::lock_guard<std::mutex> lk(m.control);
     m.wantRunning = false;
@@ -822,6 +828,8 @@ void AudioEngine::resetClips() {
 void AudioEngine::setMixer(const MixerSnapshot& snapshot) {
     impl_->mixerIn.write(snapshot);
 }
+
+SpectrumAnalyzer& AudioEngine::analyzer() { return impl_->analyzer; }
 
 void AudioEngine::setTestTone(int outputChannel, float frequencyHz, float levelDb) {
     impl_->toneFreq = std::clamp(frequencyHz, 20.0f, 20000.0f);

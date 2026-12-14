@@ -1,10 +1,11 @@
 # ZOOM L-8 ADVANCED - Professional Live Audio System
 # Fase 1: struttura, C++20, FLTK, configurazione multipiattaforma.
 # Fase 2: RtAudio, motore audio, dispositivo L-8, diagnostica.
+# Fase 3: mixer. Fase 4: analizzatori FFT (KissFFT).
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.2.0
+    VERSION 0.4.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -66,10 +67,27 @@ FetchContent_Declare(rtaudio
     GIT_TAG        6.0.1
     GIT_SHALLOW    TRUE)
 
-FetchContent_MakeAvailable(fltk nlohmann_json rtaudio)
+# --- KissFFT (Fase 4, analizzatori; licenza BSD-3) ---------------------------
+# Si scaricano solo i sorgenti (SOURCE_SUBDIR inesistente = niente CMake di
+# KissFFT) e si compilano i due file necessari: stessa build su MSVC e GCC.
+FetchContent_Declare(kissfft
+    GIT_REPOSITORY https://github.com/mborgerding/kissfft.git
+    GIT_TAG        131.2.0
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  zl8-no-cmake)
 
-# Le dipendenze delle fasi successive (KissFFT, libsndfile) vengono aggiunte
-# qui solo nella fase che le usa: vedi docs/PIANO_DI_LAVORO.md.
+FetchContent_MakeAvailable(fltk nlohmann_json rtaudio kissfft)
+
+add_library(zl8_kissfft STATIC
+    ${kissfft_SOURCE_DIR}/kiss_fft.c
+    ${kissfft_SOURCE_DIR}/kiss_fftr.c)
+target_include_directories(zl8_kissfft SYSTEM PUBLIC ${kissfft_SOURCE_DIR})
+target_compile_definitions(zl8_kissfft PUBLIC kiss_fft_scalar=float)
+if(MSVC)
+    target_compile_definitions(zl8_kissfft PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# libsndfile verrà aggiunta nella Fase 7: vedi docs/PIANO_DI_LAVORO.md.
 find_package(Threads REQUIRED)
 
 # --- Opzioni comuni di compilazione ------------------------------------------
@@ -90,7 +108,7 @@ add_library(zl8_core STATIC
     src/RecordingEngine.cpp
     src/ZoomL8Device.cpp)
 target_link_libraries(zl8_core PUBLIC zl8_options nlohmann_json::nlohmann_json
-                               PRIVATE rtaudio Threads::Threads)
+                               PRIVATE rtaudio zl8_kissfft Threads::Threads)
 target_compile_definitions(zl8_core PUBLIC
     ZL8_VERSION_STRING="${PROJECT_VERSION}")
 

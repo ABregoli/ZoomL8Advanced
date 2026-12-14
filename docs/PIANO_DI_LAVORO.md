@@ -140,12 +140,26 @@ CMake aggiornato, istruzioni, test e documentazione.
 - Rimandato alla Fase 10: rifinitura grafica definitiva in stile L-8 e
   collegamento stereo dei canali 7/8.
 
-### Fase 4 – Analizzatori
-- Dipendenza: **KissFFT** (licenza BSD, leggera).
-- FFT 1024/2048/4096/8192, finestra Hann, media temporale, scala log 20 Hz–20 kHz,
-  picchi e frequenze dominanti, Freeze, Peak Hold, on/off per ingresso.
-- FFT eseguita fuori dal callback (thread di analisi alimentato da ring buffer).
-- Test: sinusoide nota → bin e ampiezza corretti.
+### Fase 4 – Analizzatori ✅ (da provare sul mixer reale)
+- Dipendenza: **KissFFT 131.2.0** (BSD-3) via FetchContent; si compilano solo
+  `kiss_fft.c` e `kiss_fftr.c`, senza il CMake di KissFFT.
+- `SpectrumCore`: FFT reale 1024/2048/4096/8192 con finestra di Hann, spettro
+  normalizzato (sinusoide a piena scala = 0 dBFS).
+- `SpectrumAnalyzer`: il callback copia i campioni degli ingressi attivi in
+  code lock-free (`SpscRing`, nessuna allocazione); un thread dedicato calcola
+  le FFT (~30 al secondo per ingresso), la media temporale (0–3 s), il peak
+  hold (1–10 s o infinito, poi discesa a 20 dB/s) e le 5 frequenze dominanti
+  (interpolazione parabolica, distanti almeno un semitono). Già pronto per
+  analizzare i bus monitor (Fasi 5 e 6).
+- Schermata SPECTRUM: un analizzatore per ingresso (griglia o vista singola),
+  asse logaritmico 20 Hz–20 kHz, -120…0 dB, spettro riempito, linea di peak
+  hold, marcatori e valori delle frequenze dominanti; per ogni ingresso
+  ON (analisi attiva), FRZ (freeze), HOLD; FFT, media e tenuta comuni,
+  salvate in `config/user.json` (sezione `analyzer`).
+- Test: livello e frequenza di sinusoidi note per tutte le dimensioni FFT,
+  due sinusoidi, silenzio, media, peak hold e reset, attivazione, cambio FFT,
+  thread reale, analisi degli ingressi nel motore, nessuna allocazione nel
+  callback con l'analisi attiva.
 
 ### Fase 5 – Monitor
 - 4 bus monitor indipendenti dal Master, matrice di routing ingresso × uscita
@@ -201,7 +215,7 @@ CMake aggiornato, istruzioni, test e documentazione.
 | FLTK 1.4.5 | 1 | GUI | FetchContent (compilata col progetto) |
 | nlohmann/json 3.12 | 1 | JSON | FetchContent (header-only) |
 | RtAudio 6 | 2 | Audio I/O | FetchContent |
-| KissFFT | 4 | FFT | FetchContent |
+| KissFFT 131.2.0 | 4 | FFT | FetchContent (solo i sorgenti C) |
 | libsndfile ≥ 1.1 | 7 | WAV, decodifica basi | Linux: pacchetto di sistema; Windows: vcpkg o FetchContent (da decidere in Fase 7) |
 
 ## Fonti

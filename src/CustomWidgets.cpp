@@ -304,4 +304,159 @@ void LitButton::draw() {
     fl_draw(label(), x(), y(), w(), h(), FL_ALIGN_CENTER);
 }
 
+
+// ---------------------------------------------------------------------------
+// SpectrumView (Fase 4)
+// ---------------------------------------------------------------------------
+namespace {
+const float kLogSpan = std::log10(kSpectrumMaxHz / kSpectrumMinHz);
+
+std::string hzText(float hz) {
+    char b[32];
+    if (hz >= 1000.0f) std::snprintf(b, sizeof b, hz >= 10000.0f ? "%.1f kHz" : "%.2f kHz", hz / 1000.0f);
+    else std::snprintf(b, sizeof b, "%.0f Hz", hz);
+    return b;
+}
+} // namespace
+
+SpectrumView::SpectrumView(int x, int y, int w, int h, const char* label) : Fl_Widget(x, y, w, h, label) {
+    box(FL_FLAT_BOX);
+    color(fl_rgb_color(14, 15, 17));
+}
+
+bool SpectrumView::setFrame(const SpectrumFrame& f) {
+    if (hasFrame_ && f.serial == frame_.serial && f.fftSize == frame_.fftSize) return false;
+    frame_ = f;
+    hasFrame_ = f.valid;
+    redraw();
+    return true;
+}
+
+void SpectrumView::clearFrame() {
+    if (!hasFrame_) return;
+    hasFrame_ = false;
+    redraw();
+}
+
+float SpectrumView::hzToX(float hz) const {
+    hz = std::clamp(hz, kSpectrumMinHz, kSpectrumMaxHz);
+    return plotX() + plotW() * std::log10(hz / kSpectrumMinHz) / kLogSpan;
+}
+float SpectrumView::xToHz(float px) const {
+    return kSpectrumMinHz * std::pow(10.0f, kLogSpan * (px - plotX()) / plotW());
+}
+float SpectrumView::dbToY(float db) const {
+    const float t = (std::clamp(db, minDb_, maxDb_) - minDb_) / (maxDb_ - minDb_);
+    return plotY() + plotH() * (1.0f - t);
+}
+float SpectrumView::yToDb(float py) const {
+    return minDb_ + (maxDb_ - minDb_) * (1.0f - (py - plotY()) / plotH());
+}
+
+// Valore di una colonna di pixel: massimo dei bin che vi cadono o, alle basse
+// frequenze (meno di un bin per pixel), interpolazione lineare.
+float SpectrumView::binValue(const std::vector<float>& db, float f0, float f1) const {
+    const float binHz = static_cast<float>(frame_.sampleRate) / frame_.fftSize;
+    const float b0 = f0 / binHz, b1 = f1 / binHz;
+    const int last = static_cast<int>(db.size()) - 1;
+    if (b1 - b0 < 1.0f) {
+        const float b = 0.5f * (b0 + b1);
+        const int k = std::clamp(static_cast<int>(b), 0, last - 1);
+        const float t = std::clamp(b - k, 0.0f, 1.0f);
+        return db[k] + (db[k + 1] - db[k]) * t;
+    }
+    const int k0 = std::clamp(static_cast<int>(std::ceil(b0)), 0, last);
+    const int k1 = std::clamp(static_cast<int>(b1), k0, last);
+    float v = db[k0];
+    for (int k = k0 + 1; k <= k1; ++k) v = std::max(v, db[k]);
+    return v;
+}
+
+void SpectrumView::draw() {
+    draw_box();
+    fl_push_clip(x(), y(), w(), h());
+    const int px = plotX(), py = plotY(), pw = plotW(), ph = plotH();
+    fl_font(FL_HELVETICA, compact_ ? 9 : 11);
+
+    // Griglia: decadi e 2/5, righe ogni 20 dB (10 dB se c'è spazio).
+    static const float marks[] = {20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000};
+    static const char* names[] = {"20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k"};
+    for (size_t i = 0; i < std::size(marks); ++i) {
+        const int gx = static_cast<int>(hzToX(marks[i]));
+        fl_color(fl_rgb_color(40, 42, 46));
+        fl_line(gx, py, gx, py + ph);
+        fl_color(fl_rgb_color(130, 130, 135));
+        if (i + 1 < std::size(marks) || !compact_)
+            fl_draw(names[i], gx - 20, py + ph, 40, compact_ ? 12 : 16, FL_ALIGN_CENTER);
+    }
+    const float step = ph > 220 ? 10.0f : 20.0f;
+    for (float d = maxDb_; d >= minDb_ - 0.1f; d -= step) {
+        const int gy = static_cast<int>(dbToY(d));
+        fl_color(fl_rgb_color(40, 42, 46));
+        fl_line(px, gy, px + pw, gy);
+        if (!compact_) {
+            char b[16];
+            std::snprintf(b, sizeof b, "%.0f", d);
+            fl_color(fl_rgb_color(130, 130, 135));
+            fl_draw(b, x() + 1, gy - 7, 30, 14, FL_ALIGN_RIGHT);
+        }
+    }
+
+    if (hasFrame_ && frame_.fftSize > 0 && !frame_.avgDb.empty()) {
+        fl_push_clip(px, py, pw, ph);
+        // Spettro mediato: area riempita + bordo.
+        std::vector<int> ys(static_cast<size_t>(pw));
+        for (int i = 0; i < pw; ++i) {
+            const float v = binValue(frame_.avgDb, xToHz(static_cast<float>(px + i)), xToHz(static_cast<float>(px + i + 1)));
+            ys[static_cast<size_t>(i)] = static_cast<int>(dbToY(v));
+        }
+        fl_color(fl_rgb_color(120, 60, 15));
+        for (int i = 0; i < pw; ++i) fl_yxline(px + i, py + ph, ys[static_cast<size_t>(i)]);
+        fl_color(fl_rgb_color(245, 140, 40));
+        fl_begin_line();
+        for (int i = 0; i < pw; ++i) fl_vertex(px + i, ys[static_cast<size_t>(i)]);
+        fl_end_line();
+        // Peak hold.
+        if (showHold_ && frame_.holdDb.size() == frame_.avgDb.size()) {
+            fl_color(fl_rgb_color(235, 215, 90));
+            fl_begin_line();
+            for (int i = 0; i < pw; ++i) {
+                const float v = binValue(frame_.holdDb, xToHz(static_cast<float>(px + i)), xToHz(static_cast<float>(px + i + 1)));
+                fl_vertex(px + i, dbToY(v));
+            }
+            fl_end_line();
+        }
+        drawOverlay();
+        // Frequenze dominanti: marcatori e testo.
+        const size_t shown = std::min<size_t>(frame_.peaks.size(), compact_ ? 1 : 3);
+        for (size_t i = 0; i < frame_.peaks.size() && i < 5; ++i) {
+            const auto& p = frame_.peaks[i];
+            const int mx = static_cast<int>(hzToX(p.hz)), my = static_cast<int>(dbToY(p.db));
+            fl_color(i == 0 ? fl_rgb_color(255, 255, 255) : fl_rgb_color(170, 200, 255));
+            fl_polygon(mx - 4, my - 9, mx + 4, my - 9, mx, my - 3);
+        }
+        fl_pop_clip();
+        for (size_t i = 0; i < shown; ++i) {
+            const auto& p = frame_.peaks[i];
+            char b[48];
+            std::snprintf(b, sizeof b, "%s  %.1f dB", hzText(p.hz).c_str(), p.db);
+            fl_color(i == 0 ? fl_rgb_color(255, 255, 255) : fl_rgb_color(170, 200, 255));
+            fl_draw(b, px + pw - 150, py + 2 + static_cast<int>(i) * (compact_ ? 11 : 14), 146, 14, FL_ALIGN_RIGHT);
+        }
+    } else {
+        drawOverlay();
+    }
+
+    fl_font(FL_HELVETICA_BOLD, compact_ ? 11 : 13);
+    if (!title_.empty()) {
+        fl_color(fl_rgb_color(230, 230, 230));
+        fl_draw(title_.c_str(), px + 4, py + 2, pw / 2, 16, FL_ALIGN_LEFT);
+    }
+    if (!badge_.empty()) {
+        fl_color(fl_rgb_color(240, 130, 30));
+        fl_draw(badge_.c_str(), px, py + 2, pw, 16, FL_ALIGN_CENTER);
+    }
+    fl_pop_clip();
+}
+
 } // namespace zl8::gui

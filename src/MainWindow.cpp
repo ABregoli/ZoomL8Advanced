@@ -5,6 +5,8 @@
 // prova, misura di latenza, meter di ingresso e uscita).
 // Fase 3: schermata MIXER (strisce di canale con nome, pan, mute, solo,
 // fader e meter; Master con uscite selezionabili). Stato in config/mixer.json.
+// Fase 4: schermata SPECTRUM (un analizzatore per ingresso, FFT, media, peak
+// hold, freeze, attivazione per canale, vista singola o a griglia).
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
@@ -19,6 +21,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -120,8 +123,9 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
     for (size_t i = 0; i < screens_.size(); ++i) {
         const auto sc = static_cast<Screen>(i);
         screens_[i] = sc == Screen::Settings ? buildSettings(0, cy, W, ch)
-                      : sc == Screen::Mixer  ? buildMixer(0, cy, W, ch)
-                                             : buildScreen(sc, 0, cy, W, ch);
+                      : sc == Screen::Mixer    ? buildMixer(0, cy, W, ch)
+                      : sc == Screen::Spectrum ? buildSpectrum(0, cy, W, ch)
+                                               : buildScreen(sc, 0, cy, W, ch);
     }
     tabs_->end();
 
@@ -613,6 +617,7 @@ void MainWindow::syncChannelLists() {
     fillChoice(latOut_, out, 0);
     fillChoice(latIn_, in, 0);
     if (nIn > 0) rebuildMixerStrips();
+    rebuildSpectrumPanels();
 }
 
 void MainWindow::timerCb(void* self) {
@@ -644,6 +649,7 @@ void MainWindow::onTimer() {
         for (auto& st : strips_) st.meter->redraw();
         masterMeter_->redraw();
     }
+    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Spectrum)]) updateSpectrum();
 
     double ms = 0;
     unsigned frames = 0;
@@ -693,6 +699,191 @@ void MainWindow::onTimer() {
         statusText_ = std::string("  ") + sbuf;
         status_->label(statusText_.c_str());
         status_->redraw();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Schermata SPECTRUM (Fase 4)
+// ---------------------------------------------------------------------------
+namespace {
+constexpr float kAvgChoices[] = {0.0f, 100.0f, 300.0f, 1000.0f, 3000.0f};
+constexpr float kHoldChoices[] = {1.0f, 2.0f, 5.0f, 10.0f, 0.0f}; // 0 = infinito
+
+template <typename T, size_t N>
+int nearestIndex(const T (&arr)[N], T v) {
+    int best = 0;
+    for (size_t i = 0; i < N; ++i)
+        if (std::fabs(static_cast<double>(arr[i]) - v) < std::fabs(static_cast<double>(arr[best]) - v))
+            best = static_cast<int>(i);
+    return best;
+}
+} // namespace
+
+Fl_Group* MainWindow::buildSpectrum(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Spectrum)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+
+    // Barra comandi comune a tutti gli analizzatori.
+    int bx = x + 60;
+    const int by = y + 8;
+    fftSize_ = new Fl_Choice(bx, by, 90, 26, "FFT");
+    for (unsigned n : kFftSizes) fftSize_->add(std::to_string(n).c_str());
+    fftSize_->value(nearestIndex(kFftSizes, cfg_.analyzer.fftSize));
+    fftSize_->tooltip("Campioni per FFT: più campioni = più risoluzione in frequenza, meno velocità");
+    bx += 90 + 80;
+    fftAvg_ = new Fl_Choice(bx, by, 100, 26, "Media");
+    for (const char* t : {"Nessuna", "100 ms", "300 ms", "1 s", "3 s"}) fftAvg_->add(t);
+    fftAvg_->value(nearestIndex(kAvgChoices, cfg_.analyzer.averagingMs));
+    fftAvg_->tooltip("Media temporale dello spettro");
+    bx += 100 + 100;
+    fftHold_ = new Fl_Choice(bx, by, 100, 26, "Peak hold");
+    for (const char* t : {"1 s", "2 s", "5 s", "10 s", "Infinito"}) fftHold_->add(t);
+    fftHold_->value(nearestIndex(kHoldChoices, cfg_.analyzer.peakHoldSec));
+    fftHold_->tooltip("Tempo di tenuta dei picchi prima della discesa");
+    for (auto* c : {fftSize_, fftAvg_, fftHold_}) {
+        c->labelsize(13);
+        c->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->applyAnalyzerControls(); }, this);
+    }
+    bx += 100 + 12;
+    auto* reset = new Fl_Button(bx, by, 120, 26, "Reset picchi");
+    reset->labelsize(13);
+    reset->callback([](Fl_Widget*, void* d) {
+        static_cast<MainWindow*>(d)->engine_.analyzer().resetPeakHold(kAnalyzerSources);
+    }, this);
+    bx += 120 + 70;
+    specView_ = new Fl_Choice(bx, by, 200, 26, "Vista");
+    specView_->labelsize(13);
+    specView_->add("Tutti gli ingressi");
+    specView_->value(0);
+    specView_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->rebuildSpectrumPanels(); }, this);
+
+    specArea_ = new Fl_Group(x, y + 42, w, h - 42);
+    specArea_->end();
+    g->resizable(specArea_);
+    g->end();
+
+    engine_.analyzer().setSettings(cfg_.analyzer);
+    return g;
+}
+
+void MainWindow::applyAnalyzerControls() {
+    auto& a = cfg_.analyzer;
+    a.fftSize = kFftSizes[std::clamp(fftSize_->value(), 0, static_cast<int>(std::size(kFftSizes)) - 1)];
+    a.averagingMs = kAvgChoices[std::clamp(fftAvg_->value(), 0, static_cast<int>(std::size(kAvgChoices)) - 1)];
+    a.peakHoldSec = kHoldChoices[std::clamp(fftHold_->value(), 0, static_cast<int>(std::size(kHoldChoices)) - 1)];
+    engine_.analyzer().setSettings(a);
+    std::string err;
+    if (!saveConfig(paths_.userConfig, cfg_, err)) setStatus("Impostazioni FFT non salvate: " + err);
+}
+
+void MainWindow::rebuildSpectrumPanels() {
+    const unsigned n = meterIn_;
+    specState_.resize(n);
+    for (unsigned c = 0; c < kMonitorSourceBase; ++c)
+        engine_.analyzer().setEnabled(c, c < n && specState_[c].on);
+
+    // Menu della vista: tutti o un solo ingresso.
+    const int prevView = specView_->value();
+    std::vector<std::string> views = {"Tutti gli ingressi"};
+    for (unsigned c = 0; c < n; ++c) views.push_back(engine_.inputChannelName(c));
+    fillChoice(specView_, views, prevView);
+
+    specArea_->clear();
+    specUi_.clear();
+    specIndex_.clear();
+    specCtx_.clear();
+    if (n == 0) {
+        specArea_->redraw();
+        return;
+    }
+    if (specView_->value() > 0) specIndex_.push_back(static_cast<unsigned>(specView_->value() - 1));
+    else for (unsigned c = 0; c < n; ++c) specIndex_.push_back(c);
+
+    const int count = static_cast<int>(specIndex_.size());
+    const int cols = count == 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : count <= 16 ? 4 : 6;
+    const int rows = (count + cols - 1) / cols;
+    const int ax = specArea_->x() + 6, ay = specArea_->y(), aw = specArea_->w() - 12, ah = specArea_->h() - 6;
+    const int pw = aw / cols, ph = ah / rows;
+    const bool compact = count > 4;
+    specArea_->begin();
+    for (int i = 0; i < count; ++i) {
+        const unsigned ch = specIndex_[static_cast<size_t>(i)];
+        const int px = ax + (i % cols) * pw, py = ay + (i / cols) * ph;
+        auto ctx = std::make_unique<StripCtx>(StripCtx{this, static_cast<size_t>(i)});
+        void* ud = ctx.get();
+        specCtx_.push_back(std::move(ctx));
+        auto* bg = new Fl_Box(px, py, pw - 6, ph - 6);
+        bg->box(FL_FLAT_BOX);
+        bg->color(fl_rgb_color(30, 30, 33));
+
+        SpecUi ui;
+        const int bw = 46, bh = 22, btnY = py + 3;
+        int bxr = px + pw - 6 - 4 - bw;
+        ui.hold = new LitButton(bxr, btnY, bw, bh, "HOLD", fl_rgb_color(235, 215, 90));
+        bxr -= bw + 4;
+        ui.freeze = new LitButton(bxr, btnY, bw, bh, "FRZ", fl_rgb_color(90, 160, 240));
+        bxr -= bw + 4;
+        ui.on = new LitButton(bxr, btnY, bw, bh, "ON", fl_rgb_color(80, 200, 90));
+        ui.on->tooltip("Attiva o disattiva l'analisi di questo ingresso");
+        ui.freeze->tooltip("Congela il grafico");
+        ui.hold->tooltip("Mostra la linea di peak hold");
+        auto* name = new Fl_Box(px + 6, btnY, bxr - px - 10, bh);
+        name->copy_label(engine_.inputChannelName(ch).c_str());
+        name->labelfont(FL_HELVETICA_BOLD);
+        name->labelsize(13);
+        name->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+
+        ui.view = new SpectrumView(px + 3, py + bh + 6, pw - 12, ph - bh - 15);
+        ui.view->setCompact(compact);
+        ui.view->setShowHold(specState_[ch].hold);
+        ui.on->value(specState_[ch].on);
+        ui.freeze->value(specState_[ch].freeze);
+        ui.hold->value(specState_[ch].hold);
+
+        auto toggle = [](Fl_Widget* w, void* d) {
+            auto* c = static_cast<StripCtx*>(d);
+            auto* self = c->win;
+            const unsigned chn = self->specIndex_[c->index];
+            auto& ui2 = self->specUi_[c->index];
+            auto& st = self->specState_[chn];
+            const bool v = static_cast<LitButton*>(w)->value() != 0;
+            if (w == ui2.on) {
+                st.on = v;
+                self->engine_.analyzer().setEnabled(chn, v);
+            } else if (w == ui2.freeze) {
+                st.freeze = v;
+            } else {
+                st.hold = v;
+                ui2.view->setShowHold(v);
+            }
+        };
+        ui.on->callback(toggle, ud);
+        ui.freeze->callback(toggle, ud);
+        ui.hold->callback(toggle, ud);
+        specUi_.push_back(ui);
+    }
+    specArea_->end();
+    specArea_->redraw();
+}
+
+void MainWindow::updateSpectrum() {
+    auto& an = engine_.analyzer();
+    for (size_t i = 0; i < specUi_.size(); ++i) {
+        const unsigned ch = specIndex_[i];
+        auto& ui = specUi_[i];
+        const auto& st = specState_[ch];
+        if (!st.on) {
+            ui.view->clearFrame();
+            ui.view->setBadge("ANALISI SPENTA");
+            continue;
+        }
+        if (st.freeze) {
+            ui.view->setBadge("FREEZE");
+            continue;
+        }
+        ui.view->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
+        if (an.read(ch, specFrame_)) ui.view->setFrame(specFrame_);
     }
 }
 

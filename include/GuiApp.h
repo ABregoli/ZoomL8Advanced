@@ -10,6 +10,7 @@
 #include <FL/Fl_Valuator.H>
 #include <FL/Fl_Widget.H>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <memory>
@@ -97,6 +98,46 @@ private:
     Fl_Color lit_;
 };
 
+// Analizzatore di spettro (Fase 4): asse logaritmico 20 Hz - 20 kHz, spettro
+// mediato riempito, linea di peak hold, frequenze dominanti. Le classi derivate
+// possono disegnare sopra lo spettro (curva dell'EQ, Fase 5) con drawOverlay().
+class SpectrumView : public Fl_Widget {
+public:
+    SpectrumView(int x, int y, int w, int h, const char* label = nullptr);
+
+    // Copia il frame; restituisce true se è nuovo (serial diverso).
+    bool setFrame(const SpectrumFrame& f);
+    void clearFrame();
+    void setShowHold(bool on) { showHold_ = on; redraw(); }
+    void setTitle(const std::string& t) { title_ = t; redraw(); }
+    void setBadge(const std::string& b) { if (b != badge_) { badge_ = b; redraw(); } }
+    void setCompact(bool c) { compact_ = c; redraw(); }
+    void setRange(float minDb, float maxDb) { minDb_ = minDb; maxDb_ = maxDb; redraw(); }
+    void draw() override;
+
+    // Conversioni nell'area del grafico (anche per le classi derivate).
+    int plotX() const { return x() + (compact_ ? 2 : 34); }
+    int plotY() const { return y() + 2; }
+    int plotW() const { return std::max(1, w() - (compact_ ? 4 : 36)); }
+    int plotH() const { return std::max(1, h() - (compact_ ? 14 : 18)); }
+    float hzToX(float hz) const;
+    float xToHz(float px) const;
+    float dbToY(float db) const;
+    float yToDb(float py) const;
+
+protected:
+    virtual void drawOverlay() {}
+    SpectrumFrame frame_;
+    bool hasFrame_ = false;
+    float minDb_ = -120.0f, maxDb_ = 0.0f;
+
+private:
+    float binValue(const std::vector<float>& db, float f0, float f1) const;
+    bool showHold_ = true;
+    bool compact_ = false;
+    std::string title_, badge_;
+};
+
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
     Mixer, Spectrum, Monitor, Equalizer, BackingTrack, Recording,
@@ -129,6 +170,10 @@ private:
     void rebuildMixerStrips();
     void publishMixer();
     void saveMixerState();
+    Fl_Group* buildSpectrum(int x, int y, int w, int h);
+    void rebuildSpectrumPanels();
+    void applyAnalyzerControls();
+    void updateSpectrum();
     static void timerCb(void* self);
 
     AppConfig& cfg_;
@@ -192,6 +237,29 @@ private:
     std::string masterDbText_;
     Fl_Box* mixerNote_ = nullptr;
     std::string mixerNoteText_;
+
+    // Schermata SPECTRUM (Fase 4)
+    Fl_Group* specArea_ = nullptr;
+    Fl_Choice* fftSize_ = nullptr;
+    Fl_Choice* fftAvg_ = nullptr;
+    Fl_Choice* fftHold_ = nullptr;
+    Fl_Choice* specView_ = nullptr;
+    struct SpecUi {
+        SpectrumView* view = nullptr;
+        LitButton* on = nullptr;
+        LitButton* freeze = nullptr;
+        LitButton* hold = nullptr;
+    };
+    struct SpecState {
+        bool on = true;
+        bool freeze = false;
+        bool hold = true;
+    };
+    std::vector<SpecUi> specUi_;
+    std::vector<unsigned> specIndex_;          // canale mostrato da ogni pannello
+    std::vector<SpecState> specState_;         // per canale, conservato fra le ricostruzioni
+    std::vector<std::unique_ptr<StripCtx>> specCtx_;
+    SpectrumFrame specFrame_;
 };
 
 } // namespace zl8::gui
