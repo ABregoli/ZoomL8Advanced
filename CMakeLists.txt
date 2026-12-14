@@ -123,6 +123,8 @@ if(ZL8_BUILD_TESTS)
              COMMAND zl8_diag --demo --seconds 1 --latency 1 1
                      --report ${CMAKE_CURRENT_BINARY_DIR}/diag_demo_report.json)
     add_test(NAME app_check_demo COMMAND ZoomL8Advanced --demo --check)
+    add_test(NAME app_reports_stray_argument COMMAND ZoomL8Advanced -iconic stray --demo --check)
+    set_tests_properties(app_reports_stray_argument PROPERTIES PASS_REGULAR_EXPRESSION "sconosciuto ignorato: stray")
     add_test(NAME app_rejects_demo_and_hardware
              COMMAND ZoomL8Advanced --demo --hardware --check)
     set_tests_properties(app_rejects_demo_and_hardware PROPERTIES WILL_FAIL TRUE)

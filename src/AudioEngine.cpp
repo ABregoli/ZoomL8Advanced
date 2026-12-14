@@ -487,6 +487,10 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
         m.state = EngineState::Error;
         m.setMessage(error);
         m.rt.reset();
+        // Nessuno stream: niente canali, così una misura di latenza viene rifiutata.
+        nIn_ = 0;
+        nOut_ = 0;
+        m.latState = 0;
         return false;
     }
     m.wantRunning = true;
@@ -518,6 +522,8 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
                 if (im.wantRunning && (im.deviceLost || !running || stalled)) {
                     if (im.state != EngineState::Reconnecting) {
                         im.state = EngineState::Reconnecting;
+                        // Una misura in corso non può finire senza callback: timeout.
+                        for (int s : {1, 2}) im.latState.compare_exchange_strong(s, 4);
                         im.setMessage("Dispositivo perso, tentativo di riconnessione...");
                         if (im.rt && im.rt->isStreamOpen()) im.rt->closeStream();
                         im.rt.reset();
