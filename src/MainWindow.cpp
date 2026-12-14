@@ -162,12 +162,10 @@ void MainWindow::saveMixerState() {
         if (!out) return;
         out << mixer_.toJson();
     }
+    // rename sostituisce il file precedente; se fallisce, quello resta intatto.
     std::error_code ec;
     std::filesystem::rename(tmp, file, ec);
-    if (ec) {
-        std::filesystem::remove(file, ec);
-        std::filesystem::rename(tmp, file, ec);
-    }
+    if (ec) std::filesystem::remove(tmp, ec);
 }
 
 Fl_Group* MainWindow::buildScreen(Screen s, int x, int y, int w, int h) {
@@ -467,7 +465,9 @@ void MainWindow::rebuildMixerStrips() {
     }
     mixerArea_->end();
 
-    // Master e menu delle uscite.
+    // Master e menu delle uscite (uscite salvate per un altro dispositivo
+    // vengono riportate su uscite esistenti, così menu e audio coincidono).
+    mixer_.fitOutputs(meterOut_);
     std::vector<std::string> outs = {"(nessuna)"};
     for (unsigned c = 0; c < meterOut_; ++c) outs.push_back(engine_.outputChannelName(c));
     fillChoice(masterOutL_, outs, mixer_.master().outLeft + 1);

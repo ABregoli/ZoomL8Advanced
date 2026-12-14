@@ -88,11 +88,14 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         r.error = "la radice del file non è un oggetto JSON";
         return r;
     }
-    if (j.value("format", std::string()) != kConfigFormat) {
+    // Campi di intestazione letti senza eccezioni anche se hanno il tipo sbagliato.
+    const auto fmt = j.find("format");
+    if (fmt == j.end() || !fmt->is_string() || fmt->get<std::string>() != kConfigFormat) {
         r.error = "formato non riconosciuto (atteso \"" + std::string(kConfigFormat) + "\")";
         return r;
     }
-    int version = j.value("version", 0);
+    const auto ver = j.find("version");
+    const int version = (ver != j.end() && ver->is_number_integer()) ? ver->get<int>() : 0;
     if (version < 1) {
         r.error = "numero di versione mancante o non valido";
         return r;
@@ -181,15 +184,13 @@ bool saveConfig(const fs::path& file, const AppConfig& cfg, std::string& error) 
             return false;
         }
     }
+    // std::filesystem::rename sostituisce il file esistente sia su Windows sia
+    // su Linux. Se fallisce, il file precedente resta intatto.
     fs::rename(tmp, file, ec);
     if (ec) {
-        // Su alcuni filesystem rename non sovrascrive: rimuovi e riprova.
-        fs::remove(file, ec);
-        fs::rename(tmp, file, ec);
-        if (ec) {
-            error = "impossibile sostituire " + file.string() + ": " + ec.message();
-            return false;
-        }
+        error = "impossibile sostituire " + file.string() + ": " + ec.message();
+        fs::remove(tmp, ec);
+        return false;
     }
     return true;
 }
@@ -384,22 +385,28 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
         error = std::string("JSON non valido: ") + e.what();
         return false;
     }
-    if (!j.is_object() || j.value("format", std::string()) != "ZoomL8Advanced.Mixer") {
+    const auto fmt = j.is_object() ? j.find("format") : j.end();
+    if (!j.is_object() || fmt == j.end() || !fmt->is_string() || fmt->get<std::string>() != "ZoomL8Advanced.Mixer") {
         error = "formato del mixer non riconosciuto";
         return false;
     }
-    const int v = j.value("version", 0);
+    const auto ver = j.find("version");
+    const int v = (ver != j.end() && ver->is_number_integer()) ? ver->get<int>() : 0;
     if (v < 1 || v > kFormatVersion) {
         error = "versione del mixer non supportata: " + std::to_string(v);
         return false;
     }
+    // Si lavora su una copia: in caso di errore il mixer resta com'era.
+    std::vector<ChannelStrip> chans = channels_;
+    MasterStrip master = master_;
     try {
         if (auto it = j.find("channels"); it != j.end() && it->is_array()) {
-            const size_t n = std::min(it->size(), static_cast<size_t>(kMixerMaxChannels));
-            if (channels_.size() < n) channels_.resize(n);
+            // Solo i canali che esistono sul dispositivo attuale.
+            const size_t n = std::min(it->size(), chans.size());
             for (size_t i = 0; i < n; ++i) {
                 const auto& c = (*it)[i];
-                auto& d = channels_[i];
+                if (!c.is_object()) continue;
+                auto& d = chans[i];
                 d.name = c.value("name", d.name);
                 d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
                 d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
@@ -408,16 +415,27 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
             }
         }
         if (auto it = j.find("master"); it != j.end() && it->is_object()) {
-            master_.faderDb = std::clamp(it->value("faderDb", master_.faderDb), kFaderMinDb, kFaderMaxDb);
-            master_.mute = it->value("mute", master_.mute);
-            master_.outLeft = std::clamp(it->value("outLeft", master_.outLeft), -1, static_cast<int>(kMixerMaxChannels) - 1);
-            master_.outRight = std::clamp(it->value("outRight", master_.outRight), -1, static_cast<int>(kMixerMaxChannels) - 1);
+            master.faderDb = std::clamp(it->value("faderDb", master.faderDb), kFaderMinDb, kFaderMaxDb);
+            master.mute = it->value("mute", master.mute);
+            master.outLeft = std::clamp(it->value("outLeft", master.outLeft), -1, static_cast<int>(kMixerMaxChannels) - 1);
+            master.outRight = std::clamp(it->value("outRight", master.outRight), -1, static_cast<int>(kMixerMaxChannels) - 1);
         }
     } catch (const json::exception& e) {
         error = std::string("valore non valido: ") + e.what();
         return false;
     }
+    channels_ = std::move(chans);
+    master_ = master;
     return true;
+}
+
+void MixerModel::fitOutputs(unsigned outputs) {
+    // Uscite salvate per un altro dispositivo: si torna alle prime due.
+    auto fit = [outputs](int& o, int def) {
+        if (o >= static_cast<int>(outputs)) o = def < static_cast<int>(outputs) ? def : -1;
+    };
+    fit(master_.outLeft, 0);
+    fit(master_.outRight, outputs > 1 ? 1 : 0);
 }
 
 } // namespace zl8

@@ -291,14 +291,13 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.masterL.assign(m.maxFrames, 0.0f);
     m.masterR.assign(m.maxFrames, 0.0f);
     m.rampLen = std::max(1u, static_cast<unsigned>(kMixRampSec * sampleRate));
-    m.rampPos = m.rampLen;
-    // Il mixer riparte da zero: i guadagni salgono in rampa al primo snapshot.
+    // All'avvio il mixer parte dal silenzio e sale in rampa (10 ms) verso
+    // l'ultimo snapshot ricevuto: nessun click all'apertura dello stream.
+    { MixerSnapshot pending; if (m.mixerIn.read(pending)) m.mixTarget = pending; }
     m.startL.fill(0.0f);
     m.startR.fill(0.0f);
     m.startMaster = 0.0f;
-    { MixerSnapshot pending; if (m.mixerIn.read(pending)) m.mixTarget = pending; }
-    for (unsigned c = 0; c < kMaxChannels; ++c) { m.startL[c] = m.mixTarget.gainL[c]; m.startR[c] = m.mixTarget.gainR[c]; }
-    m.startMaster = m.mixTarget.masterGain;
+    m.rampPos = 0;
     m.demoSource.prepare(sampleRate, nIn);
     m.limiter.prepare(sampleRate);
     m.rmsCoef = static_cast<float>(std::exp(-1.0 / (kRmsWindowSec * sampleRate)));
@@ -469,7 +468,7 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
             if (lo < nOut && frame0 <= m.latImpulseFrame && m.latImpulseFrame < frame0 + frames) {
                 const unsigned start = static_cast<unsigned>(m.latImpulseFrame - frame0);
                 for (unsigned i = start; i < std::min(frames, start + kImpulseSamples); ++i)
-                    m.outPtr[lo][i] = kImpulseLevel;
+                    m.outPtr[lo][i] += kImpulseLevel; // sommato all'audio, poi limitato
             }
             bool found = false;
             if (x && frame0 + frames > m.latImpulseFrame) {

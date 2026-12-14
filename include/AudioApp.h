@@ -368,8 +368,12 @@ public:
     MixerSnapshot snapshot() const;
 
     std::string toJson() const;
-    // Applica un JSON salvato; i canali vengono abbinati per posizione.
+    // Applica un JSON salvato ai canali esistenti (abbinati per posizione; i
+    // canali in più nel file vengono ignorati). In caso di errore il modello
+    // non cambia.
     bool fromJson(std::string_view text, std::string& error);
+    // Riporta su uscite valide un Master salvato per un dispositivo con più uscite.
+    void fitOutputs(unsigned outputs);
 
 private:
     std::vector<ChannelStrip> channels_;

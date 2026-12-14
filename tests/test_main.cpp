@@ -554,6 +554,41 @@ static void testMixerModel() {
     CHECK(!back.fromJson(R"({"format":"Altro","version":1})", err));
     CHECK(back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,"channels":[{"faderDb":99,"pan":-7}]})", err));
     CHECK(back.channel(0).faderDb == zl8::kFaderMaxDb && back.channel(0).pan == -1.0f);
+
+    // Intestazioni con il tipo sbagliato: errore, nessuna eccezione.
+    CHECK(!back.fromJson(R"({"format":5,"version":1})", err));
+    CHECK(!back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":"1"})", err));
+    zl8::AppConfig cfg;
+    CHECK(!zl8::parseConfig(R"({"format":7,"version":1})", cfg).ok);
+    CHECK(!zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":"1"})", cfg).ok);
+
+    // Un valore errato in un canale: errore e modello invariato.
+    const float before = back.channel(1).faderDb;
+    CHECK(!back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,
+        "channels":[{"faderDb":-3},{"faderDb":"alto"}]})", err));
+    CHECK(back.channel(0).faderDb == zl8::kFaderMaxDb && back.channel(1).faderDb == before);
+
+    // Canali in più nel file (altro dispositivo): ignorati.
+    zl8::MixerModel small;
+    small.setChannels({"a", "b"}, false);
+    zl8::MixerModel big;
+    big.setChannels(std::vector<std::string>(8, "z"), false);
+    CHECK(small.fromJson(big.toJson(), err));
+    CHECK(small.size() == 2 && small.channel(0).name == "z");
+
+    // Uscite del Master salvate per un dispositivo con più uscite.
+    small.master().outLeft = 5;
+    small.master().outRight = 6;
+    small.fitOutputs(4);
+    CHECK(small.master().outLeft == 0 && small.master().outRight == 1);
+    small.master().outLeft = 3;
+    small.master().outRight = -1;
+    small.fitOutputs(4);
+    CHECK(small.master().outLeft == 3 && small.master().outRight == -1);
+    small.master().outLeft = 2;
+    small.master().outRight = 3;
+    small.fitOutputs(0);
+    CHECK(small.master().outLeft == -1 && small.master().outRight == -1);
 }
 
 static void testTripleBuffer() {
@@ -646,6 +681,16 @@ static void testEngineMixing() {
     }
     CHECK(maxStep < 0.0025f);           // 0,707 in 480 campioni = 0,0015 per campione
     CHECK(std::fabs(prev) < 1e-6f);     // dopo 10 ms il canale è muto
+    // Avvio: il mixer sale in rampa dal silenzio (snapshot pubblicato prima di prepare).
+    zl8::AudioEngine e;
+    m.channel(2).mute = false;
+    e.setMixer(m.snapshot());
+    e.prepare(48000, 4096, 12, 4);
+    std::vector<float> in(12 * 256, 0.0f), out(4 * 256, 0.0f);
+    for (unsigned i = 0; i < 256; ++i) in[2 * 256 + i] = 1.0f;
+    e.process(in.data(), out.data(), 256, false, false);
+    CHECK(out[0] < 0.01f);              // primo campione quasi muto
+    CHECK(out[255] > out[0]);           // poi sale
 }
 
 static void testNoAllocationInProcess() {

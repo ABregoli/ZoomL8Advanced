@@ -46,6 +46,7 @@ public:
     void draw() override;
 
 private:
+    void drawBars();
     bool compact_ = false;
     struct Ch {
         std::string name;

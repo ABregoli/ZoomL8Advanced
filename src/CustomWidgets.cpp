@@ -67,6 +67,13 @@ void LevelMeterBank::update(size_t i, float peak, float rms, bool clip, float dt
 void LevelMeterBank::draw() {
     draw_box();
     if (ch_.empty()) return;
+    // Con molti canali in poco spazio le colonne non devono uscire dal widget.
+    fl_push_clip(x(), y(), w(), h());
+    drawBars();
+    fl_pop_clip();
+}
+
+void LevelMeterBank::drawBars() {
     const int labelH = compact_ ? 0 : 18, clipH = 10, pad = compact_ ? 3 : 6, scaleW = compact_ ? 0 : 30;
     const int n = static_cast<int>(ch_.size());
     const int colW = std::max(compact_ ? 6 : 14, (w() - scaleW - pad) / n);
