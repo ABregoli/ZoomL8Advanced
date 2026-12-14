@@ -683,6 +683,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
         m.state = EngineState::Error;
         m.setMessage(error);
         m.rt.reset();
+        m.analyzer.stopThread(); // nessun thread di analisi se il motore non parte
         return false;
     }
     m.wantRunning = true;

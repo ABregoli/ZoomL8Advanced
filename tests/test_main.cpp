@@ -876,6 +876,20 @@ static void testEngineAnalyzer() {
     CHECK(rig.e.analyzer().read(2, f));
     CHECK(!f.peaks.empty() && std::fabs(f.peaks[0].hz - 440.0f) < 2.0f);
     CHECK(!rig.e.analyzer().read(3, f)); // ingresso non attivo
+
+    // Avvio fallito: il thread di analisi non resta attivo.
+    zl8::AudioEngine e;
+    zl8::AudioSettings bad;
+    bad.demoMode = false;
+    bad.api = "api-inesistente";
+    std::string err;
+    CHECK(!e.start(bad, err));
+    CHECK(!e.analyzer().threadRunning());
+    // In DEMO invece parte, e si ferma con stop().
+    zl8::AudioSettings demo;
+    CHECK(e.start(demo, err) && e.analyzer().threadRunning());
+    e.stop();
+    CHECK(!e.analyzer().threadRunning());
 }
 
 // --- Fase 5: EQ e bus monitor --------------------------------------------------
