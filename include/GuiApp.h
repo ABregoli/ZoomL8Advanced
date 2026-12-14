@@ -5,11 +5,14 @@
 
 #include "AudioApp.h"
 
+#include <FL/Fl_Button.H>
 #include <FL/Fl_Double_Window.H>
+#include <FL/Fl_Valuator.H>
 #include <FL/Fl_Widget.H>
 
 #include <array>
 #include <chrono>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -18,6 +21,7 @@ class Fl_Button;
 class Fl_Check_Button;
 class Fl_Choice;
 class Fl_Group;
+class Fl_Input;
 class Fl_Light_Button;
 class Fl_Tabs;
 
@@ -37,9 +41,12 @@ public:
     size_t channels() const { return ch_.size(); }
     // Valori lineari letti dal motore; dt = secondi dall'ultimo aggiornamento.
     void update(size_t ch, float peak, float rms, bool clip, float dt);
+    // Senza scala in dB e senza nomi: per i meter stretti delle strisce.
+    void setCompact(bool compact) { compact_ = compact; redraw(); }
     void draw() override;
 
 private:
+    bool compact_ = false;
     struct Ch {
         std::string name;
         float peakDb = -90, holdDb = -90, rmsDb = -90;
@@ -47,6 +54,46 @@ private:
         bool clip = false;
     };
     std::vector<Ch> ch_;
+};
+
+// Fader verticale in stile L-8: valore = corsa 0..1 (convertita in dB con
+// faderPosToDb). Trascinamento relativo (con Shift: movimento fine), rotella,
+// doppio clic = 0 dB. Scala stampata a sinistra.
+class L8Fader : public Fl_Valuator {
+public:
+    L8Fader(int x, int y, int w, int h, const char* label = nullptr);
+    float db() const { return faderPosToDb(static_cast<float>(value())); }
+    void setDb(float db) { value(faderDbToPos(db)); }
+    void draw() override;
+    int handle(int event) override;
+
+private:
+    int dragStartY_ = 0;
+    double dragStartValue_ = 0;
+    int slotTop() const;
+    int slotBottom() const;
+};
+
+// Manopola rotante (pan): -1..+1, trascinamento verticale, doppio clic = centro.
+class PanKnob : public Fl_Valuator {
+public:
+    PanKnob(int x, int y, int w, int h, const char* label = nullptr);
+    void draw() override;
+    int handle(int event) override;
+
+private:
+    int dragStartY_ = 0;
+    double dragStartValue_ = 0;
+};
+
+// Pulsante a levetta illuminato (MUTE rosso, SOLO giallo...).
+class LitButton : public Fl_Button {
+public:
+    LitButton(int x, int y, int w, int h, const char* label, Fl_Color litColor);
+    void draw() override;
+
+private:
+    Fl_Color lit_;
 };
 
 // Schermate previste dalle specifiche (sezione 14).
@@ -77,6 +124,10 @@ private:
     void readSettingsControls();
     void syncChannelLists();
     void onTimer();
+    Fl_Group* buildMixer(int x, int y, int w, int h);
+    void rebuildMixerStrips();
+    void publishMixer();
+    void saveMixerState();
     static void timerCb(void* self);
 
     AppConfig& cfg_;
@@ -109,6 +160,36 @@ private:
     std::string engineInfoText_, latText_;
     unsigned meterIn_ = 0, meterOut_ = 0;
     bool meterL8_ = false;
+
+    // Schermata MIXER (Fase 3)
+    MixerModel mixer_;
+    std::string pendingMixerJson_;     // stato salvato da applicare ai canali
+    Fl_Group* mixerArea_ = nullptr;    // contiene le strisce (ricostruite)
+    struct StripUi {
+        Fl_Input* name = nullptr;
+        PanKnob* pan = nullptr;
+        LitButton* mute = nullptr;
+        LitButton* solo = nullptr;
+        L8Fader* fader = nullptr;
+        LevelMeterBank* meter = nullptr;
+        Fl_Box* db = nullptr;
+        std::string dbText;
+    };
+    std::vector<StripUi> strips_;
+    struct StripCtx {
+        MainWindow* win;
+        size_t index;
+    };
+    std::vector<std::unique_ptr<StripCtx>> stripCtx_;
+    L8Fader* masterFader_ = nullptr;
+    LitButton* masterMute_ = nullptr;
+    LevelMeterBank* masterMeter_ = nullptr;
+    Fl_Choice* masterOutL_ = nullptr;
+    Fl_Choice* masterOutR_ = nullptr;
+    Fl_Box* masterDb_ = nullptr;
+    std::string masterDbText_;
+    Fl_Box* mixerNote_ = nullptr;
+    std::string mixerNoteText_;
 };
 
 } // namespace zl8::gui

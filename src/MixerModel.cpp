@@ -1,11 +1,14 @@
 // ZOOM L-8 ADVANCED - modello dati e persistenza JSON.
 // Fase 1: configurazione generale e cartelle dati.
-// Fase 3 e 9: modello del mixer, routing, profili, scene e scalette.
+// Fase 3: modello del mixer (canali, Master, uscite), legge di pan, scala del
+//         fader, snapshot per il motore audio, salvataggio JSON.
+// Fase 9: profili, scene e scalette.
 #include "AudioApp.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <system_error>
@@ -250,6 +253,171 @@ ConfigResult loadEffectiveConfig(const AppPaths& paths, AppConfig& out) {
     result.ok = true;
     result.error.clear();
     return result;
+}
+
+// ===========================================================================
+// FASE 3 - Mixer
+// ===========================================================================
+
+float dbToGain(float db) {
+    if (db <= kFaderMinDb) return 0.0f;
+    return std::pow(10.0f, db / 20.0f);
+}
+
+float gainToDb(float gain) {
+    if (gain <= 0.0f) return kFaderMinDb;
+    return std::max(kFaderMinDb, 20.0f * std::log10(gain));
+}
+
+void panGains(float pan, float& left, float& right) {
+    const float p = std::clamp(pan, -1.0f, 1.0f);
+    const float angle = (p + 1.0f) * 0.25f * 3.14159265358979f; // 0 .. pi/2
+    left = std::cos(angle);
+    right = std::sin(angle);
+}
+
+namespace {
+// Punti della scala del fader: corsa (0..1) -> dB. Tra due punti si interpola
+// linearmente in dB. 0 dB a circa 3/4 della corsa, come sui mixer reali.
+struct FaderPoint {
+    float pos, db;
+};
+constexpr FaderPoint kFaderScale[] = {
+    {0.00f, kFaderMinDb}, {0.04f, -60.0f}, {0.10f, -50.0f}, {0.18f, -40.0f}, {0.28f, -30.0f},
+    {0.40f, -20.0f},      {0.53f, -10.0f}, {0.64f, -5.0f},  {0.76f, 0.0f},   {0.88f, 5.0f},
+    {1.00f, kFaderMaxDb},
+};
+} // namespace
+
+float faderPosToDb(float pos) {
+    pos = std::clamp(pos, 0.0f, 1.0f);
+    for (size_t i = 1; i < std::size(kFaderScale); ++i) {
+        const auto& a = kFaderScale[i - 1];
+        const auto& b = kFaderScale[i];
+        if (pos <= b.pos) {
+            return a.db + (b.db - a.db) * (pos - a.pos) / (b.pos - a.pos);
+        }
+    }
+    return kFaderMaxDb;
+}
+
+float faderDbToPos(float db) {
+    if (db <= kFaderMinDb) return 0.0f;
+    db = std::min(db, kFaderMaxDb);
+    for (size_t i = 1; i < std::size(kFaderScale); ++i) {
+        const auto& a = kFaderScale[i - 1];
+        const auto& b = kFaderScale[i];
+        if (db <= b.db) {
+            return a.pos + (b.pos - a.pos) * (db - a.db) / (b.db - a.db);
+        }
+    }
+    return 1.0f;
+}
+
+void MixerModel::setChannels(const std::vector<std::string>& names, bool zoomL8) {
+    const size_t n = std::min<size_t>(names.size(), kMixerMaxChannels);
+    const size_t old = channels_.size();
+    channels_.resize(n);
+    for (size_t i = old; i < n; ++i) {
+        ChannelStrip c;
+        c.name = names[i];
+        if (zoomL8) {
+            // MASTER L/R: rischio di anello, partono in MUTE e panoramicati.
+            if (i == 0 || i == 1) c.mute = true;
+            // Canali stereo 7 e 8: L a sinistra, R a destra.
+            if (i == 0 || i == 8 || i == 10) c.pan = -1.0f;
+            if (i == 1 || i == 9 || i == 11) c.pan = 1.0f;
+        }
+        channels_[i] = c;
+    }
+}
+
+bool MixerModel::anySolo() const {
+    return std::any_of(channels_.begin(), channels_.end(), [](const ChannelStrip& c) { return c.solo; });
+}
+
+bool MixerModel::audible(size_t i) const {
+    const auto& c = channels_.at(i);
+    if (c.mute) return false;
+    return !anySolo() || c.solo;
+}
+
+MixerSnapshot MixerModel::snapshot() const {
+    MixerSnapshot s;
+    s.channels = static_cast<unsigned>(channels_.size());
+    const bool solo = anySolo();
+    for (size_t i = 0; i < channels_.size(); ++i) {
+        const auto& c = channels_[i];
+        const bool on = !c.mute && (!solo || c.solo);
+        float l = 0, r = 0;
+        panGains(c.pan, l, r);
+        const float g = on ? dbToGain(c.faderDb) : 0.0f;
+        s.gainL[i] = g * l;
+        s.gainR[i] = g * r;
+    }
+    s.masterGain = master_.mute ? 0.0f : dbToGain(master_.faderDb);
+    s.outLeft = master_.outLeft;
+    s.outRight = master_.outRight;
+    return s;
+}
+
+std::string MixerModel::toJson() const {
+    json chans = json::array();
+    for (const auto& c : channels_)
+        chans.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
+    json j = {{"format", "ZoomL8Advanced.Mixer"},
+              {"version", kFormatVersion},
+              {"channels", chans},
+              {"master",
+               {{"faderDb", master_.faderDb},
+                {"mute", master_.mute},
+                {"outLeft", master_.outLeft},
+                {"outRight", master_.outRight}}}};
+    return j.dump(2) + "\n";
+}
+
+bool MixerModel::fromJson(std::string_view text, std::string& error) {
+    json j;
+    try {
+        j = json::parse(text.begin(), text.end());
+    } catch (const json::parse_error& e) {
+        error = std::string("JSON non valido: ") + e.what();
+        return false;
+    }
+    if (!j.is_object() || j.value("format", std::string()) != "ZoomL8Advanced.Mixer") {
+        error = "formato del mixer non riconosciuto";
+        return false;
+    }
+    const int v = j.value("version", 0);
+    if (v < 1 || v > kFormatVersion) {
+        error = "versione del mixer non supportata: " + std::to_string(v);
+        return false;
+    }
+    try {
+        if (auto it = j.find("channels"); it != j.end() && it->is_array()) {
+            const size_t n = std::min(it->size(), static_cast<size_t>(kMixerMaxChannels));
+            if (channels_.size() < n) channels_.resize(n);
+            for (size_t i = 0; i < n; ++i) {
+                const auto& c = (*it)[i];
+                auto& d = channels_[i];
+                d.name = c.value("name", d.name);
+                d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
+                d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
+                d.mute = c.value("mute", d.mute);
+                d.solo = c.value("solo", d.solo);
+            }
+        }
+        if (auto it = j.find("master"); it != j.end() && it->is_object()) {
+            master_.faderDb = std::clamp(it->value("faderDb", master_.faderDb), kFaderMinDb, kFaderMaxDb);
+            master_.mute = it->value("mute", master_.mute);
+            master_.outLeft = std::clamp(it->value("outLeft", master_.outLeft), -1, static_cast<int>(kMixerMaxChannels) - 1);
+            master_.outRight = std::clamp(it->value("outRight", master_.outRight), -1, static_cast<int>(kMixerMaxChannels) - 1);
+        }
+    } catch (const json::exception& e) {
+        error = std::string("valore non valido: ") + e.what();
+        return false;
+    }
+    return true;
 }
 
 } // namespace zl8

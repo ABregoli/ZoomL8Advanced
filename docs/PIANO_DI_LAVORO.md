@@ -1,6 +1,6 @@
 # Piano di lavoro – ZOOM L-8 ADVANCED
 
-Aggiornato: 14 dicembre 2026 · Fase corrente: **2 completata** (da verificare sul mixer), prossima **3**
+Aggiornato: 14 dicembre 2026 · Fase corrente: **3 completata** (2 e 3 da verificare sul mixer), prossima **4**
 
 ## 1. Cosa sappiamo dello Zoom L-8 via USB
 
@@ -118,12 +118,27 @@ CMake aggiornato, istruzioni, test e documentazione.
   solo DEMO). **Da verificare:** compilazione con VS 2022, ASIO/WASAPI, ALSA/JACK
   reali e tutto il comportamento con lo L-8 collegato (`zl8_diag`).
 
-### Fase 3 – Mixer
-- `MixerModel`: canali (nome, fader, mute, solo, pan), bus Master.
-- Primi controlli personalizzati: fader stile L-8, LED mute/solo, VU e peak meter con peak hold e clip.
-- Schermata MIXER operativa con i 12 ingressi (o quelli del dispositivo).
-- Parametri GUI → motore tramite snapshot a doppio buffer e rampe anti-click.
-- Test: mix di guadagni noti, mute/solo, legge di pan, assenza di click nelle rampe.
+### Fase 3 – Mixer ✅ (da provare sul mixer reale)
+- `MixerModel`: canali (nome, fader -∞…+10 dB, pan, mute, solo), Master
+  (fader, mute, uscite L/R selezionabili), salvataggio JSON versionato
+  (`config/mixer.json`, ricaricato all'avvio; base per i profili della Fase 9).
+- Legge di pan a potenza costante (-3 dB al centro); scala del fader simile a
+  quella dello L-8 (0 dB a 3/4 della corsa).
+- SOLO "in place": se un canale è in solo, gli altri non in solo tacciono.
+- Protezione dall'anello con lo L-8: i canali MASTER L/R nascono in MUTE (il
+  Master del software esce su USB1-2 → CH7 → MASTER del mixer → di nuovo nel
+  software). CH7 e CH8 L/R nascono panoramicati a sinistra/destra.
+- Motore: bus Master stereo; parametri dalla GUI tramite `TripleBuffer`
+  lock-free; rampe lineari di 10 ms su tutti i guadagni (niente click).
+- Controlli personalizzati: `L8Fader` (tappo nero con linea bianca, scala in dB,
+  doppio clic = 0 dB, Shift = fine, rotella, frecce), `PanKnob`, `LitButton`
+  (MUTE rosso, SOLO giallo), meter compatti per canale e meter del Master.
+- Schermata MIXER operativa; i canali seguono il dispositivo attivo.
+- Test: 188 controlli (scala fader, pan, modello, solo/mute, JSON,
+  TripleBuffer multi-thread, mixing, uscite, rampe senza salti, nessuna
+  allocazione nel callback); puliti con TSan e ASan/UBSan.
+- Rimandato alla Fase 10: rifinitura grafica definitiva in stile L-8 e
+  collegamento stereo dei canali 7/8.
 
 ### Fase 4 – Analizzatori
 - Dipendenza: **KissFFT** (licenza BSD, leggera).

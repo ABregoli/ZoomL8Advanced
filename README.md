@@ -5,11 +5,11 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Stato attuale: Fase 2 completata** (motore audio RtAudio, riconoscimento
-> dello Zoom L-8, modalità DEMO, meter, tono di prova, misura di latenza,
-> riconnessione automatica, schermata SETTINGS, strumento diagnostico
-> `zl8_diag`). Mixer, monitor, EQ e le altre schermate arrivano nelle fasi
-> successive: ogni schermata non ancora pronta lo dice esplicitamente.
+> **Stato attuale: Fase 3 completata.** Funzionano il motore audio (RtAudio,
+> Zoom L-8, DEMO, meter, tono di prova, misura di latenza, riconnessione,
+> `zl8_diag`) e la schermata **MIXER** (fader, pan, mute, solo, Master con
+> uscite selezionabili). Monitor, FFT, EQ e le altre schermate arrivano nelle
+> fasi successive: ogni schermata non ancora pronta lo dice esplicitamente.
 > Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
 
 ## Requisiti
@@ -79,6 +79,14 @@ Al primo avvio la configurazione è in modalità DEMO: 12 ingressi virtuali con
 la stessa disposizione dello L-8 e un loopback virtuale delle uscite. Per usare
 il mixer apri **SETTINGS**, togli la spunta DEMO, scegli l'API (o lascia
 `auto`, che cerca lo L-8), premi **Avvia** e poi **Salva**.
+
+### Mixer e Zoom L-8
+
+Con lo L-8 il computer può restituire audio solo sui canali 7 (USB1-2) e
+8 (USB3-4) del mixer. Per sentire il Master del software imposta INPUT SEL
+del canale 7 su USB. I canali MASTER L/R in ingresso partono in MUTE: se li
+riattivi, il Master del software rientra in sé stesso (anello audio).
+Lo stato del mixer viene salvato in `config/mixer.json` alla chiusura.
 
 ## Diagnostica dello Zoom L-8 (`zl8_diag`)
 

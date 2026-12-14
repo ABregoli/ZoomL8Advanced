@@ -6,6 +6,8 @@
 // Fase 2: ring buffer lock-free, riconoscimento L-8, limiter, meter, tono di
 //         prova, misura di latenza, assenza di allocazioni nel callback,
 //         motore in modalità DEMO.
+// Fase 3: scala del fader, legge di pan, modello del mixer (mute, solo,
+//         Master, JSON), TripleBuffer, mixing nel motore, rampe anti-click.
 #include "AudioApp.h"
 
 #include <atomic>
@@ -444,9 +446,217 @@ static void testDemoEngine() {
     e.stop();
 }
 
+
+// =========================== FASE 3 ======================================
+
+static void testGainsAndPan() {
+    CHECK(zl8::dbToGain(0.0f) == 1.0f);
+    CHECK(std::fabs(zl8::dbToGain(-6.0206f) - 0.5f) < 1e-4f);
+    CHECK(zl8::dbToGain(zl8::kFaderMinDb) == 0.0f);
+    CHECK(std::fabs(zl8::gainToDb(0.5f) + 6.0206f) < 1e-3f);
+    CHECK(zl8::gainToDb(0.0f) == zl8::kFaderMinDb);
+
+    float l = 0, r = 0;
+    zl8::panGains(0.0f, l, r);
+    CHECK(std::fabs(l - 0.70711f) < 1e-4f && std::fabs(r - 0.70711f) < 1e-4f);
+    zl8::panGains(-1.0f, l, r);
+    CHECK(std::fabs(l - 1.0f) < 1e-6f && std::fabs(r) < 1e-6f);
+    zl8::panGains(1.0f, l, r);
+    CHECK(std::fabs(l) < 1e-6f && std::fabs(r - 1.0f) < 1e-6f);
+    zl8::panGains(5.0f, l, r); // fuori range: limitato
+    CHECK(std::fabs(r - 1.0f) < 1e-6f);
+    bool constantPower = true;
+    for (float p = -1.0f; p <= 1.0f; p += 0.1f) {
+        zl8::panGains(p, l, r);
+        constantPower = constantPower && std::fabs(l * l + r * r - 1.0f) < 1e-5f;
+    }
+    CHECK(constantPower);
+
+    // Scala del fader.
+    CHECK(zl8::faderPosToDb(0.0f) == zl8::kFaderMinDb);
+    CHECK(zl8::faderPosToDb(1.0f) == zl8::kFaderMaxDb);
+    CHECK(std::fabs(zl8::faderPosToDb(0.76f)) < 1e-4f);
+    CHECK(zl8::faderDbToPos(zl8::kFaderMinDb) == 0.0f);
+    CHECK(zl8::faderDbToPos(50.0f) == 1.0f);
+    bool roundTrip = true, monotonic = true;
+    float prev = -1000.0f;
+    for (float p = 0.01f; p <= 1.0f; p += 0.01f) {
+        const float db = zl8::faderPosToDb(p);
+        roundTrip = roundTrip && std::fabs(zl8::faderDbToPos(db) - p) < 1e-4f;
+        monotonic = monotonic && db > prev;
+        prev = db;
+    }
+    CHECK(roundTrip);
+    CHECK(monotonic);
+}
+
+static void testMixerModel() {
+    std::vector<std::string> names;
+    for (unsigned i = 0; i < 12; ++i) names.push_back(zl8::ZoomL8Device::inputChannelName(i, true));
+    zl8::MixerModel m;
+    m.setChannels(names, true);
+    CHECK(m.size() == 12);
+    CHECK(m.channel(0).mute && m.channel(1).mute);      // MASTER L/R: protezione dall'anello
+    CHECK(!m.channel(2).mute);
+    CHECK(m.channel(8).pan == -1.0f && m.channel(9).pan == 1.0f);
+    CHECK(m.channel(2).name == "CH1");
+
+    auto s = m.snapshot();
+    CHECK(s.channels == 12);
+    CHECK(s.gainL[0] == 0.0f && s.gainR[0] == 0.0f);    // in mute
+    CHECK(std::fabs(s.gainL[2] - 0.70711f) < 1e-4f);    // 0 dB, centro
+    CHECK(s.outLeft == 0 && s.outRight == 1);
+
+    m.channel(3).faderDb = -6.0206f;
+    m.channel(3).pan = -1.0f;
+    s = m.snapshot();
+    CHECK(std::fabs(s.gainL[3] - 0.5f) < 1e-4f && s.gainR[3] < 1e-6f);
+
+    // SOLO: suonano solo i canali in solo (e non in mute).
+    m.channel(4).solo = true;
+    CHECK(m.anySolo());
+    CHECK(m.audible(4) && !m.audible(2));
+    s = m.snapshot();
+    CHECK(s.gainL[2] == 0.0f && s.gainL[4] > 0.0f);
+    m.channel(4).mute = true;
+    CHECK(!m.audible(4));
+    m.channel(4).mute = false;
+    m.channel(4).solo = false;
+    CHECK(m.audible(2));
+
+    m.master().faderDb = -6.0206f;
+    CHECK(std::fabs(m.snapshot().masterGain - 0.5f) < 1e-4f);
+    m.master().mute = true;
+    CHECK(m.snapshot().masterGain == 0.0f);
+    m.master().mute = false;
+
+    // Cambio dispositivo: le impostazioni dei canali esistenti restano.
+    m.setChannels(std::vector<std::string>(16, "x"), false);
+    CHECK(m.size() == 16 && m.channel(3).faderDb < -6.0f && m.channel(15).name == "x");
+    m.setChannels(names, true);
+    CHECK(m.size() == 12);
+
+    // JSON andata e ritorno.
+    m.channel(5).name = "Voce";
+    m.channel(5).solo = true;
+    m.master().outLeft = 2;
+    m.master().outRight = -1;
+    zl8::MixerModel back;
+    back.setChannels(names, false);
+    std::string err;
+    CHECK(back.fromJson(m.toJson(), err));
+    CHECK(back.channel(5).name == "Voce" && back.channel(5).solo);
+    CHECK(std::fabs(back.channel(3).faderDb - m.channel(3).faderDb) < 1e-4f);
+    CHECK(back.channel(0).mute);
+    CHECK(back.master().outLeft == 2 && back.master().outRight == -1);
+    CHECK(!back.fromJson("{rotto", err));
+    CHECK(!back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":9})", err));
+    CHECK(!back.fromJson(R"({"format":"Altro","version":1})", err));
+    CHECK(back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,"channels":[{"faderDb":99,"pan":-7}]})", err));
+    CHECK(back.channel(0).faderDb == zl8::kFaderMaxDb && back.channel(0).pan == -1.0f);
+}
+
+static void testTripleBuffer() {
+    zl8::TripleBuffer<int> tb;
+    int v = -1;
+    CHECK(!tb.read(v));
+    tb.write(1);
+    tb.write(2);
+    CHECK(tb.read(v) && v == 2);   // sempre l'ultimo valore
+    CHECK(!tb.read(v));
+    tb.write(3);
+    CHECK(tb.read(v) && v == 3);
+
+    struct Pair { long a = 0, b = 0; };
+    zl8::TripleBuffer<Pair> pb;
+    std::atomic<bool> done{false};
+    std::thread writer([&] {
+        for (long i = 1; i <= 200000; ++i) pb.write(Pair{i, i * 2});
+        done = true;
+    });
+    bool consistent = true, monotonic = true;
+    long last = 0;
+    Pair p;
+    while (!done) {
+        if (pb.read(p)) {
+            consistent = consistent && p.b == p.a * 2;
+            monotonic = monotonic && p.a > last;
+            last = p.a;
+        }
+    }
+    writer.join();
+    if (pb.read(p)) last = p.a;
+    CHECK(consistent);
+    CHECK(monotonic);
+    CHECK(last == 200000);
+}
+
+static void testEngineMixing() {
+    zl8::MixerModel m;
+    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
+    OfflineRig rig(0);
+    rig.e.setMixer(m.snapshot());
+    rig.run(10, [](unsigned c, size_t) { return c == 2 ? 0.5f : 0.0f; });
+    // 0 dB, pan al centro: 0,5 x 0,7071 su entrambe le uscite del Master.
+    CHECK(std::fabs(rig.out[100] - 0.35355f) < 1e-4f);
+    CHECK(std::fabs(rig.out[256 + 100] - 0.35355f) < 1e-4f);
+    CHECK(std::fabs(rig.out[2 * 256 + 100]) < 1e-6f);  // uscite 3-4: nulla
+    auto mm = rig.e.readMasterMeter(0);
+    CHECK(std::fabs(mm.peak - 0.35355f) < 1e-3f);
+
+    // Pan tutto a destra e fader -6 dB.
+    m.channel(2).pan = 1.0f;
+    m.channel(2).faderDb = -6.0206f;
+    rig.e.setMixer(m.snapshot());
+    rig.run(10, [](unsigned c, size_t) { return c == 2 ? 0.5f : 0.0f; });
+    CHECK(std::fabs(rig.out[100]) < 1e-5f);
+    CHECK(std::fabs(rig.out[256 + 100] - 0.25f) < 1e-4f);
+
+    // Master su uscite diverse e Master in mute.
+    m.master().outLeft = 3;
+    m.master().outRight = 3;
+    m.channel(2).pan = 0.0f;
+    m.channel(2).faderDb = 0.0f;
+    rig.e.setMixer(m.snapshot());
+    rig.run(10, [](unsigned c, size_t) { return c == 2 ? 0.5f : 0.0f; });
+    CHECK(std::fabs(rig.out[3 * 256 + 100] - 0.70711f) < 1e-4f); // L + R sommati
+    CHECK(std::fabs(rig.out[100]) < 1e-6f);
+    m.master().mute = true;
+    rig.e.setMixer(m.snapshot());
+    rig.run(10, [](unsigned c, size_t) { return c == 2 ? 0.5f : 0.0f; });
+    CHECK(std::fabs(rig.out[3 * 256 + 100]) < 1e-6f);
+
+    // Rampe: da 0 dB a mute su un segnale costante, nessun salto brusco.
+    m.master().mute = false;
+    m.master().outLeft = 0;
+    m.master().outRight = 1;
+    rig.e.setMixer(m.snapshot());
+    rig.run(10, [](unsigned c, size_t) { return c == 2 ? 1.0f : 0.0f; });
+    m.channel(2).mute = true;
+    rig.e.setMixer(m.snapshot());
+    float maxStep = 0.0f, prev = rig.out[255];
+    std::vector<float> trace;
+    for (int b = 0; b < 4; ++b) {
+        rig.run(1, [](unsigned c, size_t) { return c == 2 ? 1.0f : 0.0f; });
+        for (unsigned i = 0; i < 256; ++i) {
+            maxStep = std::max(maxStep, std::fabs(rig.out[i] - prev));
+            prev = rig.out[i];
+        }
+    }
+    CHECK(maxStep < 0.0025f);           // 0,707 in 480 campioni = 0,0015 per campione
+    CHECK(std::fabs(prev) < 1e-6f);     // dopo 10 ms il canale è muto
+}
+
 static void testNoAllocationInProcess() {
     OfflineRig rig(0);
     rig.e.setTestTone(0, 440.0f, -12.0f);
+    {
+        zl8::MixerModel mm;
+        mm.setChannels(std::vector<std::string>(12, "ch"), false);
+        mm.channel(3).faderDb = -6.0f;
+        rig.e.setMixer(mm.snapshot());
+    }
     rig.run(2, [](unsigned, size_t) { return 0.1f; }); // riscaldamento
     g_allocs = 0;
     g_countAllocs = true;
@@ -477,6 +687,10 @@ int main(int argc, char** argv) {
     testMetersAndTone();
     testLatencyMeasurement();
     testDemoEngine();
+    testGainsAndPan();
+    testMixerModel();
+    testTripleBuffer();
+    testEngineMixing();
     testNoAllocationInProcess();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
