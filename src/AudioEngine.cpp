@@ -224,10 +224,13 @@ struct AudioEngine::Impl {
     std::atomic<float> toneGain{0.1f};
     double tonePhase = 0;
 
-    // Misura di latenza: 0 idle, 1 rumore, 2 attesa impulso, 3 fatto, 4 timeout
+    // Misura di latenza: 0 idle, 1 rumore, 2 attesa impulso, 3 fatto, 4 timeout,
+    // 5 troppo rumore, 6 in preparazione (startLatencyMeasurement)
     std::atomic<int> latState{0};
     std::atomic<unsigned> latOut{0}, latIn{0};
     std::atomic<uint64_t> latFrames{0};
+    std::atomic<uint32_t> latGen{0}; // incrementato a ogni nuova misura
+    uint32_t latSeenGen = 0;          // solo thread audio
     uint64_t latPhaseStart = 0;
     uint64_t latImpulseFrame = 0;
     float latNoisePeak = 0;
@@ -454,6 +457,11 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         const unsigned li = m.latIn.load(std::memory_order_relaxed);
         const unsigned lo = m.latOut.load(std::memory_order_relaxed);
         const float* x = li < nIn ? in + static_cast<size_t>(li) * frames : nullptr;
+        // Nuova misura avviata subito dopo la precedente: si riparte dalla fase del rumore.
+        if (const uint32_t g = m.latGen.load(std::memory_order_acquire); g != m.latSeenGen) {
+            m.latSeenGen = g;
+            m.latPhaseStart = 0;
+        }
         if (m.latPhaseStart == 0) {
             m.latPhaseStart = frame0 + 1; // +1: 0 indica "non iniziato"
             m.latNoisePeak = 0;
@@ -859,14 +867,18 @@ bool AudioEngine::startLatencyMeasurement(unsigned outputChannel, unsigned input
         error = "canale di ingresso o uscita non valido";
         return false;
     }
-    const int s = m.latState.load();
-    if (s == 1 || s == 2) {
-        error = "misura già in corso";
-        return false;
-    }
+    // Passaggio atomico a 6 (in preparazione): con chiamate simultanee ne vince una sola.
+    int s = m.latState.load();
+    do {
+        if (s == 1 || s == 2 || s == 6) {
+            error = "misura già in corso";
+            return false;
+        }
+    } while (!m.latState.compare_exchange_weak(s, 6));
     m.latOut = outputChannel;
     m.latIn = inputChannel;
     m.latFrames = 0;
+    m.latGen.fetch_add(1, std::memory_order_relaxed);
     m.latState.store(1, std::memory_order_release);
     return true;
 }
@@ -875,7 +887,8 @@ AudioEngine::LatencyState AudioEngine::pollLatency(double& latencyMs, unsigned& 
     auto& m = *impl_;
     switch (m.latState.load(std::memory_order_acquire)) {
     case 1:
-    case 2: return LatencyState::Running;
+    case 2:
+    case 6: return LatencyState::Running;
     case 3:
         latencyFrames = static_cast<unsigned>(m.latFrames.load());
         latencyMs = 1000.0 * latencyFrames / m.sampleRate;
