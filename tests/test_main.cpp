@@ -489,6 +489,7 @@ static void testDemoEngine() {
         CHECK(!bad.start(b, berr) && !bad.isActive());
         b.bufferFrames = 0;
         CHECK(!bad.start(b, berr));
+        CHECK(!bad.analyzer().threadRunning()); // nessun thread lasciato attivo
     }
     zl8::AudioEngine e;
     zl8::AudioSettings s;

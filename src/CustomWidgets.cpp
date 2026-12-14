@@ -323,7 +323,8 @@ const float kLogSpan = std::log10(kSpectrumMaxHz / kSpectrumMinHz);
 
 std::string hzText(float hz) {
     char b[32];
-    if (hz >= 1000.0f) std::snprintf(b, sizeof b, hz >= 10000.0f ? "%.1f kHz" : "%.2f kHz", hz / 1000.0f);
+    // 999,5 Hz e oltre arrotonderebbero a "1000 Hz": già in kHz.
+    if (hz >= 999.5f) std::snprintf(b, sizeof b, hz >= 9995.0f ? "%.1f kHz" : "%.2f kHz", hz / 1000.0f);
     else std::snprintf(b, sizeof b, "%.0f Hz", hz);
     return b;
 }
