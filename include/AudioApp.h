@@ -485,6 +485,7 @@ public:
 
     void startThread();
     void stopThread();
+    bool threadRunning() const { return thread_.joinable(); }
     // Elabora i campioni in coda (thread di analisi; i test la chiamano
     // direttamente). Restituisce il numero di spettri calcolati.
     unsigned analyzeNow();
