@@ -268,8 +268,10 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     latBtn_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         std::string err;
-        if (self->engine_.startLatencyMeasurement(static_cast<unsigned>(std::max(0, self->latOut_->value())),
-                                                  static_cast<unsigned>(std::max(0, self->latIn_->value())), err))
+        const int lo = self->latOut_->value(), li = self->latIn_->value();
+        if (lo < 0 || li < 0)
+            self->latText_ = "Errore: nessun canale di ingresso o di uscita disponibile";
+        else if (self->engine_.startLatencyMeasurement(static_cast<unsigned>(lo), static_cast<unsigned>(li), err))
             self->latText_ = "Misura in corso...";
         else
             self->latText_ = "Errore: " + err;
@@ -526,21 +528,38 @@ void MainWindow::refreshDevices() {
     std::string err;
     const auto devs = api.empty() ? std::vector<AudioDeviceInfo>{} : ZoomL8Device::listDevices(api, err);
 
-    inNames_ = {"(automatico: Zoom L-8 o predefinito)"};
-    outNames_ = {"(automatico: stesso dispositivo dell'ingresso)"};
+    // inNames_/outNames_ contengono i nomi veri; i menu mostrano anche il
+    // numero di canali. Un dispositivo salvato ma non collegato resta in elenco,
+    // così "Salva" non cancella la scelta.
+    inNames_ = {""};
+    outNames_ = {""};
+    std::vector<std::string> inLabels = {"(automatico: Zoom L-8 o predefinito)"};
+    std::vector<std::string> outLabels = {"(automatico: stesso dispositivo dell'ingresso)"};
     int inSel = 0, outSel = 0;
     for (const auto& d : devs) {
         if (d.inputs) {
             if (d.name == cfg_.audio.inputDevice) inSel = static_cast<int>(inNames_.size());
             inNames_.push_back(d.name);
+            inLabels.push_back(d.name + "  [" + std::to_string(d.inputs) + " in]");
         }
         if (d.outputs) {
             if (d.name == cfg_.audio.outputDevice) outSel = static_cast<int>(outNames_.size());
             outNames_.push_back(d.name);
+            outLabels.push_back(d.name + "  [" + std::to_string(d.outputs) + " out]");
         }
     }
-    fillChoice(inDev_, inNames_, inSel);
-    fillChoice(outDev_, outNames_, outSel);
+    if (!cfg_.audio.inputDevice.empty() && inSel == 0) {
+        inSel = static_cast<int>(inNames_.size());
+        inNames_.push_back(cfg_.audio.inputDevice);
+        inLabels.push_back(cfg_.audio.inputDevice + "  (non collegato)");
+    }
+    if (!cfg_.audio.outputDevice.empty() && outSel == 0) {
+        outSel = static_cast<int>(outNames_.size());
+        outNames_.push_back(cfg_.audio.outputDevice);
+        outLabels.push_back(cfg_.audio.outputDevice + "  (non collegato)");
+    }
+    fillChoice(inDev_, inLabels, inSel);
+    fillChoice(outDev_, outLabels, outSel);
     if (!err.empty()) setStatus("Dispositivi: " + err);
     redraw();
 }
@@ -559,21 +578,32 @@ void MainWindow::startEngine() {
     if (!apiNames_.empty()) readSettingsControls();
     toneBtn_->value(0);
     std::string err;
-    if (engine_.start(cfg_.audio, err))
-        setStatus("Motore audio avviato");
-    else
+    if (!engine_.start(cfg_.audio, err)) {
         setStatus("Motore audio non avviato: " + err);
+    } else {
+        const auto st = engine_.status();
+        if (st.zoomL8 && st.inputs < ZoomL8Device::kUsbInputs && st.api != "demo")
+            // Tipico di WASAPI su Windows: solo il Master stereo.
+            setStatus("Attenzione: con l'API " + st.api + " lo L-8 mostra solo " + std::to_string(st.inputs) +
+                      " ingressi. Per i 12 canali separati scegli l'API asio (driver Zoom).");
+        else
+            setStatus("Motore audio avviato");
+    }
     syncChannelLists();
 }
 
 // Aggiorna nomi dei canali nei meter e nei menu quando cambia il dispositivo.
 void MainWindow::syncChannelLists() {
     const unsigned nIn = engine_.inputChannels(), nOut = engine_.outputChannels();
-    const bool l8 = engine_.status().zoomL8;
-    if (nIn == meterIn_ && nOut == meterOut_ && l8 == meterL8_) return;
+    const auto st = engine_.status();
+    const bool l8 = st.zoomL8;
+    // Anche un cambio di dispositivo con lo stesso numero di canali aggiorna i nomi.
+    const std::string devKey = st.api + "|" + st.inputDevice + "|" + st.outputDevice;
+    if (nIn == meterIn_ && nOut == meterOut_ && l8 == meterL8_ && devKey == meterDevice_) return;
     meterIn_ = nIn;
     meterOut_ = nOut;
     meterL8_ = l8;
+    meterDevice_ = devKey;
     std::vector<std::string> in, out;
     for (unsigned c = 0; c < nIn; ++c) in.push_back(engine_.inputChannelName(c));
     for (unsigned c = 0; c < nOut; ++c) out.push_back(engine_.outputChannelName(c));

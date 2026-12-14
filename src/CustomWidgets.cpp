@@ -76,9 +76,10 @@ void LevelMeterBank::draw() {
 void LevelMeterBank::drawBars() {
     const int labelH = compact_ ? 0 : 18, clipH = 10, pad = compact_ ? 3 : 6, scaleW = compact_ ? 0 : 30;
     const int n = static_cast<int>(ch_.size());
-    // In modalità compatta le colonne si restringono fino a 2 px per stare nel widget.
-    const int colW = std::max(compact_ ? 2 : 14, (w() - scaleW - pad) / n);
-    const int barW = compact_ ? std::max(1, colW - (colW > 4 ? 2 : 0)) : std::min(28, colW - 6);
+    // Le colonne si restringono fino a 2 px per stare sempre nel widget.
+    const int colW = std::max(2, (w() - scaleW - pad) / n);
+    const int barW = compact_ ? std::max(1, colW - (colW > 4 ? 2 : 0))
+                              : std::max(1, std::min(28, colW - (colW > 10 ? 6 : 1)));
     const int top = y() + pad + clipH + 4;
     const int bottom = y() + h() - labelH - pad;
     const int barH = std::max(10, bottom - top);

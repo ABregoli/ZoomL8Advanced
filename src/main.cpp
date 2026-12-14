@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -23,6 +24,8 @@ int main(int argc, char** argv) {
     bool forceDemo = false;
     bool forceHardware = false;
     fs::path configFile;
+    // Argomenti da passare a FLTK (-display, -geometry, -name, -scheme...).
+    std::vector<char*> fltkArgs{argv[0]};
 
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--version")) {
@@ -39,8 +42,12 @@ int main(int argc, char** argv) {
         } else if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
             std::cout << "Uso: ZoomL8Advanced [--demo | --hardware] [--config FILE] [--check] [--version]\n";
             return 0;
+        } else if (argv[i][0] == '-' && argv[i][1] != '-') {
+            fltkArgs.push_back(argv[i]); // opzione FLTK/X11, con l'eventuale valore
+            if (i + 1 < argc && argv[i + 1][0] != '-') fltkArgs.push_back(argv[++i]);
+        } else {
+            std::cerr << "Avviso: argomento sconosciuto ignorato: " << argv[i] << "\n";
         }
-        // Gli argomenti sconosciuti vengono ignorati.
     }
 
     // 1. Cartella dati e configurazione.
@@ -88,7 +95,8 @@ int main(int argc, char** argv) {
     zl8::gui::applyL8Theme();
     Fl::visual(FL_DOUBLE | FL_INDEX);
     auto* win = new zl8::gui::MainWindow(cfg, paths, engine);
-    win->show(); // gli argomenti sono già stati interpretati sopra
+    // FLTK interpreta le sue opzioni standard (es. -display, -geometry).
+    win->show(static_cast<int>(fltkArgs.size()), fltkArgs.data());
     win->startEngine(); // DEMO o hardware secondo la configurazione
     const int rc = Fl::run();
     delete win;   // ferma il timer della GUI prima del motore

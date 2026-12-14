@@ -161,6 +161,7 @@ private:
     std::string engineInfoText_, latText_;
     unsigned meterIn_ = 0, meterOut_ = 0;
     bool meterL8_ = false;
+    std::string meterDevice_;
 
     // Schermata MIXER (Fase 3)
     MixerModel mixer_;

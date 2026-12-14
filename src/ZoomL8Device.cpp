@@ -56,16 +56,21 @@ std::string ZoomL8Device::resolveApi(const std::string& api) {
         if (std::find(apis.begin(), apis.end(), api) != apis.end()) return api;
         return {};
     }
-    // Prima API in cui compare lo L-8, poi prima API con almeno un dispositivo.
-    std::string firstWithDevices;
+    // API in cui lo L-8 mostra più ingressi (su Windows ASIO ne dà 12, WASAPI
+    // spesso solo il Master stereo); in mancanza, prima API con dispositivi.
+    std::string firstWithDevices, bestL8;
+    unsigned bestInputs = 0;
     for (const auto& a : apis) {
         std::string err;
         auto devs = listDevices(a, err);
         if (devs.empty()) continue;
-        if (findZoomL8(devs)) return a;
+        if (auto l8 = findZoomL8(devs); l8 && l8->inputs > bestInputs) {
+            bestInputs = l8->inputs;
+            bestL8 = a;
+        }
         if (firstWithDevices.empty()) firstWithDevices = a;
     }
-    return firstWithDevices;
+    return bestL8.empty() ? firstWithDevices : bestL8;
 }
 
 std::vector<AudioDeviceInfo> ZoomL8Device::listDevices(const std::string& api, std::string& error) {
@@ -97,11 +102,26 @@ std::vector<AudioDeviceInfo> ZoomL8Device::listDevices(const std::string& api, s
     return out;
 }
 
+namespace {
+// true se 'token' compare in 'text' come parola a sé (non preceduto né seguito
+// da lettere o cifre), così "vol-8" o "l-80" non vengono scambiati per "l-8".
+bool hasToken(const std::string& text, const std::string& token) {
+    for (size_t pos = text.find(token); pos != std::string::npos; pos = text.find(token, pos + 1)) {
+        const bool startOk = pos == 0 || !std::isalnum(static_cast<unsigned char>(text[pos - 1]));
+        const size_t end = pos + token.size();
+        const bool endOk = end >= text.size() || !std::isalnum(static_cast<unsigned char>(text[end]));
+        if (startOk && endOk) return true;
+    }
+    return false;
+}
+} // namespace
+
 bool ZoomL8Device::looksLikeZoomL8(const std::string& deviceName) {
     const std::string n = lower(deviceName);
-    if (n.find("livetrak") != std::string::npos) return n.find("l-8") != std::string::npos || n.find("l8") != std::string::npos;
-    if (n.find("l-8") != std::string::npos) return true; // es. "ZOOM L-8", "L-8 Audio"
-    return n.find("zoom") != std::string::npos && n.find("l8") != std::string::npos;
+    const bool l8 = hasToken(n, "l-8") || hasToken(n, "l8");
+    if (!l8) return false;
+    // "L-8" da solo basta (es. "L-8 Audio"); "L8" solo insieme a Zoom/LiveTrak.
+    return hasToken(n, "l-8") || n.find("zoom") != std::string::npos || n.find("livetrak") != std::string::npos;
 }
 
 std::optional<AudioDeviceInfo> ZoomL8Device::findZoomL8(const std::vector<AudioDeviceInfo>& devices) {
