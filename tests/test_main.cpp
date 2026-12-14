@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 #include <filesystem>
@@ -203,6 +204,13 @@ static void testFilesAndPaths() {
 // =========================== FASE 2 ======================================
 
 static void testSpscRing() {
+    bool threw = false;
+    try {
+        zl8::SpscRing<char> huge(static_cast<size_t>(-1));
+    } catch (const std::length_error&) {
+        threw = true;
+    }
+    CHECK(threw); // capacità impossibile: errore, non un ciclo infinito
     zl8::SpscRing<int> r(5);
     CHECK(r.capacity() >= 5);
     int in[8] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -269,6 +277,15 @@ static void testDeviceRecognition() {
     CHECK(part && part->name == "ZOOM L-8");
     CHECK(!D::findByName(devs, "Solo uscita", true));     // nessun ingresso
     CHECK(D::findByName(devs, "Solo uscita", false).has_value());
+    {
+        // Ricerca parziale per parola intera: "L-8" non trova "USB L-80 Interface".
+        std::vector<zl8::AudioDeviceInfo> d2(2);
+        d2[0].name = "USB L-80 Interface"; d2[0].inputs = 2; d2[0].outputs = 2;
+        d2[1].name = "ZOOM L-8 ASIO"; d2[1].inputs = 12; d2[1].outputs = 4;
+        auto f = D::findByName(d2, "L-8", true);
+        CHECK(f && f->name == "ZOOM L-8 ASIO");
+        CHECK(!D::findByName(d2, "L-", true));
+    }
     devs[1].isZoomL8 = false;
     CHECK(!D::findZoomL8(devs));
 
@@ -421,6 +438,19 @@ static void testLatencyMeasurement() {
 
 // Accesso alla misura senza stream: un motore DEMO reale.
 static void testDemoEngine() {
+    {
+        // Frequenza o buffer impossibili: rifiutati senza far partire la DEMO.
+        zl8::AudioEngine bad;
+        zl8::AudioSettings b;
+        std::string berr;
+        b.sampleRate = 0;
+        CHECK(!bad.start(b, berr) && !berr.empty() && !bad.isActive());
+        b.sampleRate = 48000;
+        b.bufferFrames = 30000;
+        CHECK(!bad.start(b, berr) && !bad.isActive());
+        b.bufferFrames = 0;
+        CHECK(!bad.start(b, berr));
+    }
     zl8::AudioEngine e;
     zl8::AudioSettings s;
     s.demoMode = true;

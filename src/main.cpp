@@ -42,6 +42,12 @@ int main(int argc, char** argv) {
         } else if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
             std::cout << "Uso: ZoomL8Advanced [--demo | --hardware] [--config FILE] [--check] [--version]\n";
             return 0;
+        } else if (!std::strcmp(argv[i], "-demo") || !std::strcmp(argv[i], "-hardware") ||
+                   !std::strcmp(argv[i], "-config") || !std::strcmp(argv[i], "-check") ||
+                   !std::strcmp(argv[i], "-version") || !std::strcmp(argv[i], "-help")) {
+            // Opzione del programma scritta con un solo trattino: non la si passa a FLTK.
+            std::cerr << "Avviso: " << argv[i] << " ignorato, usa -" << argv[i] << "\n";
+            if (!std::strcmp(argv[i], "-config") && i + 1 < argc) ++i;
         } else if (argv[i][0] == '-' && argv[i][1] != '-') {
             fltkArgs.push_back(argv[i]); // opzione FLTK/X11, con l'eventuale valore
             if (i + 1 < argc && argv[i + 1][0] != '-') fltkArgs.push_back(argv[++i]);
