@@ -461,7 +461,8 @@ void MixerModel::busFromJson(const json& j, MonitorBus& m) {
     if (auto it = j.find("sends"); it != j.end() && it->is_array()) {
         // Abbinate per posizione ai canali esistenti; quelle in più conservate.
         const size_t total = std::min<size_t>(it->size(), kMixerMaxChannels);
-        if (total > m.sends.size()) m.hiddenSends.assign(total - m.sends.size(), MonitorSend{});
+        if (total > m.sends.size() && total - m.sends.size() > m.hiddenSends.size())
+            m.hiddenSends.resize(total - m.sends.size()); // conserva le mandate nascoste oltre il file
         for (size_t i = 0; i < total; ++i) {
             const auto& x = (*it)[i];
             if (!x.is_object()) continue;

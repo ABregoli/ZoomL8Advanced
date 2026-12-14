@@ -171,9 +171,13 @@ public:
     void setHighlight(int bus) { highlight_ = bus; redraw(); }
     void draw() override;
     int handle(int event) override;
+    // Altezza minima perché tutte le righe abbiano almeno 18 px.
+    static int minHeight(int channels) { return kHeadH + channels * kMinRowH + 2; }
 
 private:
     bool cellAt(int mx, int my, int& row, int& col) const;
+    MonitorSend* sendAt(int row, int col) const;
+    static constexpr int kMinRowH = 18;
     int rowH() const;
     static constexpr int kHeadH = 30;
     static constexpr int kNameW = 130;

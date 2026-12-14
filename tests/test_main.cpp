@@ -1185,6 +1185,10 @@ static void testMonitorModel() {
         zl8::MixerModel again;
         again.setChannels(std::vector<std::string>(14, "y"), false);
         CHECK(again.fromJson(smallM.toJson(), err) && again.monitor(3).sends[13].levelDb == -7.0f);
+        // Un preset salvato con 13 canali non cancella la mandata nascosta del 14°.
+        zl8::MixerModel p13;
+        p13.setChannels(std::vector<std::string>(13, "z"), false);
+        CHECK(smallM.monitorFromJson(3, p13.monitorToJson(3), err));
         smallM.setChannels(std::vector<std::string>(14, "y"), false);
         CHECK(smallM.monitor(3).sends[13].levelDb == -7.0f);
     }

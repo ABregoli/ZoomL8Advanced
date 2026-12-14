@@ -551,7 +551,13 @@ RoutingMatrix::RoutingMatrix(int x, int y, int w, int h) : Fl_Widget(x, y, w, h)
 
 int RoutingMatrix::rowH() const {
     const int n = model_ ? static_cast<int>(model_->size()) : 0;
-    return n ? std::clamp((h() - kHeadH) / n, 18, 34) : 30;
+    return n ? std::clamp((h() - kHeadH) / n, kMinRowH, 34) : 30;
+}
+
+MonitorSend* RoutingMatrix::sendAt(int row, int col) const {
+    if (!model_ || row < 0 || col < 0 || col >= static_cast<int>(kMonitorBuses)) return nullptr;
+    auto& sends = model_->monitor(static_cast<size_t>(col)).sends;
+    return static_cast<size_t>(row) < sends.size() ? &sends[static_cast<size_t>(row)] : nullptr;
 }
 
 bool RoutingMatrix::cellAt(int mx, int my, int& row, int& col) const {
@@ -620,7 +626,9 @@ int RoutingMatrix::handle(int event) {
     switch (event) {
     case FL_PUSH: {
         if (!cellAt(Fl::event_x(), Fl::event_y(), row, col)) return 1;
-        auto& sd = model_->monitor(static_cast<size_t>(col)).sends[static_cast<size_t>(row)];
+        auto* sp = sendAt(row, col);
+        if (!sp) return 1;
+        auto& sd = *sp;
         if (Fl::event_button() == FL_RIGHT_MOUSE) {
             sd.mute = !sd.mute;
         } else if (Fl::event_clicks()) {
@@ -638,10 +646,11 @@ int RoutingMatrix::handle(int event) {
         return 1;
     }
     case FL_DRAG: {
-        if (dragRow_ < 0 || !model_ || static_cast<size_t>(dragRow_) >= model_->size()) return 1;
+        auto* sp = sendAt(dragRow_, dragCol_);
+        if (!sp) return 1;
         const float scale = (Fl::event_state() & FL_SHIFT) ? 0.0008f : 0.004f;
         const float pos = std::clamp(dragPos_ + (dragY_ - Fl::event_y()) * scale, 0.0f, 1.0f);
-        auto& sd = model_->monitor(static_cast<size_t>(dragCol_)).sends[static_cast<size_t>(dragRow_)];
+        auto& sd = *sp;
         const float db = faderPosToDb(pos);
         sd.levelDb = db <= kFaderMinDb + 0.5f ? kFaderMinDb : std::round(db * 2.0f) / 2.0f; // passi di 0,5 dB
         redraw();
@@ -653,7 +662,9 @@ int RoutingMatrix::handle(int event) {
         return 1;
     case FL_MOUSEWHEEL: {
         if (!cellAt(Fl::event_x(), Fl::event_y(), row, col)) return 0;
-        auto& sd = model_->monitor(static_cast<size_t>(col)).sends[static_cast<size_t>(row)];
+        auto* sp = sendAt(row, col);
+        if (!sp) return 0;
+        auto& sd = *sp;
         if (sd.levelDb <= kFaderMinDb) sd.levelDb = Fl::event_dy() < 0 ? -40.0f : kFaderMinDb;
         else sd.levelDb = std::clamp(sd.levelDb - static_cast<float>(Fl::event_dy()), -60.0f, kFaderMaxDb);
         if (sd.levelDb < -59.5f) sd.levelDb = kFaderMinDb;

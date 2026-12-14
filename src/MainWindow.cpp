@@ -51,7 +51,7 @@ constexpr ScreenInfo kScreens[] = {
     {"MIXER", 3, "Mixer principale con tutti gli ingressi: fader, meter, mute, solo, pan."},
     {"SPECTRUM", 4, "Analizzatori FFT individuali per ogni ingresso, 20 Hz - 20 kHz."},
     {"MONITOR 1-4", 5, "Quattro mix monitor indipendenti dal Master e matrice di routing."},
-    {"EQUALIZER", 5, "EQ parametrico a 8 bande per uscita e sistema anti-Larsen."},
+    {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor (HPF, shelf, 8 peak, LPF, 8 notch)."},
     {"BACKING TRACK", 8, "Lettore basi stereo e multitraccia, click e metronomo."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sul computer."},
     {"SONG PROFILES", 9, "Profili per brano: salvataggio e richiamo di tutte le impostazioni."},
@@ -987,7 +987,7 @@ Fl_Group* MainWindow::buildMonitor(int x, int y, int w, int h) {
         self->selectEqBus(self->monSel_);
         self->showScreen(Screen::Equalizer);
     }, this);
-    auto* hint = new Fl_Box(x + 10 + 4 * 128 + 270, y + 8, w - (4 * 128 + 280) - kBusPanelW, 30,
+    auto* hint = new Fl_Box(x + 10 + 4 * 128 + 270, y + 8, std::max(0, w - (4 * 128 + 280) - kBusPanelW), 30,
                             "Mandate pre-fader: il Master e i fader del MIXER non cambiano i monitor.");
     hint->labelsize(12);
     hint->labelcolor(fl_rgb_color(170, 170, 170));
@@ -1155,14 +1155,19 @@ void MainWindow::rebuildMonitorStrips() {
     monCtx_.clear();
     matrix_ = nullptr;
     const int n = static_cast<int>(mixer_.size());
+    monArea_->type(matrixBtn_->value() ? Fl_Scroll::VERTICAL : Fl_Scroll::HORIZONTAL);
     monArea_->begin();
     if (matrixBtn_->value()) {
-        matrix_ = new RoutingMatrix(monArea_->x() + 10, monArea_->y() + 4, monArea_->w() - 20, monArea_->h() - 34);
+        // Su finestre basse la matrice supera l'area e monArea_ (Fl_Scroll) la fa scorrere.
+        const int avail = monArea_->h() - 34;
+        const int mh = std::max(avail, RoutingMatrix::minHeight(n));
+        matrix_ = new RoutingMatrix(monArea_->x() + 10, monArea_->y() + 4,
+                                    monArea_->w() - 20 - (mh > avail ? Fl::scrollbar_size() : 0), mh);
         matrix_->setModel(&mixer_);
         matrix_->setHighlight(static_cast<int>(monSel_));
         matrix_->tooltip("Trascina o usa la rotella per il livello, doppio clic = 0 dB / spento, clic destro = MUTE");
         matrix_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->publishMonitors(); }, this);
-        auto* help = new Fl_Box(monArea_->x() + 10, monArea_->y() + monArea_->h() - 28, monArea_->w() - 20, 24,
+        auto* help = new Fl_Box(monArea_->x() + 10, monArea_->y() + 4 + mh + 2, monArea_->w() - 20, 24,
                                 "Trascina o rotella: livello  |  doppio clic: 0 dB / spento  |  clic destro: MUTE  |  Shift: fine");
         help->labelsize(12);
         help->labelcolor(fl_rgb_color(170, 170, 170));
@@ -1271,9 +1276,9 @@ void MainWindow::publishMonitors() {
     std::string warn = mixer_.monitorLoopWarning(monSel_);
     if (warn.empty() && bus.outLeft < 0 && bus.outRight < 0)
         warn = "Nessuna uscita: il monitor è calcolato (meter, EQ) ma non si sente.";
-    if (warn.empty() && (bus.outLeft == mixer_.master().outLeft || bus.outRight == mixer_.master().outRight ||
-                         bus.outLeft == mixer_.master().outRight || bus.outRight == mixer_.master().outLeft) &&
-        !mixer_.master().mute)
+    const auto& ms = mixer_.master();
+    const auto shared = [&](int o) { return o >= 0 && (o == ms.outLeft || o == ms.outRight); };
+    if (warn.empty() && (shared(bus.outLeft) || shared(bus.outRight)) && !ms.mute)
         warn = "Attenzione: uscita condivisa con il Master (i segnali si sommano).";
     if (warn != monWarnText_) {
         monWarnText_ = warn;
