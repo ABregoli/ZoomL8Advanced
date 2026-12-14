@@ -55,6 +55,10 @@ int main(int argc, char** argv) {
             std::cerr << "Avviso: argomento sconosciuto ignorato: " << argv[i] << "\n";
         }
     }
+    if (forceDemo && forceHardware) {
+        std::cerr << "Errore: --demo e --hardware sono alternativi, usane uno solo\n";
+        return 2;
+    }
 
     // 1. Cartella dati e configurazione.
     zl8::AppPaths paths;
