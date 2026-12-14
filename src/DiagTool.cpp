@@ -59,6 +59,18 @@ json listAll() {
     return apis;
 }
 
+bool writeReport(const std::string& path, const json& report) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << report.dump(2) << "\n";
+    out.flush();
+    if (!out) {
+        std::cerr << "\nErrore: impossibile scrivere il report in " << path << "\n";
+        return false;
+    }
+    std::cout << "\nReport scritto in " << path << "\n";
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -83,6 +95,10 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--latency") && i + 2 < argc) {
             latOut = std::atoi(argv[++i]) - 1;
             latIn = std::atoi(argv[++i]) - 1;
+            if (latOut < 0 || latIn < 0) {
+                std::cerr << "--latency vuole due numeri di canale >= 1 (uscita e ingresso)\n";
+                return 2;
+            }
         } else {
             std::cout << "Uso: zl8_diag [--list] [--demo] [--api NOME] [--device NOME] [--rate HZ] [--buffer N]\n"
                          "                [--seconds S] [--latency OUT IN] [--report FILE]\n";
@@ -127,8 +143,7 @@ int main(int argc, char** argv) {
     if (!engine.start(s, err)) {
         std::cout << "\nImpossibile avviare il motore audio: " << err << "\n";
         report["error"] = err;
-        std::ofstream(reportPath) << report.dump(2) << "\n";
-        std::cout << "Report scritto in " << reportPath << "\n";
+        writeReport(reportPath, report);
         return 1;
     }
     auto st = engine.status();
@@ -169,7 +184,12 @@ int main(int argc, char** argv) {
 
     // Latenza andata/ritorno (H7). Con lo L-8: uscita 1 (USB1 > CH7) e
     // ingresso 1 (MASTER L), con CH7 su USB e il suo fader alzato.
-    if (latOut >= 0 && latIn >= 0) {
+    if (latOut >= 0 && latIn >= 0 &&
+        (static_cast<unsigned>(latOut) >= engine.outputChannels() || static_cast<unsigned>(latIn) >= nIn)) {
+        std::cout << "\nMisura di latenza saltata: il dispositivo ha " << engine.outputChannels() << " uscite e "
+                  << nIn << " ingressi\n";
+        report["latency"] = {{"error", "canale inesistente"}};
+    } else if (latOut >= 0 && latIn >= 0) {
         std::cout << "\nMisura di latenza: uscita " << latOut + 1 << " -> ingresso " << latIn + 1 << "\n";
         json lat;
         for (int k = 0; k < 3; ++k) {
@@ -211,7 +231,5 @@ int main(int argc, char** argv) {
                         {"dspLoad", st.dspLoad}, {"message", st.message}};
     engine.stop();
 
-    std::ofstream(reportPath) << report.dump(2) << "\n";
-    std::cout << "\nReport scritto in " << reportPath << "\n";
-    return 0;
+    return writeReport(reportPath, report) ? 0 : 1;
 }

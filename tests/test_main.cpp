@@ -234,7 +234,10 @@ static void testSpscRing() {
     while (expected < N) {
         int buf[100];
         const size_t n = q.pop(buf, 100);
-        for (size_t i = 0; i < n; ++i) ordered = ordered && buf[i] == expected++;
+        for (size_t i = 0; i < n; ++i) {
+            if (buf[i] != expected) ordered = false; // nessun corto circuito: expected avanza sempre
+            ++expected;
+        }
     }
     prod.join();
     CHECK(ordered);
@@ -249,6 +252,10 @@ static void testDeviceRecognition() {
     CHECK(!D::looksLikeZoomL8("Focusrite USB ASIO"));
     CHECK(!D::looksLikeZoomL8("ZOOM H6"));
     CHECK(!D::looksLikeZoomL8("Realtek High Definition Audio"));
+    CHECK(!D::looksLikeZoomL8("Vol-8 Mixer"));            // "l-8" dentro un'altra parola
+    CHECK(!D::looksLikeZoomL8("ZOOM L-80"));
+    CHECK(!D::looksLikeZoomL8("Model L8"));               // "L8" senza Zoom/LiveTrak
+    CHECK(D::looksLikeZoomL8("Ingresso (L-8)"));
 
     std::vector<zl8::AudioDeviceInfo> devs(3);
     devs[0].name = "Realtek"; devs[0].inputs = 2; devs[0].outputs = 2; devs[0].defaultInput = true; devs[0].defaultOutput = true;
@@ -382,6 +389,20 @@ static void testLatencyMeasurement() {
         CHECK(frames == delay);
         CHECK(std::fabs(ms - 1000.0 * delay / 48000.0) < 1e-6);
     }
+    // Ingresso rumoroso durante la misura del rumore: TooNoisy, mai un timeout.
+    {
+        OfflineRig noisy(300);
+        std::string e;
+        CHECK(noisy.e.startLatencyMeasurement(0, 4, e));
+        double lms = 0;
+        unsigned lfr = 0;
+        auto st = zl8::AudioEngine::LatencyState::Running;
+        for (int b = 0; b < 100 && st == zl8::AudioEngine::LatencyState::Running; ++b) {
+            noisy.run(1, [](unsigned c, size_t n) { return c == 4 ? 0.9f * static_cast<float>(std::sin(0.05 * n)) : 0.0f; });
+            st = noisy.e.pollLatency(lms, lfr);
+        }
+        CHECK(st == zl8::AudioEngine::LatencyState::TooNoisy);
+    }
     // Nessun ritorno: timeout.
     OfflineRig rig(0);
     std::string err;
@@ -434,7 +455,7 @@ static void testDemoEngine() {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         ls = e.pollLatency(ms, frames);
     }
-    CHECK(ls == zl8::AudioEngine::LatencyState::TooNoisy || ls == zl8::AudioEngine::LatencyState::TimedOut);
+    CHECK(ls == zl8::AudioEngine::LatencyState::TooNoisy);
 
     e.stop();
     CHECK(e.status().state == zl8::EngineState::Stopped);

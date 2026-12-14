@@ -67,10 +67,17 @@ void LevelMeterBank::update(size_t i, float peak, float rms, bool clip, float dt
 void LevelMeterBank::draw() {
     draw_box();
     if (ch_.empty()) return;
+    fl_push_clip(x(), y(), w(), h());
+    drawBars();
+    fl_pop_clip();
+}
+
+void LevelMeterBank::drawBars() {
     const int labelH = 18, clipH = 10, pad = 6, scaleW = 30;
     const int n = static_cast<int>(ch_.size());
-    const int colW = std::max(14, (w() - scaleW - pad) / n);
-    const int barW = std::min(28, colW - 6);
+    // Le colonne si restringono per stare sempre nel widget.
+    const int colW = std::max(2, (w() - scaleW - pad) / n);
+    const int barW = std::max(1, std::min(28, colW - (colW > 10 ? 6 : 1)));
     const int top = y() + pad + clipH + 4;
     const int bottom = y() + h() - labelH - pad;
     const int barH = std::max(10, bottom - top);
