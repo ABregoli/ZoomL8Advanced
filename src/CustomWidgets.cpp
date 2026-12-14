@@ -198,11 +198,18 @@ int L8Fader::handle(int event) {
         }
         dragStartY_ = Fl::event_y();
         dragStartValue_ = value();
+        dragFine_ = (Fl::event_state() & FL_SHIFT) != 0;
         handle_push();
         take_focus();
         return 1;
     case FL_DRAG: {
-        const double scale = (Fl::event_state() & FL_SHIFT) ? 0.2 : 1.0;
+        const bool fine = (Fl::event_state() & FL_SHIFT) != 0;
+        if (fine != dragFine_) { // cambio di Shift: riparte dalla posizione attuale, niente salti
+            dragFine_ = fine;
+            dragStartValue_ = value();
+            dragStartY_ = Fl::event_y();
+        }
+        const double scale = fine ? 0.2 : 1.0;
         handle_drag(clamp(dragStartValue_ + scale * (dragStartY_ - Fl::event_y()) / range));
         return 1;
     }
