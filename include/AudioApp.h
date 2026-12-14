@@ -512,6 +512,8 @@ public:
     // non cambia.
     bool fromJson(std::string_view text, std::string& error);
     // Riporta su uscite valide un Master salvato per un dispositivo con più uscite.
+    // L'uscita scelta viene ricordata e ripristinata quando torna disponibile
+    // (se nel frattempo l'utente non l'ha cambiata).
     void fitOutputs(unsigned outputs);
 
 private:
@@ -525,6 +527,12 @@ private:
     static std::array<MonitorBus, kMonitorBuses> defaultMonitors();
     static nlohmann::json busToJson(const MonitorBus& m);
     static void busFromJson(const nlohmann::json& j, MonitorBus& m);
+    struct OutFit {
+        int parked = -2;  // uscita voluta ma non disponibile (-2 = nessuna)
+        int applied = -2; // valore impostato dall'ultimo fitOutputs
+    };
+    OutFit fitL_, fitR_;
+    std::array<OutFit, kMonitorBuses * 2> fitMon_{};
 };
 
 // ===========================================================================

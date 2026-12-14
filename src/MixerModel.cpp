@@ -209,6 +209,12 @@ bool saveConfig(const fs::path& file, const AppConfig& cfg, std::string& error) 
     // std::filesystem::rename sostituisce il file esistente sia su Windows sia
     // su Linux. Se fallisce, il file precedente resta intatto.
     fs::rename(tmp, file, ec);
+    if (ec && fs::exists(file)) {
+        // File system che non sostituiscono con rename: si rimuove e si riprova
+        // (non atomico, ma il nuovo contenuto è già completo nel temporaneo).
+        std::error_code rmEc;
+        if (fs::remove(file, rmEc)) fs::rename(tmp, file, ec);
+    }
     if (ec) {
         error = "impossibile sostituire " + file.string() + ": " + ec.message();
         fs::remove(tmp, ec);
@@ -664,15 +670,26 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
 
 void MixerModel::fitOutputs(unsigned outputs) {
     // Uscite salvate per un altro dispositivo: si torna alle prime due.
-    auto fit = [outputs](int& o, int def) {
-        if (o >= static_cast<int>(outputs)) o = def < static_cast<int>(outputs) ? def : -1;
+    const int n = static_cast<int>(outputs);
+    auto fit = [n](int& o, int def, OutFit& st) {
+        if (st.parked != -2 && o != st.applied) st.parked = -2; // cambiata a mano: si dimentica
+        if (st.parked != -2 && st.parked < n) {
+            o = st.parked; // l'uscita voluta è di nuovo disponibile
+            st.parked = -2;
+        } else if (o >= n) {
+            if (st.parked == -2) st.parked = o;
+            o = def < n ? def : -1;
+        }
+        st.applied = o;
     };
-    for (auto& m : monitors_) {
-        if (m.outLeft >= static_cast<int>(outputs)) m.outLeft = -1;
-        if (m.outRight >= static_cast<int>(outputs)) m.outRight = -1;
+    // Monitor: senza ripiego (un monitor non deve finire sulle uscite del Master),
+    // ma l'uscita scelta torna quando il dispositivo la offre di nuovo.
+    for (size_t b = 0; b < kMonitorBuses; ++b) {
+        fit(monitors_[b].outLeft, -1, fitMon_[b * 2]);
+        fit(monitors_[b].outRight, -1, fitMon_[b * 2 + 1]);
     }
-    fit(master_.outLeft, 0);
-    fit(master_.outRight, outputs > 1 ? 1 : 0);
+    fit(master_.outLeft, 0, fitL_);
+    fit(master_.outRight, outputs > 1 ? 1 : 0, fitR_);
 }
 
 } // namespace zl8
