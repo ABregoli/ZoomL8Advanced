@@ -418,6 +418,27 @@ static void testLatencyMeasurement() {
         CHECK(frames == delay);
         CHECK(std::fabs(ms - 1000.0 * delay / 48000.0) < 1e-6);
     }
+    // Seconda misura avviata subito dopo la lettura del risultato, senza callback
+    // in mezzo: deve rifare la fase del rumore e durare quanto la prima.
+    {
+        OfflineRig rig(300);
+        std::string err;
+        int buffers[2] = {0, 0};
+        unsigned got[2] = {0, 0};
+        for (int k = 0; k < 2; ++k) {
+            CHECK(rig.e.startLatencyMeasurement(0, 0, err));
+            double ms = 0;
+            auto ls = zl8::AudioEngine::LatencyState::Running;
+            while (buffers[k] < 400 && ls == zl8::AudioEngine::LatencyState::Running) {
+                rig.run(1, [](unsigned, size_t) { return 0.0f; });
+                ++buffers[k];
+                ls = rig.e.pollLatency(ms, got[k]);
+            }
+            CHECK(ls == zl8::AudioEngine::LatencyState::Done);
+        }
+        CHECK(got[0] == 300 && got[1] == 300);
+        CHECK(std::abs(buffers[0] - buffers[1]) <= 1);
+    }
     // Ingresso rumoroso durante la misura del rumore: TooNoisy, mai un timeout.
     {
         OfflineRig noisy(300);

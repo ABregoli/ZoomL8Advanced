@@ -60,8 +60,11 @@ json listAll() {
 }
 
 bool writeReport(const std::string& path, const json& report) {
+    // Nomi di dispositivo o errori non UTF-8: sostituiti con U+FFFD invece di
+    // un'eccezione. Il testo è pronto prima di aprire (e troncare) il file.
+    const std::string text = report.dump(2, ' ', false, json::error_handler_t::replace);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out << report.dump(2) << "\n";
+    out << text << "\n";
     out.flush();
     if (!out) {
         std::cerr << "\nErrore: impossibile scrivere il report in " << path << "\n";
