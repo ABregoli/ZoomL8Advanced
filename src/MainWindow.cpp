@@ -262,6 +262,10 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     toneBtn_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         const int ch = self->toneBtn_->value() ? self->toneOut_->value() : -1;
+        if (self->toneBtn_->value() && ch < 0) { // nessuna uscita disponibile
+            self->toneBtn_->value(0);
+            self->setStatus("Tono di prova: nessuna uscita disponibile");
+        }
         self->engine_.setTestTone(ch, 1000.0f, -20.0f);
     }, this);
     yy += 46;
