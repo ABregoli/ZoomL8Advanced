@@ -15,6 +15,7 @@
 #include <FL/Fl_Group.H>
 #include <FL/Fl_Input.H>
 #include <FL/Fl_Light_Button.H>
+#include <FL/Fl_Scroll.H>
 #include <FL/Fl_Tabs.H>
 
 #include <algorithm>
@@ -157,15 +158,18 @@ void MainWindow::saveMixerState() {
     if (mixer_.size() == 0) return;
     const auto file = paths_.root / "config" / "mixer.json";
     const auto tmp = paths_.root / "config" / "mixer.json.tmp";
+    bool written = false;
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) return;
         out << mixer_.toJson();
+        out.flush();
+        written = static_cast<bool>(out);
     }
-    // rename sostituisce il file precedente; se fallisce, quello resta intatto.
+    // Il file precedente viene sostituito solo se la scrittura è riuscita
+    // (rename atomico); altrimenti resta intatto e il temporaneo si elimina.
     std::error_code ec;
-    std::filesystem::rename(tmp, file, ec);
-    if (ec) std::filesystem::remove(tmp, ec);
+    if (written) std::filesystem::rename(tmp, file, ec);
+    if (!written || ec) std::filesystem::remove(tmp, ec);
 }
 
 Fl_Group* MainWindow::buildScreen(Screen s, int x, int y, int w, int h) {
@@ -331,7 +335,10 @@ Fl_Group* MainWindow::buildMixer(int x, int y, int w, int h) {
     mixerNote_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
 
     // Area delle strisce: ricostruita quando cambia il dispositivo.
-    mixerArea_ = new Fl_Group(x, y, w - kMasterW, h - 30);
+    // Area delle strisce scorrevole: con molti canali o finestra stretta le
+    // strisce non finiscono sotto il pannello Master.
+    mixerArea_ = new Fl_Scroll(x, y, w - kMasterW, h - 30);
+    mixerArea_->type(Fl_Scroll::HORIZONTAL);
     mixerArea_->end();
 
     // Master a destra.
@@ -392,12 +399,15 @@ void MainWindow::rebuildMixerStrips() {
         pendingMixerJson_.clear();
     }
 
-    mixerArea_->clear(); // elimina le strisce precedenti
+    mixerArea_->scroll_to(0, 0);
+    mixerArea_->clear(); // elimina le strisce precedenti (non le barre di scorrimento)
     strips_.clear();
     stripCtx_.clear();
     const int n = static_cast<int>(mixer_.size());
-    const int x0 = mixerArea_->x() + 10, y0 = mixerArea_->y() + 6, h0 = mixerArea_->h() - 12;
     const int sw = std::clamp(n ? (mixerArea_->w() - 20) / n : kStripMaxW, kStripMinW, kStripMaxW);
+    const bool overflow = n * sw + 20 > mixerArea_->w();
+    const int x0 = mixerArea_->x() + 10, y0 = mixerArea_->y() + 6;
+    const int h0 = mixerArea_->h() - 12 - (overflow ? Fl::scrollbar_size() + 2 : 0);
     mixerArea_->begin();
     for (int i = 0; i < n; ++i) {
         const auto& ch = mixer_.channel(static_cast<size_t>(i));
