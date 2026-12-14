@@ -340,10 +340,33 @@ float faderDbToPos(float db) {
 void MixerModel::setChannels(const std::vector<std::string>& names, bool zoomL8) {
     const size_t n = std::min<size_t>(names.size(), kMixerMaxChannels);
     zoomL8_ = zoomL8;
-    for (auto& m : monitors_) m.sends.resize(n); // mandate nuove: -inf (spente)
+    for (auto& m : monitors_) {
+        // Come per i canali: le mandate in più restano da parte, quelle nuove
+        // riprendono i valori conservati oppure partono spente (-inf).
+        if (n < m.sends.size()) {
+            m.hiddenSends.insert(m.hiddenSends.begin(), m.sends.begin() + static_cast<std::ptrdiff_t>(n), m.sends.end());
+            m.sends.resize(n);
+        } else {
+            const size_t take = std::min(n - m.sends.size(), m.hiddenSends.size());
+            m.sends.insert(m.sends.end(), m.hiddenSends.begin(), m.hiddenSends.begin() + static_cast<std::ptrdiff_t>(take));
+            m.hiddenSends.erase(m.hiddenSends.begin(), m.hiddenSends.begin() + static_cast<std::ptrdiff_t>(take));
+            m.sends.resize(n);
+        }
+    }
     const size_t old = channels_.size();
+    if (n < old) {
+        // I canali che spariscono restano da parte (prima di quelli già nascosti).
+        hidden_.insert(hidden_.begin(), channels_.begin() + static_cast<std::ptrdiff_t>(n), channels_.end());
+        channels_.resize(n);
+        return;
+    }
     channels_.resize(n);
+    size_t reused = 0;
     for (size_t i = old; i < n; ++i) {
+        if (reused < hidden_.size()) { // impostazioni salvate per questo canale
+            channels_[i] = hidden_[reused++];
+            continue;
+        }
         ChannelStrip c;
         c.name = names[i];
         if (zoomL8) {
@@ -355,6 +378,7 @@ void MixerModel::setChannels(const std::vector<std::string>& names, bool zoomL8)
         }
         channels_[i] = c;
     }
+    hidden_.erase(hidden_.begin(), hidden_.begin() + static_cast<std::ptrdiff_t>(reused));
 }
 
 bool MixerModel::anySolo() const {
@@ -420,8 +444,9 @@ int clampOut(int o) { return std::clamp(o, -1, static_cast<int>(kMixerMaxChannel
 
 json MixerModel::busToJson(const MonitorBus& m) {
     json sends = json::array();
-    for (const auto& x : m.sends)
-        sends.push_back({{"levelDb", x.levelDb}, {"pan", x.pan}, {"mute", x.mute}, {"solo", x.solo}});
+    for (const auto* list : {&m.sends, &m.hiddenSends})
+        for (const auto& x : *list)
+            sends.push_back({{"levelDb", x.levelDb}, {"pan", x.pan}, {"mute", x.mute}, {"solo", x.solo}});
     return {{"name", m.name},     {"faderDb", m.faderDb},   {"mute", m.mute},   {"mono", m.mono},
             {"outLeft", m.outLeft}, {"outRight", m.outRight}, {"sends", sends}, {"eq", eqToJson(m.eq)}};
 }
@@ -434,11 +459,13 @@ void MixerModel::busFromJson(const json& j, MonitorBus& m) {
     m.outLeft = clampOut(j.value("outLeft", m.outLeft));
     m.outRight = clampOut(j.value("outRight", m.outRight));
     if (auto it = j.find("sends"); it != j.end() && it->is_array()) {
-        // Abbinate per posizione ai canali esistenti.
-        for (size_t i = 0; i < std::min(it->size(), m.sends.size()); ++i) {
+        // Abbinate per posizione ai canali esistenti; quelle in più conservate.
+        const size_t total = std::min<size_t>(it->size(), kMixerMaxChannels);
+        if (total > m.sends.size()) m.hiddenSends.assign(total - m.sends.size(), MonitorSend{});
+        for (size_t i = 0; i < total; ++i) {
             const auto& x = (*it)[i];
             if (!x.is_object()) continue;
-            auto& d = m.sends[i];
+            auto& d = i < m.sends.size() ? m.sends[i] : m.hiddenSends[i - m.sends.size()];
             d.levelDb = std::clamp(x.value("levelDb", d.levelDb), kFaderMinDb, kFaderMaxDb);
             d.pan = std::clamp(x.value("pan", d.pan), -1.0f, 1.0f);
             d.mute = x.value("mute", d.mute);
@@ -555,8 +582,9 @@ bool MixerModel::monitorFromJson(size_t b, std::string_view text, std::string& e
 
 std::string MixerModel::toJson() const {
     json chans = json::array();
-    for (const auto& c : channels_)
-        chans.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
+    for (const auto* list : {&channels_, &hidden_})
+        for (const auto& c : *list)
+            chans.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
     json mons = json::array();
     for (const auto& m : monitors_) mons.push_back(busToJson(m));
     json j = {{"format", "ZoomL8Advanced.Mixer"},
@@ -592,6 +620,7 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
     }
     // Si lavora su una copia: in caso di errore il mixer resta com'era.
     std::vector<ChannelStrip> chans = channels_;
+    std::vector<ChannelStrip> hidden = hidden_;
     MasterStrip master = master_;
     auto monitors = monitors_;
     try {
@@ -600,12 +629,13 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
                 if ((*it)[b].is_object()) busFromJson((*it)[b], monitors[b]);
         }
         if (auto it = j.find("channels"); it != j.end() && it->is_array()) {
-            // Solo i canali che esistono sul dispositivo attuale.
-            const size_t n = std::min(it->size(), chans.size());
-            for (size_t i = 0; i < n; ++i) {
+            // I canali oltre quelli del dispositivo attuale vengono conservati a parte.
+            const size_t total = std::min<size_t>(it->size(), kMixerMaxChannels);
+            if (total > chans.size()) hidden.assign(total - chans.size(), ChannelStrip{});
+            for (size_t i = 0; i < total; ++i) {
                 const auto& c = (*it)[i];
                 if (!c.is_object()) continue;
-                auto& d = chans[i];
+                auto& d = i < chans.size() ? chans[i] : hidden[i - chans.size()];
                 d.name = c.value("name", d.name);
                 d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
                 d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
@@ -624,6 +654,7 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
         return false;
     }
     channels_ = std::move(chans);
+    hidden_ = std::move(hidden);
     master_ = master;
     monitors_ = std::move(monitors);
     return true;

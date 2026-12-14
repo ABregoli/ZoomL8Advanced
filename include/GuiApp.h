@@ -24,6 +24,7 @@ class Fl_Choice;
 class Fl_Group;
 class Fl_Input;
 class Fl_Light_Button;
+class Fl_Scroll;
 class Fl_Tabs;
 class Fl_Value_Input;
 
@@ -263,7 +264,7 @@ private:
     // Schermata MIXER (Fase 3)
     MixerModel mixer_;
     std::string pendingMixerJson_;     // stato salvato da applicare ai canali
-    Fl_Group* mixerArea_ = nullptr;    // contiene le strisce (ricostruite)
+    Fl_Scroll* mixerArea_ = nullptr;    // contiene le strisce (ricostruite)
     struct StripUi {
         Fl_Input* name = nullptr;
         PanKnob* pan = nullptr;
@@ -317,7 +318,7 @@ private:
     unsigned monSel_ = 0;
     std::array<LitButton*, kMonitorBuses> monSelBtn_{};
     LitButton* matrixBtn_ = nullptr;
-    Fl_Group* monArea_ = nullptr;
+    Fl_Scroll* monArea_ = nullptr;
     RoutingMatrix* matrix_ = nullptr;
     struct MonStripUi {
         PanKnob* pan = nullptr;

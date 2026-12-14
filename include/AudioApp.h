@@ -447,6 +447,7 @@ struct MonitorBus {
     int outLeft = -1;              // uscita fisica; -1 = nessuna
     int outRight = -1;
     std::vector<MonitorSend> sends; // uno per ingresso
+    std::vector<MonitorSend> hiddenSends; // mandate di canali non presenti sul dispositivo attuale
     EqSettings eq = EqSettings::defaults();
 };
 
@@ -510,6 +511,9 @@ public:
 
 private:
     std::vector<ChannelStrip> channels_;
+    // Canali salvati oltre quelli del dispositivo attuale: conservati e
+    // riscritti nel file, tornano in uso con un dispositivo più grande.
+    std::vector<ChannelStrip> hidden_;
     MasterStrip master_;
     std::array<MonitorBus, kMonitorBuses> monitors_ = defaultMonitors();
     bool zoomL8_ = false;

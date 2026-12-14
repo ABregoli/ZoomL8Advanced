@@ -596,13 +596,28 @@ static void testMixerModel() {
         "channels":[{"faderDb":-3},{"faderDb":"alto"}]})", err));
     CHECK(back.channel(0).faderDb == zl8::kFaderMaxDb && back.channel(1).faderDb == before);
 
-    // Canali in più nel file (altro dispositivo): ignorati.
+    // Canali in più nel file (altro dispositivo): non usati, ma conservati nel
+    // file e ripristinati con un dispositivo più grande.
     zl8::MixerModel small;
     small.setChannels({"a", "b"}, false);
     zl8::MixerModel big;
     big.setChannels(std::vector<std::string>(8, "z"), false);
+    big.channel(6).faderDb = -17.0f;
+    big.channel(6).name = "Tastiera";
     CHECK(small.fromJson(big.toJson(), err));
     CHECK(small.size() == 2 && small.channel(0).name == "z");
+    {
+        zl8::MixerModel again;
+        again.setChannels(std::vector<std::string>(8, "n"), false);
+        CHECK(again.fromJson(small.toJson(), err)); // il file riscritto ha ancora 8 canali
+        CHECK(again.channel(6).faderDb == -17.0f && again.channel(6).name == "Tastiera");
+        zl8::MixerModel grow = small;
+        grow.setChannels(std::vector<std::string>(8, "n"), false);
+        CHECK(grow.channel(6).faderDb == -17.0f && grow.channel(7).name == "z");
+        grow.setChannels({"a"}, false);               // ridotto e poi di nuovo grande
+        grow.setChannels(std::vector<std::string>(8, "n"), false);
+        CHECK(grow.channel(6).name == "Tastiera" && grow.channel(1).name == "z");
+    }
 
     // Uscite del Master salvate per un dispositivo con più uscite.
     small.master().outLeft = 5;
@@ -1117,6 +1132,21 @@ static void testMonitorModel() {
     CHECK(!d.monitorFromJson(1, a.toJson(), err)); // file del mixer, non un preset
     CHECK(!d.monitorFromJson(1, R"({"format":"ZoomL8Advanced.MonitorPreset","version":1,"bus":{"name":"X","faderDb":"x"}})", err));
     CHECK(d.monitor(1).name == "MONITOR 2"); // preset rifiutato: bus invariato
+
+    // Mandate di canali che il dispositivo non ha: conservate e ripristinate.
+    {
+        zl8::MixerModel big;
+        big.setChannels(std::vector<std::string>(14, "x"), false);
+        big.monitor(3).sends[13].levelDb = -7.0f;
+        zl8::MixerModel smallM;
+        smallM.setChannels(names, false);
+        CHECK(smallM.fromJson(big.toJson(), err) && smallM.monitor(3).sends.size() == 12);
+        zl8::MixerModel again;
+        again.setChannels(std::vector<std::string>(14, "y"), false);
+        CHECK(again.fromJson(smallM.toJson(), err) && again.monitor(3).sends[13].levelDb == -7.0f);
+        smallM.setChannels(std::vector<std::string>(14, "y"), false);
+        CHECK(smallM.monitor(3).sends[13].levelDb == -7.0f);
+    }
 
     // Uscite salvate per un dispositivo con più uscite.
     d.monitor(0).outLeft = 7;
