@@ -3,6 +3,7 @@
 // Fase 2: stream RtAudio full duplex (o sorgenti DEMO), buffer configurabili,
 // meter di ingresso/uscita, tono di prova, misura di latenza, limiter di
 // protezione, conteggio underrun/overrun, riconnessione automatica.
+// Fase 5: 4 bus monitor (mandate con rampe, EQ biquad, uscite proprie).
 // Fase 4: copia degli ingressi verso l'analizzatore di spettro (thread a parte).
 // Fase 3: mixing degli ingressi sul bus Master stereo con parametri ricevuti
 // dalla GUI tramite TripleBuffer e rampe lineari di 10 ms (niente click).
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 
 namespace zl8 {
 
@@ -217,6 +219,17 @@ struct AudioEngine::Impl {
     float startMaster = 0.0f;
     unsigned rampLen = 480, rampPos = 480;
     std::vector<float> masterL, masterR;  // bus Master (preallocati)
+
+    // Bus monitor (Fase 5): mandate pre-fader con rampe, EQ, fader del bus.
+    TripleBuffer<MonitorSnapshot> monIn;
+    MonitorSnapshot monTarget;
+    MonitorSnapshot monScratch;           // lettura dal TripleBuffer (niente copie sullo stack)
+    std::array<std::array<float, kMaxChannels>, kMonitorBuses> monStartL{}, monStartR{};
+    unsigned monRampPos = 480;
+    std::array<EqProcessor, kMonitorBuses> monEq;
+    std::vector<float> monBuf;            // kMonitorBuses x (L, R) x maxFrames
+    std::vector<float> monSum;            // somma mono per l'analizzatore
+    std::array<AtomicMeter, kMonitorBuses * 2> monMeters;
     float rmsCoef = 0.999f;
 
     // Tono di prova
@@ -292,6 +305,17 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.zeros.assign(static_cast<size_t>(kMaxChannels) * m.maxFrames, 0.0f);
     m.masterL.assign(m.maxFrames, 0.0f);
     m.masterR.assign(m.maxFrames, 0.0f);
+    m.monBuf.assign(static_cast<size_t>(kMonitorBuses) * 2 * m.maxFrames, 0.0f);
+    m.monSum.assign(m.maxFrames, 0.0f);
+    { MonitorSnapshot pending; if (m.monIn.read(pending)) m.monTarget = pending; }
+    for (auto& a : m.monStartL) a.fill(0.0f);
+    for (auto& a : m.monStartR) a.fill(0.0f);
+    m.monRampPos = 0;
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        m.monEq[b].prepare(sampleRate);
+        m.monEq[b].setTarget(m.monTarget.bus[b].eq);
+    }
+    for (auto& mt : m.monMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
     m.rampLen = std::max(1u, static_cast<unsigned>(kMixRampSec * sampleRate));
     // All'avvio il mixer parte dal silenzio e sale in rampa (10 ms) verso
     // l'ultimo snapshot ricevuto: nessun click all'apertura dello stream.
@@ -423,8 +447,85 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
     }
 
-    // 3. Uscite: Master sulle uscite scelte + tono di prova + impulso di latenza.
-    //    I bus monitor (Fase 5) verranno aggiunti qui.
+    // 2b. Bus monitor: indipendenti dal Master e dai fader del MIXER.
+    {
+        MonitorSnapshot* fresh = nullptr;
+        static_assert(std::is_trivially_copyable_v<MonitorSnapshot>);
+        if (m.monIn.read(m.monScratch)) fresh = &m.monScratch;
+        if (fresh) {
+            const float t = static_cast<float>(std::min(m.monRampPos, m.rampLen)) / m.rampLen;
+            for (unsigned b = 0; b < kMonitorBuses; ++b) {
+                for (unsigned c = 0; c < kMaxChannels; ++c) {
+                    m.monStartL[b][c] += (m.monTarget.bus[b].gainL[c] - m.monStartL[b][c]) * t;
+                    m.monStartR[b][c] += (m.monTarget.bus[b].gainR[c] - m.monStartR[b][c]) * t;
+                }
+                m.monEq[b].setTarget(fresh->bus[b].eq);
+            }
+            m.monTarget = *fresh;
+            m.monRampPos = 0;
+        }
+    }
+    const bool monRamping = m.monRampPos < m.rampLen;
+    const unsigned nMon = std::min(nIn, m.monTarget.channels);
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        const auto& tb = m.monTarget.bus[b];
+        float* bL = m.monBuf.data() + (static_cast<size_t>(b) * 2) * m.maxFrames;
+        float* bR = bL + m.maxFrames;
+        std::memset(bL, 0, sizeof(float) * frames);
+        std::memset(bR, 0, sizeof(float) * frames);
+        for (unsigned c = 0; c < nMon; ++c) {
+            const float* x = in + static_cast<size_t>(c) * frames;
+            const float tL = tb.gainL[c], tR = tb.gainR[c];
+            if (!monRamping) {
+                if (tL == 0.0f && tR == 0.0f) continue;
+                for (unsigned i = 0; i < frames; ++i) {
+                    bL[i] += x[i] * tL;
+                    bR[i] += x[i] * tR;
+                }
+            } else {
+                const float sL = m.monStartL[b][c], sR = m.monStartR[b][c];
+                for (unsigned i = 0; i < frames; ++i) {
+                    const float k = std::min(1.0f, static_cast<float>(m.monRampPos + i + 1) * invLen);
+                    bL[i] += x[i] * (sL + (tL - sL) * k);
+                    bR[i] += x[i] * (sR + (tR - sR) * k);
+                }
+            }
+        }
+        // Mono: un solo canale filtrato, copiato su R.
+        m.monEq[b].process(bL, tb.mono ? nullptr : bR, frames);
+        if (tb.mono) std::memcpy(bR, bL, sizeof(float) * frames);
+        for (unsigned side = 0; side < 2; ++side) {
+            const float* y = side ? bR : bL;
+            auto& mt = m.monMeters[b * 2 + side];
+            float pk = 0.0f, ms = mt.meanSquare;
+            for (unsigned i = 0; i < frames; ++i) {
+                pk = std::max(pk, std::fabs(y[i]));
+                ms = y[i] * y[i] + (ms - y[i] * y[i]) * m.rmsCoef;
+            }
+            mt.meanSquare = ms;
+            atomicMax(mt.peak, pk);
+            mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
+            if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
+        }
+        if (m.analyzer.wants(kMonitorSourceBase + b)) {
+            for (unsigned i = 0; i < frames; ++i) m.monSum[i] = 0.5f * (bL[i] + bR[i]);
+            m.analyzer.push(kMonitorSourceBase + b, m.monSum.data(), frames);
+        }
+    }
+    if (monRamping) {
+        m.monRampPos += frames;
+        if (m.monRampPos >= m.rampLen) {
+            m.monRampPos = m.rampLen;
+            for (unsigned b = 0; b < kMonitorBuses; ++b)
+                for (unsigned c = 0; c < kMaxChannels; ++c) {
+                    m.monStartL[b][c] = m.monTarget.bus[b].gainL[c];
+                    m.monStartR[b][c] = m.monTarget.bus[b].gainR[c];
+                }
+        }
+    }
+
+    // 3. Uscite: Master e bus monitor sulle uscite scelte (si sommano se
+    //    condividono un'uscita) + tono di prova + impulso di latenza.
     float* outBase = out ? out : m.demoOut.data();
     for (unsigned c = 0; c < nOut; ++c) {
         m.outPtr[c] = outBase + static_cast<size_t>(c) * frames;
@@ -435,6 +536,15 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         for (unsigned i = 0; i < frames; ++i) m.outPtr[oL][i] += mL[i];
     if (oR >= 0 && static_cast<unsigned>(oR) < nOut)
         for (unsigned i = 0; i < frames; ++i) m.outPtr[oR][i] += mR[i];
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        const float* bL = m.monBuf.data() + (static_cast<size_t>(b) * 2) * m.maxFrames;
+        const float* bR = bL + m.maxFrames;
+        const int ml = m.monTarget.bus[b].outLeft, mr = m.monTarget.bus[b].outRight;
+        if (ml >= 0 && static_cast<unsigned>(ml) < nOut)
+            for (unsigned i = 0; i < frames; ++i) m.outPtr[ml][i] += bL[i];
+        if (mr >= 0 && static_cast<unsigned>(mr) < nOut)
+            for (unsigned i = 0; i < frames; ++i) m.outPtr[mr][i] += bR[i];
+    }
 
     const int tone = toneChannel_.load(std::memory_order_relaxed);
     if (tone >= 0 && static_cast<unsigned>(tone) < nOut) {
@@ -819,10 +929,19 @@ MeterReading AudioEngine::readMasterMeter(unsigned side) {
     return side < 2 ? readMeter(impl_->masterMeters[side]) : MeterReading{};
 }
 
+MeterReading AudioEngine::readMonitorMeter(unsigned bus, unsigned side) {
+    return (bus < kMonitorBuses && side < 2) ? readMeter(impl_->monMeters[bus * 2 + side]) : MeterReading{};
+}
+
+void AudioEngine::setMonitors(const MonitorSnapshot& snapshot) {
+    impl_->monIn.write(snapshot);
+}
+
 void AudioEngine::resetClips() {
     for (auto& mt : impl_->inMeters) mt.clip = false;
     for (auto& mt : impl_->outMeters) mt.clip = false;
     for (auto& mt : impl_->masterMeters) mt.clip = false;
+    for (auto& mt : impl_->monMeters) mt.clip = false;
 }
 
 void AudioEngine::setMixer(const MixerSnapshot& snapshot) {

@@ -25,6 +25,7 @@ class Fl_Group;
 class Fl_Input;
 class Fl_Light_Button;
 class Fl_Tabs;
+class Fl_Value_Input;
 
 namespace zl8::gui {
 
@@ -138,6 +139,48 @@ private:
     std::string title_, badge_;
 };
 
+// Grafico dell'EQ di un'uscita (Fase 5): spettro del bus sullo sfondo, curva
+// di risposta complessiva (scala ±24 dB a destra) e posizione delle bande.
+class EqGraph : public SpectrumView {
+public:
+    EqGraph(int x, int y, int w, int h);
+    void setEq(const EqSettings& eq, double sampleRate);
+    float curveDbToY(float db) const;
+
+protected:
+    void drawOverlay() override;
+
+private:
+    EqSettings eq_;
+    double sampleRate_ = 48000;
+    std::vector<float> curve_;  // risposta per colonna di pixel (cache)
+    int curveW_ = -1;
+    bool dirty_ = true;
+};
+
+// Matrice di routing ingressi x 4 monitor (Fase 5). Ogni cella mostra il
+// livello della mandata: trascinamento verticale o rotella = livello,
+// doppio clic = 0 dB / spenta, clic destro = MUTE. Lavora direttamente sul
+// MixerModel; dopo ogni modifica chiama la callback.
+class RoutingMatrix : public Fl_Widget {
+public:
+    RoutingMatrix(int x, int y, int w, int h);
+    void setModel(MixerModel* m) { model_ = m; redraw(); }
+    void setHighlight(int bus) { highlight_ = bus; redraw(); }
+    void draw() override;
+    int handle(int event) override;
+
+private:
+    bool cellAt(int mx, int my, int& row, int& col) const;
+    int rowH() const;
+    static constexpr int kHeadH = 30;
+    static constexpr int kNameW = 130;
+    MixerModel* model_ = nullptr;
+    int highlight_ = -1;
+    int dragRow_ = -1, dragCol_ = -1, dragY_ = 0;
+    float dragPos_ = 0;
+};
+
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
     Mixer, Spectrum, Monitor, Equalizer, BackingTrack, Recording,
@@ -174,6 +217,15 @@ private:
     void rebuildSpectrumPanels();
     void applyAnalyzerControls();
     void updateSpectrum();
+    Fl_Group* buildMonitor(int x, int y, int w, int h);
+    void rebuildMonitorStrips();
+    void refreshMonitorPanel();
+    void selectMonitor(unsigned bus);
+    void publishMonitors();
+    void refreshMonitorPresets();
+    Fl_Group* buildEqualizer(int x, int y, int w, int h);
+    void refreshEqPanel();
+    void selectEqBus(unsigned bus);
     static void timerCb(void* self);
 
     AppConfig& cfg_;
@@ -260,6 +312,51 @@ private:
     std::vector<SpecState> specState_;         // per canale, conservato fra le ricostruzioni
     std::vector<std::unique_ptr<StripCtx>> specCtx_;
     SpectrumFrame specFrame_;
+
+    // Schermata MONITOR 1-4 (Fase 5)
+    unsigned monSel_ = 0;
+    std::array<LitButton*, kMonitorBuses> monSelBtn_{};
+    LitButton* matrixBtn_ = nullptr;
+    Fl_Group* monArea_ = nullptr;
+    RoutingMatrix* matrix_ = nullptr;
+    struct MonStripUi {
+        PanKnob* pan = nullptr;
+        LitButton* mute = nullptr;
+        LitButton* solo = nullptr;
+        L8Fader* fader = nullptr;
+        LevelMeterBank* meter = nullptr;
+        Fl_Box* db = nullptr;
+        std::string dbText;
+    };
+    std::vector<MonStripUi> monStrips_;
+    std::vector<std::unique_ptr<StripCtx>> monCtx_;
+    Fl_Input* monName_ = nullptr;
+    Fl_Choice* monOutL_ = nullptr;
+    Fl_Choice* monOutR_ = nullptr;
+    LitButton* monMono_ = nullptr;
+    LitButton* monMute_ = nullptr;
+    L8Fader* monFader_ = nullptr;
+    LevelMeterBank* monMeter_ = nullptr;
+    Fl_Box* monDb_ = nullptr;
+    std::string monDbText_;
+    Fl_Box* monWarn_ = nullptr;
+    std::string monWarnText_;
+    Fl_Choice* monPreset_ = nullptr;
+    std::vector<std::string> monPresetFiles_;
+
+    // Schermata EQUALIZER (Fase 5; anti-Larsen nella Fase 6)
+    unsigned eqSel_ = 0;
+    std::array<LitButton*, kMonitorBuses> eqSelBtn_{};
+    EqGraph* eqGraph_ = nullptr;
+    LitButton* eqBypass_ = nullptr;
+    struct EqRowUi {
+        LitButton* on = nullptr;
+        Fl_Value_Input* freq = nullptr;
+        Fl_Value_Input* gain = nullptr;
+        Fl_Value_Input* q = nullptr;
+    };
+    std::array<EqRowUi, kEqBands> eqRows_{};
+    std::vector<std::unique_ptr<StripCtx>> eqCtx_;
 };
 
 } // namespace zl8::gui

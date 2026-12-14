@@ -5,6 +5,9 @@
 // prova, misura di latenza, meter di ingresso e uscita).
 // Fase 3: schermata MIXER (strisce di canale con nome, pan, mute, solo,
 // fader e meter; Master con uscite selezionabili). Stato in config/mixer.json.
+// Fase 5: schermate MONITOR 1-4 (strisce delle mandate o matrice di routing,
+// uscite, mono, mute, fader, meter, preset, avviso di anello) ed EQUALIZER
+// (20 bande per uscita, grafico con curva e spettro dell'uscita).
 // Fase 4: schermata SPECTRUM (un analizzatore per ingresso, FFT, media, peak
 // hold, freeze, attivazione per canale, vista singola o a griglia).
 #include "GuiApp.h"
@@ -18,6 +21,8 @@
 #include <FL/Fl_Input.H>
 #include <FL/Fl_Light_Button.H>
 #include <FL/Fl_Tabs.H>
+#include <FL/Fl_Value_Input.H>
+#include <FL/fl_ask.H>
 
 #include <algorithm>
 #include <cctype>
@@ -45,7 +50,7 @@ constexpr ScreenInfo kScreens[] = {
     {"MIXER", 3, "Mixer principale con tutti gli ingressi: fader, meter, mute, solo, pan."},
     {"SPECTRUM", 4, "Analizzatori FFT individuali per ogni ingresso, 20 Hz - 20 kHz."},
     {"MONITOR 1-4", 5, "Quattro mix monitor indipendenti dal Master e matrice di routing."},
-    {"EQUALIZER", 6, "EQ parametrico a 8 bande per uscita e sistema anti-Larsen."},
+    {"EQUALIZER", 5, "EQ parametrico a 8 bande per uscita e sistema anti-Larsen."},
     {"BACKING TRACK", 8, "Lettore basi stereo e multitraccia, click e metronomo."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sul computer."},
     {"SONG PROFILES", 9, "Profili per brano: salvataggio e richiamo di tutte le impostazioni."},
@@ -124,8 +129,10 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
         const auto sc = static_cast<Screen>(i);
         screens_[i] = sc == Screen::Settings ? buildSettings(0, cy, W, ch)
                       : sc == Screen::Mixer    ? buildMixer(0, cy, W, ch)
-                      : sc == Screen::Spectrum ? buildSpectrum(0, cy, W, ch)
-                                               : buildScreen(sc, 0, cy, W, ch);
+                      : sc == Screen::Spectrum  ? buildSpectrum(0, cy, W, ch)
+                      : sc == Screen::Monitor   ? buildMonitor(0, cy, W, ch)
+                      : sc == Screen::Equalizer ? buildEqualizer(0, cy, W, ch)
+                                                : buildScreen(sc, 0, cy, W, ch);
     }
     tabs_->end();
 
@@ -140,6 +147,8 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
     size_range(1024, 640);
 
     showScreen(screenFromName(cfg_.ui.startScreen));
+    refreshEqPanel();
+    refreshMonitorPanel();
     refreshDevices();
 
     // Stato del mixer salvato all'ultima chiusura (applicato quando i canali
@@ -616,7 +625,11 @@ void MainWindow::syncChannelLists() {
     fillChoice(toneOut_, out, 0);
     fillChoice(latOut_, out, 0);
     fillChoice(latIn_, in, 0);
-    if (nIn > 0) rebuildMixerStrips();
+    if (nIn > 0) {
+        rebuildMixerStrips();
+        rebuildMonitorStrips();
+        refreshEqPanel();
+    }
     rebuildSpectrumPanels();
 }
 
@@ -632,6 +645,7 @@ void MainWindow::onTimer() {
         auto m = engine_.readInputMeter(c); // una sola lettura per entrambe le schermate
         inMeters_->update(c, m.peak, m.rms, m.clip, dt);
         if (c < strips_.size()) strips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
+        if (c < monStrips_.size()) monStrips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
     }
     for (unsigned c = 0; c < meterOut_; ++c) {
         auto m = engine_.readOutputMeter(c);
@@ -650,6 +664,18 @@ void MainWindow::onTimer() {
         masterMeter_->redraw();
     }
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Spectrum)]) updateSpectrum();
+    for (unsigned side = 0; side < 2 && monMeter_; ++side) {
+        auto m = engine_.readMonitorMeter(monSel_, side);
+        monMeter_->update(side, m.peak, m.rms, m.clip, dt);
+    }
+    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Monitor)]) {
+        for (auto& st : monStrips_) st.meter->redraw();
+        monMeter_->redraw();
+    }
+    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
+        eqGraph_->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
+        if (engine_.analyzer().read(kMonitorSourceBase + eqSel_, specFrame_)) eqGraph_->setFrame(specFrame_);
+    }
 
     double ms = 0;
     unsigned frames = 0;
@@ -764,6 +790,8 @@ Fl_Group* MainWindow::buildSpectrum(int x, int y, int w, int h) {
     g->end();
 
     engine_.analyzer().setSettings(cfg_.analyzer);
+    // Le uscite monitor vengono sempre analizzate (grafico EQ, Fase 6).
+    for (unsigned b = 0; b < kMonitorBuses; ++b) engine_.analyzer().setEnabled(kMonitorSourceBase + b, true);
     return g;
 }
 
@@ -885,6 +913,499 @@ void MainWindow::updateSpectrum() {
         ui.view->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
         if (an.read(ch, specFrame_)) ui.view->setFrame(specFrame_);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Schermata MONITOR 1-4 (Fase 5)
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int kBusPanelW = 260;
+
+std::string dbLabel(float db) {
+    char buf[16];
+    if (db <= kFaderMinDb) std::snprintf(buf, sizeof buf, "-inf dB");
+    else std::snprintf(buf, sizeof buf, "%+.1f dB", db);
+    return buf;
+}
+
+// Nome di file sicuro per un preset.
+std::string presetFileName(const std::string& name) {
+    std::string out;
+    for (char c : name) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        out += (std::isalnum(u) || c == '-' || c == '_' || c == ' ' || u >= 0x80) ? c : '_';
+    }
+    return out;
+}
+} // namespace
+
+Fl_Group* MainWindow::buildMonitor(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Monitor)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+
+    // Scelta del monitor e vista strisce/matrice.
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        static const char* labels[] = {"MONITOR 1", "MONITOR 2", "MONITOR 3", "MONITOR 4"};
+        auto* bt = new LitButton(x + 10 + static_cast<int>(b) * 128, y + 8, 122, 30, labels[b], fl_rgb_color(230, 120, 30));
+        bt->labelsize(13);
+        bt->callback([](Fl_Widget* w, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            for (unsigned i = 0; i < kMonitorBuses; ++i)
+                if (self->monSelBtn_[i] == w) self->selectMonitor(i);
+        }, this);
+        monSelBtn_[b] = bt;
+    }
+    matrixBtn_ = new LitButton(x + 10 + 4 * 128 + 20, y + 8, 120, 30, "MATRICE", fl_rgb_color(90, 160, 240));
+    matrixBtn_->tooltip("Matrice di routing: tutti gli ingressi verso i 4 monitor");
+    matrixBtn_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->rebuildMonitorStrips(); }, this);
+    auto* eqBtn = new Fl_Button(x + 10 + 4 * 128 + 150, y + 8, 110, 30, "EQ uscita");
+    eqBtn->labelsize(13);
+    eqBtn->tooltip("Apre l'EQUALIZER di questo monitor");
+    eqBtn->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->selectEqBus(self->monSel_);
+        self->showScreen(Screen::Equalizer);
+    }, this);
+    auto* hint = new Fl_Box(x + 10 + 4 * 128 + 270, y + 8, w - (4 * 128 + 280) - kBusPanelW, 30,
+                            "Mandate pre-fader: il Master e i fader del MIXER non cambiano i monitor.");
+    hint->labelsize(12);
+    hint->labelcolor(fl_rgb_color(170, 170, 170));
+    hint->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+
+    monArea_ = new Fl_Group(x, y + 44, w - kBusPanelW, h - 44);
+    monArea_->end();
+
+    // Pannello del bus a destra.
+    const int px = x + w - kBusPanelW, pw = kBusPanelW - 10;
+    auto* panel = new Fl_Group(px, y + 6, pw, h - 12);
+    panel->box(FL_FLAT_BOX);
+    panel->color(fl_rgb_color(30, 30, 33));
+    int yy = y + 12;
+    monName_ = new Fl_Input(px + 8, yy, pw - 16, 28);
+    monName_->textfont(FL_HELVETICA_BOLD);
+    monName_->textsize(15);
+    monName_->color(fl_rgb_color(225, 225, 225));
+    monName_->textcolor(fl_rgb_color(15, 15, 15));
+    monName_->when(FL_WHEN_CHANGED);
+    monName_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->mixer_.monitor(self->monSel_).name = self->monName_->value();
+        if (self->matrix_) self->matrix_->redraw();
+    }, this);
+    yy += 36;
+    monOutL_ = new Fl_Choice(px + 70, yy, pw - 80, 26, "Uscita L");
+    monOutR_ = new Fl_Choice(px + 70, yy + 30, pw - 80, 26, "Uscita R");
+    monOutL_->labelsize(12);
+    monOutR_->labelsize(12);
+    auto outCb = [](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        auto& m = self->mixer_.monitor(self->monSel_);
+        m.outLeft = self->monOutL_->value() - 1; // voce 0 = nessuna
+        m.outRight = self->monOutR_->value() - 1;
+        self->publishMonitors();
+    };
+    monOutL_->callback(outCb, this);
+    monOutR_->callback(outCb, this);
+    yy += 64;
+    monMono_ = new LitButton(px + 8, yy, (pw - 24) / 2, 28, "MONO", fl_rgb_color(90, 160, 240));
+    monMono_->tooltip("Mix mono: stesso segnale su L e R, pan ignorato");
+    monMute_ = new LitButton(px + 16 + (pw - 24) / 2, yy, (pw - 24) / 2, 28, "MUTE", fl_rgb_color(230, 40, 40));
+    auto flagCb = [](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        auto& m = self->mixer_.monitor(self->monSel_);
+        m.mono = self->monMono_->value() != 0;
+        m.mute = self->monMute_->value() != 0;
+        self->publishMonitors();
+    };
+    monMono_->callback(flagCb, this);
+    monMute_->callback(flagCb, this);
+    yy += 36;
+    monWarn_ = new Fl_Box(px + 6, yy, pw - 12, 48);
+    monWarn_->labelsize(12);
+    monWarn_->labelcolor(fl_rgb_color(255, 90, 70));
+    monWarn_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+    yy += 52;
+    // Preset del bus (Profiles/Monitor/*.json).
+    monPreset_ = new Fl_Choice(px + 8, yy, pw - 16, 26);
+    monPreset_->tooltip("Preset salvati in Profiles/Monitor");
+    yy += 30;
+    auto* load = new Fl_Button(px + 8, yy, (pw - 24) / 2, 26, "Carica");
+    auto* save = new Fl_Button(px + 16 + (pw - 24) / 2, yy, (pw - 24) / 2, 26, "Salva preset");
+    load->labelsize(12);
+    save->labelsize(12);
+    load->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const int i = self->monPreset_->value();
+        if (i < 0 || static_cast<size_t>(i) >= self->monPresetFiles_.size()) return;
+        std::ifstream in(self->monPresetFiles_[static_cast<size_t>(i)], std::ios::binary);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        std::string err;
+        if (!in || !self->mixer_.monitorFromJson(self->monSel_, ss.str(), err)) {
+            self->setStatus("Preset non caricato: " + (err.empty() ? std::string("file illeggibile") : err));
+            return;
+        }
+        self->mixer_.fitOutputs(self->meterOut_);
+        self->rebuildMonitorStrips();
+        self->publishMonitors();
+        self->setStatus("Preset caricato in " + self->mixer_.monitor(self->monSel_).name);
+    }, this);
+    save->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const char* name = fl_input("Nome del preset:", self->mixer_.monitor(self->monSel_).name.c_str());
+        if (!name || !*name) return;
+        const auto dir = self->paths_.profiles / "Monitor";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const auto file = dir / (presetFileName(name) + ".json");
+        const auto tmp = dir / (presetFileName(name) + ".json.tmp");
+        bool ok = false;
+        {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            out << self->mixer_.monitorToJson(self->monSel_);
+            out.flush();
+            ok = static_cast<bool>(out);
+        }
+        if (ok) std::filesystem::rename(tmp, file, ec);
+        if (!ok || ec) {
+            std::filesystem::remove(tmp, ec);
+            self->setStatus("Preset non salvato in " + dir.string());
+            return;
+        }
+        self->refreshMonitorPresets();
+        self->setStatus("Preset salvato: " + file.string());
+    }, this);
+    yy += 36;
+    const int fy = yy, fh = y + h - 12 - fy - 34;
+    monFader_ = new L8Fader(px + 10, fy, 110, fh);
+    monFader_->tooltip("Volume generale del monitor");
+    monFader_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->mixer_.monitor(self->monSel_).faderDb = self->monFader_->db();
+        self->publishMonitors();
+    }, this);
+    monMeter_ = new LevelMeterBank(px + 125, fy, pw - 130, fh);
+    monMeter_->setChannels({"L", "R"});
+    monDb_ = new Fl_Box(px + 10, fy + fh + 4, 110, 22);
+    monDb_->labelsize(13);
+    monDb_->labelfont(FL_COURIER_BOLD);
+    panel->end();
+    panel->resizable(monFader_);
+
+    g->resizable(monArea_);
+    g->end();
+    monSelBtn_[0]->value(1);
+    return g;
+}
+
+void MainWindow::selectMonitor(unsigned bus) {
+    monSel_ = std::min(bus, kMonitorBuses - 1);
+    for (unsigned i = 0; i < kMonitorBuses; ++i) monSelBtn_[i]->value(i == monSel_);
+    rebuildMonitorStrips();
+}
+
+void MainWindow::refreshMonitorPresets() {
+    monPresetFiles_.clear();
+    std::vector<std::string> names;
+    std::error_code ec;
+    const auto dir = paths_.profiles / "Monitor";
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() != ".json") continue;
+        monPresetFiles_.push_back(it->path().string());
+    }
+    std::sort(monPresetFiles_.begin(), monPresetFiles_.end());
+    for (const auto& f : monPresetFiles_) names.push_back(std::filesystem::path(f).stem().string());
+    if (names.empty()) {
+        monPreset_->clear();
+        monPreset_->add("(nessun preset)");
+        monPreset_->value(0);
+        monPresetFiles_.clear();
+        return;
+    }
+    fillChoice(monPreset_, names, 0);
+}
+
+void MainWindow::rebuildMonitorStrips() {
+    auto& bus = mixer_.monitor(monSel_);
+    monArea_->clear();
+    monStrips_.clear();
+    monCtx_.clear();
+    matrix_ = nullptr;
+    const int n = static_cast<int>(mixer_.size());
+    monArea_->begin();
+    if (matrixBtn_->value()) {
+        matrix_ = new RoutingMatrix(monArea_->x() + 10, monArea_->y() + 4, monArea_->w() - 20, monArea_->h() - 34);
+        matrix_->setModel(&mixer_);
+        matrix_->setHighlight(static_cast<int>(monSel_));
+        matrix_->tooltip("Trascina o usa la rotella per il livello, doppio clic = 0 dB / spento, clic destro = MUTE");
+        matrix_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->publishMonitors(); }, this);
+        auto* help = new Fl_Box(monArea_->x() + 10, monArea_->y() + monArea_->h() - 28, monArea_->w() - 20, 24,
+                                "Trascina o rotella: livello  |  doppio clic: 0 dB / spento  |  clic destro: MUTE  |  Shift: fine");
+        help->labelsize(12);
+        help->labelcolor(fl_rgb_color(170, 170, 170));
+        help->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    } else {
+        const int x0 = monArea_->x() + 10, y0 = monArea_->y() + 4, h0 = monArea_->h() - 10;
+        const int sw = std::clamp(n ? (monArea_->w() - 20) / n : kStripMaxW, kStripMinW, kStripMaxW);
+        for (int i = 0; i < n; ++i) {
+            const auto& sd = bus.sends[static_cast<size_t>(i)];
+            auto ctx = std::make_unique<StripCtx>(StripCtx{this, static_cast<size_t>(i)});
+            void* ud = ctx.get();
+            monCtx_.push_back(std::move(ctx));
+            MonStripUi ui;
+            const int sx = x0 + i * sw, inner = sw - 6;
+            auto* bg = new Fl_Box(sx, y0, inner, h0);
+            bg->box(FL_FLAT_BOX);
+            bg->color(fl_rgb_color(30, 30, 33));
+            auto* name = new Fl_Box(sx + 4, y0 + 6, inner - 8, 26);
+            name->copy_label(mixer_.channel(static_cast<size_t>(i)).name.c_str());
+            name->box(FL_FLAT_BOX);
+            name->color(fl_rgb_color(225, 225, 225));
+            name->labelcolor(fl_rgb_color(15, 15, 15));
+            name->labelfont(FL_HELVETICA_BOLD);
+            name->labelsize(13);
+            name->align(FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
+
+            ui.pan = new PanKnob(sx + inner / 2 - 26, y0 + 38, 52, 52);
+            ui.pan->value(sd.pan);
+            ui.pan->tooltip(bus.mono ? "PAN (ignorato: monitor mono)" : "PAN (doppio clic = centro)");
+            ui.pan->callback([](Fl_Widget* w, void* d) {
+                auto* c = static_cast<StripCtx*>(d);
+                c->win->mixer_.monitor(c->win->monSel_).sends[c->index].pan = static_cast<float>(static_cast<PanKnob*>(w)->value());
+                c->win->publishMonitors();
+            }, ud);
+            ui.solo = new LitButton(sx + 6, y0 + 96, inner - 12, 28, "SOLO", fl_rgb_color(240, 200, 40));
+            ui.solo->value(sd.solo);
+            ui.solo->tooltip("Solo all'interno di questo monitor");
+            ui.solo->callback([](Fl_Widget* w, void* d) {
+                auto* c = static_cast<StripCtx*>(d);
+                c->win->mixer_.monitor(c->win->monSel_).sends[c->index].solo = static_cast<LitButton*>(w)->value() != 0;
+                c->win->publishMonitors();
+            }, ud);
+            ui.mute = new LitButton(sx + 6, y0 + 128, inner - 12, 28, "MUTE", fl_rgb_color(230, 40, 40));
+            ui.mute->value(sd.mute);
+            ui.mute->callback([](Fl_Widget* w, void* d) {
+                auto* c = static_cast<StripCtx*>(d);
+                c->win->mixer_.monitor(c->win->monSel_).sends[c->index].mute = static_cast<LitButton*>(w)->value() != 0;
+                c->win->publishMonitors();
+            }, ud);
+            const int fy = y0 + 166, fh = h0 - 166 - 30;
+            const int meterW = std::max(14, inner / 7);
+            ui.fader = new L8Fader(sx + 2, fy, inner - meterW - 4, fh);
+            ui.fader->setDb(sd.levelDb);
+            ui.fader->tooltip("Mandata verso il monitor (doppio clic = 0 dB)");
+            ui.fader->callback([](Fl_Widget* w, void* d) {
+                auto* c = static_cast<StripCtx*>(d);
+                c->win->mixer_.monitor(c->win->monSel_).sends[c->index].levelDb = static_cast<L8Fader*>(w)->db();
+                c->win->publishMonitors();
+            }, ud);
+            ui.meter = new LevelMeterBank(sx + inner - meterW - 2, fy, meterW, fh);
+            ui.meter->setChannels({""});
+            ui.meter->setCompact(true);
+            ui.db = new Fl_Box(sx, fy + fh + 4, inner, 22);
+            ui.db->labelsize(12);
+            ui.db->labelfont(FL_COURIER_BOLD);
+            monStrips_.push_back(std::move(ui));
+        }
+    }
+    monArea_->end();
+    refreshMonitorPanel();
+    publishMonitors();
+    redraw();
+}
+
+void MainWindow::refreshMonitorPanel() {
+    const auto& bus = mixer_.monitor(monSel_);
+    monName_->value(bus.name.c_str());
+    std::vector<std::string> outs = {"(nessuna)"};
+    for (unsigned c = 0; c < meterOut_; ++c) outs.push_back(engine_.outputChannelName(c));
+    fillChoice(monOutL_, outs, bus.outLeft + 1);
+    fillChoice(monOutR_, outs, bus.outRight + 1);
+    monMono_->value(bus.mono);
+    monMute_->value(bus.mute);
+    monFader_->setDb(bus.faderDb);
+    if (monPresetFiles_.empty()) refreshMonitorPresets();
+}
+
+void MainWindow::publishMonitors() {
+    engine_.setMonitors(mixer_.monitorSnapshot());
+    const auto& bus = mixer_.monitor(monSel_);
+    const bool solo = mixer_.monitorAnySolo(monSel_);
+    for (size_t i = 0; i < monStrips_.size() && i < bus.sends.size(); ++i) {
+        auto& ui = monStrips_[i];
+        const auto& sd = bus.sends[i];
+        ui.dbText = dbLabel(sd.levelDb);
+        ui.db->label(ui.dbText.c_str());
+        // Mandata non udibile per il SOLO di un altro ingresso: valore attenuato.
+        ui.db->labelcolor(!sd.mute && (!solo || sd.solo) ? fl_rgb_color(225, 225, 225) : fl_rgb_color(110, 110, 110));
+        ui.db->redraw();
+    }
+    monDbText_ = dbLabel(bus.faderDb);
+    monDb_->label(monDbText_.c_str());
+    monDb_->redraw();
+    std::string warn = mixer_.monitorLoopWarning(monSel_);
+    if (warn.empty() && bus.outLeft < 0 && bus.outRight < 0)
+        warn = "Nessuna uscita: il monitor è calcolato (meter, EQ) ma non si sente.";
+    if (warn.empty() && (bus.outLeft == mixer_.master().outLeft || bus.outRight == mixer_.master().outRight ||
+                         bus.outLeft == mixer_.master().outRight || bus.outRight == mixer_.master().outLeft) &&
+        !mixer_.master().mute)
+        warn = "Attenzione: uscita condivisa con il Master (i segnali si sommano).";
+    if (warn != monWarnText_) {
+        monWarnText_ = warn;
+        monWarn_->label(monWarnText_.c_str());
+        monWarn_->redraw();
+    }
+    if (matrix_) matrix_->redraw();
+    for (unsigned i = 0; i < kMonitorBuses; ++i) {
+        monSelBtn_[i]->copy_label(mixer_.monitor(i).name.c_str());
+        eqSelBtn_[i]->copy_label(mixer_.monitor(i).name.c_str());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Schermata EQUALIZER (Fase 5: EQ parametrico; Fase 6: anti-Larsen)
+// ---------------------------------------------------------------------------
+Fl_Group* MainWindow::buildEqualizer(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Equalizer)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        auto* bt = new LitButton(x + 10 + static_cast<int>(b) * 128, y + 8, 122, 30, "", fl_rgb_color(230, 120, 30));
+        bt->labelsize(13);
+        bt->callback([](Fl_Widget* w, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            for (unsigned i = 0; i < kMonitorBuses; ++i)
+                if (self->eqSelBtn_[i] == w) self->selectEqBus(i);
+        }, this);
+        bt->copy_label(mixer_.monitor(b).name.c_str());
+        eqSelBtn_[b] = bt;
+    }
+    int bx = x + 10 + 4 * 128 + 20;
+    eqBypass_ = new LitButton(bx, y + 8, 100, 30, "BYPASS", fl_rgb_color(240, 200, 40));
+    eqBypass_->tooltip("Esclude tutto l'EQ di questa uscita");
+    eqBypass_->callback([](Fl_Widget* w, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->mixer_.monitor(self->eqSel_).eq.bypass = static_cast<LitButton*>(w)->value() != 0;
+        self->publishMonitors();
+        self->eqGraph_->setEq(self->mixer_.monitor(self->eqSel_).eq, self->engine_.status().sampleRate);
+    }, this);
+    bx += 110;
+    auto* reset = new Fl_Button(bx, y + 8, 110, 30, "Reset EQ");
+    reset->labelsize(13);
+    reset->tooltip("Riporta tutte le bande ai valori iniziali (spente)");
+    reset->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (fl_choice("Azzerare l'EQ di %s?", "Annulla", "Azzera", nullptr,
+                      self->mixer_.monitor(self->eqSel_).name.c_str()) != 1)
+            return;
+        self->mixer_.monitor(self->eqSel_).eq = EqSettings::defaults();
+        self->refreshEqPanel();
+        self->publishMonitors();
+    }, this);
+    bx += 120;
+    auto* note = new Fl_Box(bx, y + 8, w - (bx - x) - 10, 30,
+                            "Sistema anti-Larsen (rilevamento e notch automatici): Fase 6. Le bande Notch si regolano già a mano.");
+    note->labelsize(12);
+    note->labelcolor(fl_rgb_color(170, 170, 170));
+    note->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+
+    const int gy = y + 44, gh = std::max(200, (h - 44) * 45 / 100);
+    eqGraph_ = new EqGraph(x + 10, gy, w - 20, gh);
+
+    // Tabella delle bande in due colonne di 10 righe.
+    const int ty = gy + gh + 8;
+    const int colW = (w - 30) / 2;
+    const int rowH = std::clamp((y + h - ty - 30) / 10, 22, 34);
+    for (int col = 0; col < 2; ++col) {
+        const int cx = x + 10 + col * (colW + 10);
+        static const char* heads[] = {"ON", "Banda", "Freq (Hz)", "Guadagno (dB)", "Q"};
+        const int hx[] = {0, 64, 200, 320, 450};
+        for (int k = 0; k < 5; ++k) {
+            auto* hb = new Fl_Box(cx + hx[k], ty, 120, 20, heads[k]);
+            hb->labelsize(12);
+            hb->labelfont(FL_HELVETICA_BOLD);
+            hb->labelcolor(fl_rgb_color(240, 130, 30));
+            hb->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+        }
+    }
+    for (unsigned i = 0; i < kEqBands; ++i) {
+        const int col = i < 10 ? 0 : 1;
+        const int row = static_cast<int>(i % 10);
+        const int cx = x + 10 + col * (colW + 10), ry = ty + 22 + row * rowH;
+        auto ctx = std::make_unique<StripCtx>(StripCtx{this, i});
+        void* ud = ctx.get();
+        eqCtx_.push_back(std::move(ctx));
+        auto& r = eqRows_[i];
+        const auto def = EqSettings::defaults().bands[i];
+        r.on = new LitButton(cx, ry, 56, rowH - 4, "ON", def.type == EqType::Notch ? fl_rgb_color(240, 70, 60)
+                                                                                     : fl_rgb_color(90, 190, 255));
+        auto* lab = new Fl_Box(cx + 64, ry, 130, rowH - 4);
+        std::string name = eqTypeName(def.type);
+        if (def.type == EqType::Peak) name += " " + std::to_string(i - kEqBandFirstPeak + 1);
+        if (def.type == EqType::Notch) name += " " + std::to_string(i - kEqBandFirstNotch + 1);
+        lab->copy_label((std::to_string(i + 1) + ". " + name).c_str());
+        lab->labelsize(13);
+        lab->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+        r.freq = new Fl_Value_Input(cx + 200, ry, 110, rowH - 4);
+        r.freq->range(20, 20000);
+        r.freq->step(1);
+        r.gain = new Fl_Value_Input(cx + 320, ry, 120, rowH - 4);
+        r.gain->range(def.type == EqType::Notch ? -60 : -24, def.type == EqType::Notch ? 0 : 24);
+        r.gain->step(0.1);
+        r.q = new Fl_Value_Input(cx + 450, ry, 90, rowH - 4);
+        r.q->range(0.1, 40);
+        r.q->step(0.01);
+        if (def.type == EqType::HighPass || def.type == EqType::LowPass) r.gain->deactivate();
+        for (Fl_Value_Input* v : {r.freq, r.gain, r.q}) {
+            v->textsize(13);
+            v->when(FL_WHEN_CHANGED);
+            v->tooltip("Trascina a sinistra/destra o scrivi il valore");
+        }
+        auto cb = [](Fl_Widget*, void* d) {
+            auto* c = static_cast<StripCtx*>(d);
+            auto* self = c->win;
+            auto& row = self->eqRows_[c->index];
+            auto& eq = self->mixer_.monitor(self->eqSel_).eq;
+            auto& band = eq.bands[c->index];
+            band.enabled = row.on->value() != 0;
+            band.freq = static_cast<float>(row.freq->value());
+            band.gainDb = static_cast<float>(row.gain->value());
+            band.q = static_cast<float>(row.q->value());
+            sanitizeEq(eq);
+            self->publishMonitors();
+            self->eqGraph_->setEq(eq, self->engine_.status().sampleRate);
+        };
+        r.on->callback(cb, ud);
+        r.freq->callback(cb, ud);
+        r.gain->callback(cb, ud);
+        r.q->callback(cb, ud);
+    }
+    g->resizable(eqGraph_);
+    g->end();
+    return g;
+}
+
+void MainWindow::selectEqBus(unsigned bus) {
+    eqSel_ = std::min(bus, kMonitorBuses - 1);
+    refreshEqPanel();
+}
+
+void MainWindow::refreshEqPanel() {
+    const auto& eq = mixer_.monitor(eqSel_).eq;
+    for (unsigned i = 0; i < kMonitorBuses; ++i) eqSelBtn_[i]->value(i == eqSel_);
+    eqBypass_->value(eq.bypass);
+    for (unsigned i = 0; i < kEqBands; ++i) {
+        auto& r = eqRows_[i];
+        r.on->value(eq.bands[i].enabled);
+        r.freq->value(eq.bands[i].freq);
+        r.gain->value(eq.bands[i].gainDb);
+        r.q->value(eq.bands[i].q);
+    }
+    eqGraph_->setEq(eq, engine_.status().sampleRate);
+    eqGraph_->setTitle(mixer_.monitor(eqSel_).name + "  (spettro dell'uscita)");
+    eqGraph_->clearFrame();
+    for (unsigned i = 0; i < kMonitorBuses; ++i) eqSelBtn_[i]->redraw();
 }
 
 void MainWindow::showScreen(Screen s) {

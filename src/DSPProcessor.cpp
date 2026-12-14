@@ -343,4 +343,234 @@ void SpectrumAnalyzer::stopThread() {
     if (thread_.joinable()) thread_.join();
 }
 
+// ---------------------------------------------------------------------------
+// Fase 5 - EQ parametrico
+// ---------------------------------------------------------------------------
+const char* eqTypeName(EqType t) {
+    switch (t) {
+    case EqType::HighPass: return "HPF";
+    case EqType::LowShelf: return "Low shelf";
+    case EqType::Peak: return "Peak";
+    case EqType::HighShelf: return "High shelf";
+    case EqType::LowPass: return "LPF";
+    case EqType::Notch: return "Notch";
+    }
+    return "?";
+}
+
+namespace {
+EqType bandType(unsigned i) {
+    if (i == kEqBandHpf) return EqType::HighPass;
+    if (i == kEqBandLowShelf) return EqType::LowShelf;
+    if (i == kEqBandHighShelf) return EqType::HighShelf;
+    if (i == kEqBandLpf) return EqType::LowPass;
+    if (i >= kEqBandFirstNotch) return EqType::Notch;
+    return EqType::Peak;
+}
+} // namespace
+
+EqSettings EqSettings::defaults() {
+    EqSettings e;
+    static const float peakHz[kEqPeaks] = {63, 125, 250, 500, 1000, 2000, 4000, 8000};
+    for (unsigned i = 0; i < kEqBands; ++i) {
+        auto& b = e.bands[i];
+        b.type = bandType(i);
+        b.enabled = false;
+        b.gainDb = 0.0f;
+        b.q = 1.0f;
+        switch (b.type) {
+        case EqType::HighPass: b.freq = 80.0f; b.q = 0.707f; break;
+        case EqType::LowShelf: b.freq = 120.0f; b.q = 0.707f; break;
+        case EqType::HighShelf: b.freq = 8000.0f; b.q = 0.707f; break;
+        case EqType::LowPass: b.freq = 16000.0f; b.q = 0.707f; break;
+        case EqType::Notch: b.freq = 1000.0f; b.gainDb = -12.0f; b.q = 10.0f; break;
+        case EqType::Peak: b.freq = peakHz[i - kEqBandFirstPeak]; break;
+        }
+    }
+    return e;
+}
+
+void sanitizeEq(EqSettings& eq) {
+    for (unsigned i = 0; i < kEqBands; ++i) {
+        auto& b = eq.bands[i];
+        b.type = bandType(i);
+        auto fix = [](float v, float lo, float hi, float def) { return (v >= lo && v <= hi) ? v : (v != v ? def : std::clamp(v, lo, hi)); };
+        b.freq = fix(b.freq, 20.0f, 20000.0f, 1000.0f);
+        b.q = fix(b.q, 0.1f, 40.0f, 1.0f);
+        if (b.type == EqType::Notch) b.gainDb = fix(b.gainDb, -60.0f, 0.0f, -12.0f);
+        else if (b.type == EqType::HighPass || b.type == EqType::LowPass) b.gainDb = 0.0f;
+        else b.gainDb = fix(b.gainDb, -24.0f, 24.0f, 0.0f);
+    }
+}
+
+BiquadCoeffs designBiquad(EqType type, double freq, double gainDb, double q, double sampleRate) {
+    BiquadCoeffs c;
+    if (sampleRate <= 0) return c;
+    freq = std::clamp(freq, 5.0, 0.49 * sampleRate);
+    q = std::clamp(q, 0.05, 100.0);
+    if (type == EqType::Notch) { gainDb = std::min(gainDb, 0.0); type = EqType::Peak; }
+    const double w0 = 2.0 * kPi * freq / sampleRate;
+    const double cw = std::cos(w0), sw = std::sin(w0);
+    const double alpha = sw / (2.0 * q);
+    const double A = std::pow(10.0, gainDb / 40.0);
+    const double sA = std::sqrt(A);
+    double b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+    switch (type) {
+    case EqType::LowPass:
+        b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2;
+        a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+        break;
+    case EqType::HighPass:
+        b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2;
+        a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+        break;
+    case EqType::LowShelf:
+        b0 = A * ((A + 1) - (A - 1) * cw + 2 * sA * alpha);
+        b1 = 2 * A * ((A - 1) - (A + 1) * cw);
+        b2 = A * ((A + 1) - (A - 1) * cw - 2 * sA * alpha);
+        a0 = (A + 1) + (A - 1) * cw + 2 * sA * alpha;
+        a1 = -2 * ((A - 1) + (A + 1) * cw);
+        a2 = (A + 1) + (A - 1) * cw - 2 * sA * alpha;
+        break;
+    case EqType::HighShelf:
+        b0 = A * ((A + 1) + (A - 1) * cw + 2 * sA * alpha);
+        b1 = -2 * A * ((A - 1) + (A + 1) * cw);
+        b2 = A * ((A + 1) + (A - 1) * cw - 2 * sA * alpha);
+        a0 = (A + 1) - (A - 1) * cw + 2 * sA * alpha;
+        a1 = 2 * ((A - 1) - (A + 1) * cw);
+        a2 = (A + 1) - (A - 1) * cw - 2 * sA * alpha;
+        break;
+    case EqType::Peak:
+    case EqType::Notch:
+        b0 = 1 + alpha * A; b1 = -2 * cw; b2 = 1 - alpha * A;
+        a0 = 1 + alpha / A; a1 = -2 * cw; a2 = 1 - alpha / A;
+        break;
+    }
+    c.b0 = b0 / a0; c.b1 = b1 / a0; c.b2 = b2 / a0; c.a1 = a1 / a0; c.a2 = a2 / a0;
+    return c;
+}
+
+double biquadMagnitudeDb(const BiquadCoeffs& c, double hz, double sampleRate) {
+    const double w = 2.0 * kPi * hz / sampleRate;
+    // H(e^jw) con z^-1 = cos w - j sin w.
+    const double c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2 * w), s2 = std::sin(2 * w);
+    const double nr = c.b0 + c.b1 * c1 + c.b2 * c2, ni = -(c.b1 * s1 + c.b2 * s2);
+    const double dr = 1.0 + c.a1 * c1 + c.a2 * c2, di = -(c.a1 * s1 + c.a2 * s2);
+    const double num = nr * nr + ni * ni, den = dr * dr + di * di;
+    if (num <= 1e-30) return -300.0;
+    return 10.0 * std::log10(num / den);
+}
+
+double eqResponseDb(const EqSettings& eq, double hz, double sampleRate) {
+    if (eq.bypass) return 0.0;
+    double db = 0;
+    for (const auto& b : eq.bands)
+        if (b.enabled) db += biquadMagnitudeDb(designBiquad(b.type, b.freq, b.gainDb, b.q, sampleRate), hz, sampleRate);
+    return db;
+}
+
+namespace {
+constexpr unsigned kEqBlock = 32;          // campioni fra due aggiornamenti dei coefficienti
+constexpr double kEqSmoothSec = 0.03;      // inseguimento dei parametri
+constexpr double kEqFadeSec = 0.02;        // dissolvenza accensione/spegnimento
+} // namespace
+
+void EqProcessor::prepare(double sampleRate) {
+    sampleRate_ = sampleRate > 0 ? sampleRate : 48000;
+    smooth_ = 1.0 - std::exp(-static_cast<double>(kEqBlock) / (kEqSmoothSec * sampleRate_));
+    for (auto& b : bands_) {
+        b.mix = 0.0f;
+        b.z[0][0] = b.z[0][1] = b.z[1][0] = b.z[1][1] = 0.0;
+        b.converged = true;
+    }
+}
+
+void EqProcessor::setTarget(const EqSettings& eq) noexcept {
+    for (unsigned i = 0; i < kEqBands; ++i) {
+        auto& b = bands_[i];
+        b.target = eq.bands[i];
+        b.mixTarget = (eq.bands[i].enabled && !eq.bypass) ? 1.0f : 0.0f;
+        b.converged = false;
+    }
+}
+
+bool EqProcessor::idle() const noexcept {
+    for (const auto& b : bands_)
+        if (b.mix > 0.0f || b.mixTarget > 0.0f) return false;
+    return true;
+}
+
+void EqProcessor::update(Band& b) noexcept {
+    if (b.mix <= 0.0f) {
+        if (b.mixTarget <= 0.0f) {
+            b.type = b.target.type;
+            return; // banda spenta: nessun calcolo
+        }
+        // Banda che si accende: parametri subito al valore finale, stato azzerato.
+        b.type = b.target.type;
+        b.freq = b.target.freq;
+        b.gain = b.target.gainDb;
+        b.q = b.target.q;
+        b.z[0][0] = b.z[0][1] = b.z[1][0] = b.z[1][1] = 0.0;
+        b.c = designBiquad(b.type, b.freq, b.gain, b.q, sampleRate_);
+        b.converged = true;
+    }
+    // Cambio di tipo: prima si spegne la banda, poi si riaccende col nuovo tipo.
+    const bool sameType = b.target.type == b.type;
+    const float step = static_cast<float>(kEqBlock / (kEqFadeSec * sampleRate_));
+    const float g = sameType ? b.mixTarget : 0.0f;
+    b.mix = g > b.mix ? std::min(g, b.mix + step) : std::max(g, b.mix - step);
+    if (b.converged || !sameType) return;
+    const double lf = std::log(b.freq), tf = std::log(static_cast<double>(b.target.freq));
+    const double lq = std::log(b.q), tq = std::log(static_cast<double>(b.target.q));
+    const double tg = b.target.gainDb;
+    if (std::fabs(lf - tf) < 1e-4 && std::fabs(lq - tq) < 1e-4 && std::fabs(b.gain - tg) < 0.005) {
+        b.freq = b.target.freq;
+        b.q = b.target.q;
+        b.gain = tg;
+        b.converged = true;
+    } else {
+        b.freq = std::exp(lf + (tf - lf) * smooth_);
+        b.q = std::exp(lq + (tq - lq) * smooth_);
+        b.gain += (tg - b.gain) * smooth_;
+    }
+    b.c = designBiquad(b.type, b.freq, b.gain, b.q, sampleRate_);
+}
+
+void EqProcessor::process(float* left, float* right, unsigned frames) noexcept {
+    for (unsigned off = 0; off < frames; off += kEqBlock) {
+        const unsigned n = std::min(kEqBlock, frames - off);
+        for (auto& b : bands_) {
+            const float m0 = b.mix;
+            update(b);
+            const float m1 = b.mix;
+            if (m0 <= 0.0f && m1 <= 0.0f) continue;
+            const auto& c = b.c;
+            for (int ch = 0; ch < 2; ++ch) {
+                float* x = ch == 0 ? left : right;
+                if (!x) continue;
+                x += off;
+                double z1 = b.z[ch][0], z2 = b.z[ch][1];
+                for (unsigned i = 0; i < n; ++i) {
+                    const double in = x[i];
+                    const double y = c.b0 * in + z1;
+                    z1 = c.b1 * in - c.a1 * y + z2;
+                    z2 = c.b2 * in - c.a2 * y;
+                    // Dissolvenza fra segnale diretto e filtrato.
+                    const double m = m0 + (m1 - m0) * static_cast<double>(i + 1) / n;
+                    x[i] = static_cast<float>(in + m * (y - in));
+                }
+                // Protezione da denormali e valori non finiti.
+                if (!(std::fabs(z1) < 1e10)) z1 = 0.0;
+                if (!(std::fabs(z2) < 1e10)) z2 = 0.0;
+                if (std::fabs(z1) < 1e-25) z1 = 0.0;
+                if (std::fabs(z2) < 1e-25) z2 = 0.0;
+                b.z[ch][0] = z1;
+                b.z[ch][1] = z2;
+            }
+            if (m1 <= 0.0f) b.z[0][0] = b.z[0][1] = b.z[1][0] = b.z[1][1] = 0.0;
+        }
+    }
+}
+
 } // namespace zl8

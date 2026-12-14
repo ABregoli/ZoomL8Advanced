@@ -5,13 +5,13 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Stato attuale: Fase 4 completata.** Funzionano il motore audio (RtAudio,
+> **Stato attuale: Fase 5 completata.** Funzionano il motore audio (RtAudio,
 > Zoom L-8, DEMO, meter, tono di prova, misura di latenza, riconnessione,
-> `zl8_diag`), la schermata **MIXER** (fader, pan, mute, solo, Master con
-> uscite selezionabili) e la schermata **SPECTRUM** (un analizzatore FFT per
-> ingresso con media, peak hold, freeze e frequenze dominanti). Monitor, EQ e
-> le altre schermate arrivano nelle fasi successive: ogni schermata non ancora
-> pronta lo dice esplicitamente.
+> `zl8_diag`), **MIXER**, **SPECTRUM** (un analizzatore FFT per ingresso),
+> **MONITOR 1-4** (4 mix indipendenti dal Master, matrice di routing, preset)
+> ed **EQUALIZER** (20 bande per uscita). Anti-Larsen, registrazione, basi e
+> profili arrivano nelle fasi successive: ogni schermata non ancora pronta lo
+> dice esplicitamente.
 > Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
 
 ## Requisiti
@@ -89,6 +89,23 @@ Con lo L-8 il computer può restituire audio solo sui canali 7 (USB1-2) e
 del canale 7 su USB. I canali MASTER L/R in ingresso partono in MUTE: se li
 riattivi, il Master del software rientra in sé stesso (anello audio).
 Lo stato del mixer viene salvato in `config/mixer.json` alla chiusura.
+
+### Monitor ed EQ
+
+**MONITOR 1-4**: scegli il monitor in alto; ogni striscia è la mandata di un
+ingresso verso quel monitor (indipendente dal fader del MIXER e dal Master).
+**MATRICE** mostra tutti gli ingressi verso i 4 monitor insieme. A destra:
+nome, uscite L/R, MONO, MUTE, fader generale, meter e preset
+(`Profiles/Monitor/`). Con il solo L-8 le uscite disponibili sono USB1-2
+(canale 7 del mixer) e USB3-4 (canale 8): quindi al massimo due monitor
+stereo, da alzare nei MIX A/B/C del mixer. Se un monitor rimanda allo L-8 un
+canale che contiene già la sua uscita (CH7, CH8 o MASTER) compare un avviso di
+anello audio.
+
+**EQUALIZER**: per ogni monitor HPF, low shelf, 8 bande peak, high shelf,
+LPF e 8 notch, con BYPASS. Il grafico mostra lo spettro dell'uscita, la curva
+dell'EQ (scala blu) e le bande accese. I valori si scrivono o si trascinano
+con il mouse; le variazioni sono graduali, quindi non producono click.
 
 ### Analizzatori (SPECTRUM)
 

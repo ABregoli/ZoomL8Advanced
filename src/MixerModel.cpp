@@ -339,6 +339,8 @@ float faderDbToPos(float db) {
 
 void MixerModel::setChannels(const std::vector<std::string>& names, bool zoomL8) {
     const size_t n = std::min<size_t>(names.size(), kMixerMaxChannels);
+    zoomL8_ = zoomL8;
+    for (auto& m : monitors_) m.sends.resize(n); // mandate nuove: -inf (spente)
     const size_t old = channels_.size();
     channels_.resize(n);
     for (size_t i = old; i < n; ++i) {
@@ -384,13 +386,183 @@ MixerSnapshot MixerModel::snapshot() const {
     return s;
 }
 
+// ---------------------------------------------------------------------------
+// Fase 5 - Bus monitor
+// ---------------------------------------------------------------------------
+namespace {
+json eqToJson(const EqSettings& eq) {
+    json bands = json::array();
+    for (const auto& b : eq.bands)
+        bands.push_back({{"type", eqTypeName(b.type)}, {"enabled", b.enabled}, {"freq", b.freq},
+                         {"gainDb", b.gainDb}, {"q", b.q}});
+    return {{"bypass", eq.bypass}, {"bands", bands}};
+}
+
+// Il tipo di ogni banda dipende dalla posizione: il campo "type" è solo descrittivo.
+void eqFromJson(const json& j, EqSettings& eq) {
+    eq.bypass = j.value("bypass", eq.bypass);
+    if (auto it = j.find("bands"); it != j.end() && it->is_array()) {
+        for (size_t i = 0; i < std::min<size_t>(it->size(), kEqBands); ++i) {
+            const auto& b = (*it)[i];
+            if (!b.is_object()) continue;
+            auto& d = eq.bands[i];
+            d.enabled = b.value("enabled", d.enabled);
+            d.freq = b.value("freq", d.freq);
+            d.gainDb = b.value("gainDb", d.gainDb);
+            d.q = b.value("q", d.q);
+        }
+    }
+    sanitizeEq(eq);
+}
+
+int clampOut(int o) { return std::clamp(o, -1, static_cast<int>(kMixerMaxChannels) - 1); }
+} // namespace
+
+json MixerModel::busToJson(const MonitorBus& m) {
+    json sends = json::array();
+    for (const auto& x : m.sends)
+        sends.push_back({{"levelDb", x.levelDb}, {"pan", x.pan}, {"mute", x.mute}, {"solo", x.solo}});
+    return {{"name", m.name},     {"faderDb", m.faderDb},   {"mute", m.mute},   {"mono", m.mono},
+            {"outLeft", m.outLeft}, {"outRight", m.outRight}, {"sends", sends}, {"eq", eqToJson(m.eq)}};
+}
+
+void MixerModel::busFromJson(const json& j, MonitorBus& m) {
+    m.name = j.value("name", m.name);
+    m.faderDb = std::clamp(j.value("faderDb", m.faderDb), kFaderMinDb, kFaderMaxDb);
+    m.mute = j.value("mute", m.mute);
+    m.mono = j.value("mono", m.mono);
+    m.outLeft = clampOut(j.value("outLeft", m.outLeft));
+    m.outRight = clampOut(j.value("outRight", m.outRight));
+    if (auto it = j.find("sends"); it != j.end() && it->is_array()) {
+        // Abbinate per posizione ai canali esistenti.
+        for (size_t i = 0; i < std::min(it->size(), m.sends.size()); ++i) {
+            const auto& x = (*it)[i];
+            if (!x.is_object()) continue;
+            auto& d = m.sends[i];
+            d.levelDb = std::clamp(x.value("levelDb", d.levelDb), kFaderMinDb, kFaderMaxDb);
+            d.pan = std::clamp(x.value("pan", d.pan), -1.0f, 1.0f);
+            d.mute = x.value("mute", d.mute);
+            d.solo = x.value("solo", d.solo);
+        }
+    }
+    if (auto it = j.find("eq"); it != j.end() && it->is_object()) eqFromJson(*it, m.eq);
+}
+
+std::array<MonitorBus, kMonitorBuses> MixerModel::defaultMonitors() {
+    std::array<MonitorBus, kMonitorBuses> a;
+    for (unsigned b = 0; b < kMonitorBuses; ++b) a[b].name = "MONITOR " + std::to_string(b + 1);
+    return a;
+}
+
+bool MixerModel::monitorAnySolo(size_t b) const {
+    const auto& s = monitors_.at(b).sends;
+    return std::any_of(s.begin(), s.end(), [](const MonitorSend& x) { return x.solo; });
+}
+
+MonitorSnapshot MixerModel::monitorSnapshot() const {
+    MonitorSnapshot snap;
+    snap.channels = static_cast<unsigned>(channels_.size());
+    for (size_t b = 0; b < kMonitorBuses; ++b) {
+        const auto& m = monitors_[b];
+        auto& o = snap.bus[b];
+        const bool solo = monitorAnySolo(b);
+        const float busGain = m.mute ? 0.0f : dbToGain(m.faderDb);
+        for (size_t i = 0; i < m.sends.size() && i < kMixerMaxChannels; ++i) {
+            const auto& x = m.sends[i];
+            const bool on = !x.mute && (!solo || x.solo);
+            const float g = on ? dbToGain(x.levelDb) * busGain : 0.0f;
+            if (m.mono) {
+                o.gainL[i] = g;
+                o.gainR[i] = 0.0f;
+            } else {
+                float l = 0, r = 0;
+                panGains(x.pan, l, r);
+                o.gainL[i] = g * l;
+                o.gainR[i] = g * r;
+            }
+        }
+        o.outLeft = m.outLeft;
+        o.outRight = m.outRight;
+        o.mono = m.mono;
+        o.eq = m.eq;
+    }
+    return snap;
+}
+
+std::string MixerModel::monitorLoopWarning(size_t b) const {
+    if (!zoomL8_) return {};
+    const auto& m = monitors_.at(b);
+    const bool solo = monitorAnySolo(b);
+    auto audible = [&](size_t i) {
+        if (i >= m.sends.size()) return false;
+        const auto& x = m.sends[i];
+        return x.levelDb > kFaderMinDb && !x.mute && (!solo || x.solo);
+    };
+    // Uscite USB 1-2 -> CH7 (ingressi 8, 9); USB 3-4 -> CH8 (10, 11).
+    // Il MASTER (0, 1) contiene entrambi i canali.
+    for (int out : {m.outLeft, m.outRight}) {
+        if (out < 0 || out > 3) continue;
+        const size_t a = out < 2 ? 8 : 10;
+        for (size_t i : {size_t{0}, size_t{1}, a, a + 1}) {
+            if (!audible(i)) continue;
+            const std::string name = i < channels_.size() ? channels_[i].name : std::to_string(i + 1);
+            return "Possibile anello audio: " + name + " contiene già l'uscita USB " + std::to_string(out + 1) +
+                   " di questo monitor";
+        }
+    }
+    return {};
+}
+
+std::string MixerModel::monitorToJson(size_t b) const {
+    json j = {{"format", "ZoomL8Advanced.MonitorPreset"}, {"version", 1}, {"bus", busToJson(monitors_.at(b))}};
+    return j.dump(2) + "\n";
+}
+
+bool MixerModel::monitorFromJson(size_t b, std::string_view text, std::string& error) {
+    json j;
+    try {
+        j = json::parse(text.begin(), text.end());
+    } catch (const json::parse_error& e) {
+        error = std::string("JSON non valido: ") + e.what();
+        return false;
+    }
+    const auto fmt = j.is_object() ? j.find("format") : j.end();
+    if (!j.is_object() || fmt == j.end() || !fmt->is_string() ||
+        fmt->get<std::string>() != "ZoomL8Advanced.MonitorPreset") {
+        error = "non è un preset monitor";
+        return false;
+    }
+    const auto ver = j.find("version");
+    if (ver == j.end() || !ver->is_number_integer() || ver->get<int>() != 1) {
+        error = "versione del preset non supportata";
+        return false;
+    }
+    const auto bus = j.find("bus");
+    if (bus == j.end() || !bus->is_object()) {
+        error = "preset senza dati del monitor";
+        return false;
+    }
+    MonitorBus copy = monitors_.at(b);
+    try {
+        busFromJson(*bus, copy);
+    } catch (const json::exception& e) {
+        error = std::string("valore non valido: ") + e.what();
+        return false;
+    }
+    monitors_[b] = std::move(copy);
+    return true;
+}
+
 std::string MixerModel::toJson() const {
     json chans = json::array();
     for (const auto& c : channels_)
         chans.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
+    json mons = json::array();
+    for (const auto& m : monitors_) mons.push_back(busToJson(m));
     json j = {{"format", "ZoomL8Advanced.Mixer"},
               {"version", kFormatVersion},
               {"channels", chans},
+              {"monitors", mons},
               {"master",
                {{"faderDb", master_.faderDb},
                 {"mute", master_.mute},
@@ -421,7 +593,12 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
     // Si lavora su una copia: in caso di errore il mixer resta com'era.
     std::vector<ChannelStrip> chans = channels_;
     MasterStrip master = master_;
+    auto monitors = monitors_;
     try {
+        if (auto it = j.find("monitors"); it != j.end() && it->is_array()) {
+            for (size_t b = 0; b < std::min<size_t>(it->size(), kMonitorBuses); ++b)
+                if ((*it)[b].is_object()) busFromJson((*it)[b], monitors[b]);
+        }
         if (auto it = j.find("channels"); it != j.end() && it->is_array()) {
             // Solo i canali che esistono sul dispositivo attuale.
             const size_t n = std::min(it->size(), chans.size());
@@ -448,6 +625,7 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
     }
     channels_ = std::move(chans);
     master_ = master;
+    monitors_ = std::move(monitors);
     return true;
 }
 
@@ -456,6 +634,10 @@ void MixerModel::fitOutputs(unsigned outputs) {
     auto fit = [outputs](int& o, int def) {
         if (o >= static_cast<int>(outputs)) o = def < static_cast<int>(outputs) ? def : -1;
     };
+    for (auto& m : monitors_) {
+        if (m.outLeft >= static_cast<int>(outputs)) m.outLeft = -1;
+        if (m.outRight >= static_cast<int>(outputs)) m.outRight = -1;
+    }
     fit(master_.outLeft, 0);
     fit(master_.outRight, outputs > 1 ? 1 : 0);
 }

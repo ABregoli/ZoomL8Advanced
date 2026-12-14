@@ -161,13 +161,37 @@ CMake aggiornato, istruzioni, test e documentazione.
   thread reale, analisi degli ingressi nel motore, nessuna allocazione nel
   callback con l'analisi attiva.
 
-### Fase 5 – Monitor
-- 4 bus monitor indipendenti dal Master, matrice di routing ingresso × uscita
-  (dB / mute), fader generale, mute, solo, pan, meter per uscita.
-- EQ parametrico 8 bande + HPF, LPF, shelf, notch con biquad (RBJ) e
-  aggiornamento coefficienti senza click.
-- Mappa uscite fisiche per le modalità A/B/C.
-- Test: indipendenza dal Master, matrice, risposta in frequenza dei filtri.
+### Fase 5 – Monitor ✅ (da provare sul mixer reale)
+- 4 bus monitor stereo nel motore, **indipendenti dal Master e dai fader del
+  MIXER** (mandate pre-fader): per ogni ingresso livello, pan, mute e solo
+  (solo interno al monitor); per ogni bus nome, fader generale, mute, MONO,
+  uscite L/R proprie, meter, EQ. Bus e Master che usano la stessa uscita si
+  sommano. Rampe di 10 ms come nel MIXER; parametri tramite `TripleBuffer`.
+- Matrice di routing ingressi × 4 monitor (livelli in dB, MUTE con clic
+  destro, doppio clic = 0 dB/spento, trascinamento o rotella).
+- EQ per uscita, 20 bande a posizione fissa: HPF, low shelf, 8 peak,
+  high shelf, LPF, 8 notch (attenuazione regolabile, mai guadagno), più BYPASS.
+  Biquad RBJ in doppia precisione (forma trasposta II); i parametri vengono
+  inseguiti in ~30 ms con coefficienti ricalcolati ogni 32 campioni e
+  l'accensione/spegnimento di una banda è una dissolvenza di 20 ms: niente click.
+- Avviso di anello con lo L-8: se un monitor esce su USB 1-2 (CH7) o 3-4 (CH8)
+  e riceve CH7, CH8 o MASTER, la schermata lo segnala.
+- Preset per singolo monitor in `Profiles/Monitor/*.json`; stato completo in
+  `config/mixer.json` (formato v2, i file v1 della Fase 3 restano validi).
+- Schermate **MONITOR 1-4** (strisce o matrice + pannello del bus) ed
+  **EQUALIZER** (grafico con spettro dell'uscita, curva di risposta e bande;
+  tabella delle 20 bande). Le uscite monitor sono sempre analizzate (base per
+  l'anti-Larsen della Fase 6).
+- Mappa uscite fisiche: in modalità A (solo L-8) le 4 uscite USB sono
+  USB1-2 → CH7 e USB3-4 → CH8, quindi al massimo 2 monitor stereo (o 4 mono)
+  arrivano allo L-8 e vanno alzati nei MIX A/B/C hardware. Le modalità B/C
+  useranno le uscite di un'interfaccia esterna con lo stesso menu.
+- Test: risposta in frequenza di tutti i filtri, somma delle bande, bypass,
+  correzione dei valori, EQ nel tempo (+6 dB misurati, HPF), assenza di click
+  durante accensione/salti/spegnimento, modello (indipendenza dal Master,
+  mono, solo, mute, avviso di anello, JSON v1/v2, preset), mixing ed EQ nel
+  motore, nessuna allocazione nel callback con 4 bus e tutte le bande accese.
+- Rimandato alla Fase 6: modifica delle bande trascinandole sul grafico.
 
 ### Fase 6 – Anti-Larsen
 - Analisi spettrale delle uscite, rilevamento di picchi persistenti e stretti
