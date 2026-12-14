@@ -82,8 +82,10 @@ void LevelMeterBank::drawBars() {
     const int barW = compact_ ? std::max(1, colW - (colW > 4 ? 2 : 0))
                               : std::max(1, std::min(28, colW - (colW > 10 ? 6 : 1)));
     const int top = y() + pad + clipH + 4;
-    const int bottom = y() + h() - labelH - pad;
-    const int barH = std::max(10, bottom - top);
+    // Widget molto basso: barra di almeno 10 px, con bottom sempre sotto top
+    // (scala e LED usano gli stessi riferimenti; l'eccedenza viene ritagliata).
+    const int bottom = std::max(y() + h() - labelH - pad, top + 10);
+    const int barH = bottom - top;
     auto yOf = [&](float db) {
         const float t = std::clamp((db - kMinDb) / -kMinDb, 0.0f, 1.0f);
         return bottom - static_cast<int>(t * barH);

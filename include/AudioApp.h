@@ -18,9 +18,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -140,6 +142,9 @@ template <typename T>
 class SpscRing {
 public:
     explicit SpscRing(size_t minCapacity) {
+        // Oltre metà dello spazio indirizzabile il raddoppio andrebbe in overflow.
+        if (minCapacity >= (std::numeric_limits<size_t>::max() >> 1))
+            throw std::length_error("SpscRing: capacità troppo grande");
         size_t cap = 2;
         while (cap < minCapacity + 1) cap <<= 1;
         buf_ = std::make_unique<T[]>(cap);
