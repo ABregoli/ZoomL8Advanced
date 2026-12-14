@@ -548,14 +548,29 @@ void MainWindow::refreshDevices() {
     if (apiNames_.empty()) {
         apiNames_.push_back("auto");
         for (const auto& a : ZoomL8Device::compiledApis()) apiNames_.push_back(a);
+        // Valori della configurazione assenti dai menu (API non compilata qui,
+        // frequenza o buffer non standard): si aggiungono come voce in più,
+        // così Avvia e Salva non li sostituiscono con la prima voce.
+        if (std::find(apiNames_.begin(), apiNames_.end(), cfg_.audio.api) == apiNames_.end())
+            apiNames_.push_back(cfg_.audio.api);
         int sel = 0;
         for (size_t i = 0; i < apiNames_.size(); ++i)
             if (apiNames_[i] == cfg_.audio.api) sel = static_cast<int>(i);
         fillChoice(api_, apiNames_, sel);
-        for (size_t i = 0; i < std::size(kRates); ++i)
-            if (kRates[i] == cfg_.audio.sampleRate) rate_->value(static_cast<int>(i));
-        for (size_t i = 0; i < std::size(kBuffers); ++i)
-            if (kBuffers[i] == cfg_.audio.bufferFrames) buffer_->value(static_cast<int>(i));
+        rates_.assign(std::begin(kRates), std::end(kRates));
+        buffers_.assign(std::begin(kBuffers), std::end(kBuffers));
+        if (std::find(rates_.begin(), rates_.end(), cfg_.audio.sampleRate) == rates_.end()) {
+            rates_.push_back(cfg_.audio.sampleRate);
+            rate_->add((std::to_string(cfg_.audio.sampleRate) + " Hz").c_str());
+        }
+        if (std::find(buffers_.begin(), buffers_.end(), cfg_.audio.bufferFrames) == buffers_.end()) {
+            buffers_.push_back(cfg_.audio.bufferFrames);
+            buffer_->add(std::to_string(cfg_.audio.bufferFrames).c_str());
+        }
+        for (size_t i = 0; i < rates_.size(); ++i)
+            if (rates_[i] == cfg_.audio.sampleRate) rate_->value(static_cast<int>(i));
+        for (size_t i = 0; i < buffers_.size(); ++i)
+            if (buffers_[i] == cfg_.audio.bufferFrames) buffer_->value(static_cast<int>(i));
         demo_->value(cfg_.audio.demoMode ? 1 : 0);
     }
     const std::string apiSel = apiNames_[static_cast<size_t>(std::max(0, api_->value()))];
@@ -604,8 +619,10 @@ void MainWindow::readSettingsControls() {
     a.api = apiNames_.empty() ? "auto" : apiNames_[static_cast<size_t>(std::max(0, api_->value()))];
     a.inputDevice = inDev_->value() > 0 ? inNames_[static_cast<size_t>(inDev_->value())] : "";
     a.outputDevice = outDev_->value() > 0 ? outNames_[static_cast<size_t>(outDev_->value())] : "";
-    a.sampleRate = kRates[static_cast<size_t>(std::max(0, rate_->value()))];
-    a.bufferFrames = kBuffers[static_cast<size_t>(std::max(0, buffer_->value()))];
+    if (rate_->value() >= 0 && static_cast<size_t>(rate_->value()) < rates_.size())
+        a.sampleRate = rates_[static_cast<size_t>(rate_->value())];
+    if (buffer_->value() >= 0 && static_cast<size_t>(buffer_->value()) < buffers_.size())
+        a.bufferFrames = buffers_[static_cast<size_t>(buffer_->value())];
     a.demoMode = demo_->value() != 0;
 }
 
