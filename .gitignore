@@ -1,0 +1,8 @@
+build/
+out/
+.vs/
+CMakeSettings.json
+CMakeUserPresets.json
+config/user.json
+Recordings/*
+!Recordings/.gitkeep

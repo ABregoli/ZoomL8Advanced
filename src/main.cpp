@@ -1,0 +1,87 @@
+// ZOOM L-8 ADVANCED - punto di ingresso.
+//
+// Uso:
+//   ZoomL8Advanced                 avvia l'interfaccia grafica
+//   ZoomL8Advanced --demo          forza la modalità DEMO (sorgenti virtuali)
+//   ZoomL8Advanced --config FILE   usa un file di configurazione specifico
+//   ZoomL8Advanced --check         verifica configurazione e cartelle, poi esce
+//   ZoomL8Advanced --version
+#include "AudioApp.h"
+#include "GuiApp.h"
+
+#include <FL/Fl.H>
+
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+
+namespace fs = std::filesystem;
+
+int main(int argc, char** argv) {
+    bool checkOnly = false;
+    bool forceDemo = false;
+    fs::path configFile;
+
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--version")) {
+            std::cout << zl8::kAppName << " " << ZL8_VERSION_STRING << "\n";
+            return 0;
+        } else if (!std::strcmp(argv[i], "--check")) {
+            checkOnly = true;
+        } else if (!std::strcmp(argv[i], "--demo")) {
+            forceDemo = true;
+        } else if (!std::strcmp(argv[i], "--config") && i + 1 < argc) {
+            configFile = argv[++i];
+        } else if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
+            std::cout << "Uso: ZoomL8Advanced [--demo] [--config FILE] [--check] [--version]\n";
+            return 0;
+        }
+        // Gli altri argomenti (es. -display di X11) restano a FLTK.
+    }
+
+    // 1. Cartella dati e configurazione.
+    zl8::AppPaths paths;
+    std::string err;
+    const fs::path root = zl8::findDataRoot(argc > 0 ? fs::path(argv[0]) : fs::path());
+    zl8::AppConfig cfg;
+    if (!zl8::prepareAppPaths(root, cfg, paths, err)) {
+        std::cerr << "Errore: " << err << "\n";
+        return 1;
+    }
+    zl8::ConfigResult res;
+    if (!configFile.empty()) {
+        res = zl8::loadConfig(configFile, cfg);
+        if (!res.ok) {
+            std::cerr << "Errore configurazione: " << res.error << "\n";
+            return 1;
+        }
+    } else {
+        res = zl8::loadEffectiveConfig(paths, cfg);
+    }
+    for (const auto& w : res.warnings) std::cerr << "Avviso: " << w << "\n";
+    if (forceDemo) cfg.audio.demoMode = true;
+
+    // Le cartelle possono essere state personalizzate nella configurazione.
+    if (!zl8::prepareAppPaths(root, cfg, paths, err)) {
+        std::cerr << "Errore: " << err << "\n";
+        return 1;
+    }
+
+    if (checkOnly) {
+        std::cout << "Radice dati : " << paths.root.string() << "\n"
+                  << "Profili     : " << paths.profiles.string() << "\n"
+                  << "Scalette    : " << paths.setlists.string() << "\n"
+                  << "Registraz.  : " << paths.recordings.string() << "\n"
+                  << "Audio       : api=" << cfg.audio.api << " " << cfg.audio.sampleRate << " Hz buffer "
+                  << cfg.audio.bufferFrames << (cfg.audio.demoMode ? " (DEMO)" : "") << "\n"
+                  << "Configurazione OK\n";
+        return 0;
+    }
+
+    // 2. Interfaccia grafica.
+    zl8::gui::applyL8Theme();
+    Fl::visual(FL_DOUBLE | FL_INDEX);
+    auto* win = new zl8::gui::MainWindow(cfg, paths);
+    win->show(argc, argv);
+    return Fl::run();
+}

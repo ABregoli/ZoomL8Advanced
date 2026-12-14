@@ -1,0 +1,176 @@
+# Piano di lavoro – ZOOM L-8 ADVANCED
+
+Aggiornato: 14 dicembre 2026 · Fase corrente: **1 completata**, prossima **2**
+
+## 1. Cosa sappiamo dello Zoom L-8 via USB
+
+Fonti: manuale operativo Zoom L-8 e recensione Sound On Sound (link in fondo).
+Questi punti sono **documentati**, ma vanno comunque confermati sul mixer
+reale con lo strumento diagnostico della Fase 2.
+
+| Aspetto | Dato documentato |
+|---|---|
+| Tipo di interfaccia | USB 2.0, **12 ingressi / 4 uscite** verso il computer |
+| Formato | 24 bit, **44,1 o 48 kHz** (96 kHz non disponibile via USB) |
+| 12 canali verso il PC | MASTER L/R, CH1…CH6, CH7 L/R, CH8 L/R |
+| Punto di prelievo canali | prima del low-cut, dell'EQ e del fader (segnale "grezzo" dopo il preamp) |
+| Punto di prelievo Master | dopo il fader |
+| 4 canali dal PC | **USB 1-2 entrano nel canale 7, USB 3-4 nel canale 8** (selezionando USB con INPUT SEL) |
+| Driver | Windows e Mac: driver Zoom "L-8 Driver". Modalità "iOS" = class compliant |
+| Uscite cuffia/monitor | 1 cuffia Master + 3 MONITOR OUT (A, B, C), ognuna commutabile su MASTER o MIX A/B/C |
+| Mix monitor | Creati **solo con i fader fisici** in modalità MIX A–C; mute, EQ, pan e low-cut sono condivisi con il Master |
+
+### Conseguenza principale
+
+**Le 4 uscite USB non arrivano direttamente alle uscite fisiche**: entrano nei
+canali 7 e 8 del mixer hardware e passano dai suoi fader. Quindi lo L-8 da solo
+**non può portare quattro mix monitor generati dal software** a quattro uscite
+indipendenti. Al massimo:
+
+- **2 mix stereo software**: mix X su USB 1-2 (CH7) e mix Y su USB 3-4 (CH8).
+  Nei mix hardware si alza CH7 solo nel MIX A e CH8 solo nel MIX B, e si
+  abbassano gli altri canali in quei mix per non raddoppiare i segnali.
+  Da verificare in pratica (vedi ipotesi H6).
+
+Per questo il software avrà tre **architetture di uscita** selezionabili:
+
+| Modalità | Ingressi | Uscite monitor | Note |
+|---|---|---|---|
+| A. Solo L-8 | 12 dallo L-8 | 2 mix stereo via CH7/CH8 + mix hardware | Nessun hardware extra; limitazioni sopra |
+| B. L-8 + interfaccia esterna | 12 dallo L-8 | 4 mix su interfaccia con ≥ 8 uscite (o ≥ 4 mono) | Due dispositivi con clock diversi: serve compensare la deriva (vedi Fase 2) |
+| C. Altra interfaccia | quelli dell'interfaccia | quelli dell'interfaccia | Il programma funziona anche senza L-8 |
+
+Nel motore audio i 4 bus monitor esistono sempre; cambia solo a quali uscite
+fisiche vengono mandati (mappa uscite in SETTINGS).
+
+## 2. Ipotesi NON verificate (da controllare sul mixer reale)
+
+| # | Ipotesi | Come verificarla | Impatto se falsa |
+|---|---|---|---|
+| H1 | Lo L-8 **non espone un protocollo di controllo** (MIDI o HID) per fader, mute, EQ, scene: il PC può solo scambiare audio | Linux: `lsusb -v -d <vid>:` e `amidi -l`; Windows: Gestione dispositivi → cercare dispositivi MIDI/HID Zoom | Se esistesse, si potrebbe controllare anche il mixer hardware (fase extra) |
+| H2 | Su **Linux** lo L-8 funziona in modalità "iOS" (class compliant, USB Audio Class 2) con ALSA/PipeWire senza driver | `arecord -l`, `aplay -l`, `cat /proc/asound/card*/stream0` con il mixer in modalità iOS | Senza class compliance lo L-8 non sarebbe utilizzabile su Linux |
+| H3 | Su **Windows** il driver Zoom offre **ASIO** (oltre a WASAPI/MME) | Pannello ASIO e elenco dispositivi RtAudio (strumento Fase 2) | Senza ASIO latenza più alta con WASAPI |
+| H4 | L'**ordine dei 12 canali** USB è quello del manuale (Master L/R per primi) | Segnale di prova su un ingresso alla volta, meter del diagnostico Fase 2 | Basta una tabella di mappatura in config |
+| H5 | La frequenza di campionamento si imposta **sul mixer**, non dal computer | Aprire lo stream a 44,1 e 48 kHz e leggere l'esito | Gestire l'errore e avvisare l'utente |
+| H6 | In modalità A il canale USB (CH7/CH8) può essere **alzato solo in un mix** A/B/C e abbassato nel Master | Prova manuale sui fader in modalità MIX | Modalità A ridotta a 1 mix software |
+| H7 | **Latenza** andata/ritorno accettabile per i monitor (obiettivo < 10 ms a 48 kHz, buffer 64–128) | Misura loopback nel diagnostico Fase 2 | Buffer più grandi o monitor diretti hardware |
+| H8 | In modalità B i due dispositivi derivano di poco (ppm) e basta un **ricampionatore adattivo** leggero | Misura della deriva per 30 minuti | Consigliare interfaccia unica (modalità C) o clock sincronizzato |
+| H9 | **libsndfile ≥ 1.1** su Windows e Linux legge MP3 (oltre a WAV/AIFF/FLAC/OGG), così basta una sola libreria | Test di decodifica in Fase 8 | Aggiungere un decoder MP3 leggero (es. minimp3 / dr_mp3) |
+| H10 | **RtAudio** con ASIO su Windows e ALSA/PulseAudio/JACK su Linux copre tutti i casi; PipeWire tramite i suoi strati compatibili PulseAudio/JACK | Strumento diagnostico Fase 2 | Backend aggiuntivo |
+
+**Decisioni prese (14/12/2026):**
+- L'app si userà su **Windows e Linux**: ogni fase va compilata e provata su entrambi.
+- **Nessuna interfaccia audio esterna** per ora: la modalità **A (solo L-8)** è
+  quella principale. Il software genera 2 mix monitor stereo (USB 1-2 su CH7,
+  USB 3-4 su CH8); gli altri mix restano quelli hardware dello L-8. I 4 bus
+  monitor restano nel motore, pronti per un'interfaccia futura (modalità B/C).
+- Il ricampionatore per due dispositivi (modalità B) è rimandato: non serve finché non c'è un secondo dispositivo.
+
+**Cosa serve ancora:** eseguire lo strumento diagnostico della Fase 2 con lo
+L-8 collegato, su Windows e su Linux, e mandare i file di risultato.
+
+## 3. Fasi
+
+Regola: non si passa alla fase successiva finché quella corrente non compila
+su Windows e Linux e i suoi test passano. Ogni fase consegna codice completo,
+CMake aggiornato, istruzioni, test e documentazione.
+
+### Fase 1 – Progetto e architettura ✅
+- CMake ≥ 3.24, C++20, preset Windows (VS 2022) e Linux (Ninja).
+- FLTK 1.4.5 e nlohmann/json 3.12 scaricati automaticamente.
+- Configurazione JSON con formato e numero di versione, correzione dei valori
+  non validi, scrittura atomica, `user.json` sopra `default.json`.
+- Cartelle dati create automaticamente.
+- Finestra principale 1920×1080 ridimensionabile con le 11 schermate (vuote,
+  con indicazione della fase), barra di stato, tema scuro.
+- Test: 45 controlli su configurazione, versioni, file e cartelle + verifica di `default.json`.
+- **Verificato:** compilazione e test su Linux (GCC 13). **Da verificare:** compilazione con VS 2022 sul tuo PC.
+
+### Fase 2 – Motore audio e dispositivo L-8
+- Dipendenza: **RtAudio 6** (ASIO + WASAPI su Windows; ALSA, PulseAudio, JACK su Linux).
+- `ZoomL8Device`: rilevamento automatico per nome, selezione manuale,
+  numero canali, frequenze supportate, stato, riconnessione dopo scollegamento.
+- `AudioEngine`: stream full duplex, buffer configurabile, callback senza
+  allocazioni/lock/disco, code lock-free (SPSC) verso la GUI, conteggio
+  underrun/overrun, limiter di protezione sull'uscita.
+- Modalità DEMO: sorgenti virtuali (sinusoidi, rumore rosa, impulsi) su 12 canali.
+- Dispositivi separati per ingresso e uscita (modalità B): rimandato, non c'è un'interfaccia esterna.
+- **Strumento diagnostico** `zl8_diag`: elenca dispositivi, apre lo L-8, misura
+  livelli per canale, latenza loopback, scrive un report JSON (chiude H1–H8).
+- Schermata SETTINGS operativa.
+- Test: apertura stream in DEMO, assenza di allocazioni nel callback, ring buffer.
+
+### Fase 3 – Mixer
+- `MixerModel`: canali (nome, fader, mute, solo, pan), bus Master.
+- Primi controlli personalizzati: fader stile L-8, LED mute/solo, VU e peak meter con peak hold e clip.
+- Schermata MIXER operativa con i 12 ingressi (o quelli del dispositivo).
+- Parametri GUI → motore tramite snapshot a doppio buffer e rampe anti-click.
+- Test: mix di guadagni noti, mute/solo, legge di pan, assenza di click nelle rampe.
+
+### Fase 4 – Analizzatori
+- Dipendenza: **KissFFT** (licenza BSD, leggera).
+- FFT 1024/2048/4096/8192, finestra Hann, media temporale, scala log 20 Hz–20 kHz,
+  picchi e frequenze dominanti, Freeze, Peak Hold, on/off per ingresso.
+- FFT eseguita fuori dal callback (thread di analisi alimentato da ring buffer).
+- Test: sinusoide nota → bin e ampiezza corretti.
+
+### Fase 5 – Monitor
+- 4 bus monitor indipendenti dal Master, matrice di routing ingresso × uscita
+  (dB / mute), fader generale, mute, solo, pan, meter per uscita.
+- EQ parametrico 8 bande + HPF, LPF, shelf, notch con biquad (RBJ) e
+  aggiornamento coefficienti senza click.
+- Mappa uscite fisiche per le modalità A/B/C.
+- Test: indipendenza dal Master, matrice, risposta in frequenza dei filtri.
+
+### Fase 6 – Anti-Larsen
+- Analisi spettrale delle uscite, rilevamento di picchi persistenti e stretti
+  (persistenza nel tempo, rapporto picco/media, crescita, esclusione di armonici musicali).
+- Suggerimento frequenza/Q, applicazione manuale, modalità automatica opzionale
+  con limiti di numero filtri e attenuazione massima.
+- Grafico EQ con curva, bande e notch modificabili sul grafico.
+- Test: feedback simulato rilevato; accordo musicale non scambiato per feedback.
+- Limite dichiarato: nessun sistema automatico garantisce l'assenza di Larsen.
+
+### Fase 7 – Registrazione
+- Dipendenza: **libsndfile**.
+- WAV 16/24/32 bit PCM e 32 bit float; ingressi, Master, monitor, basi, click.
+- Thread di scrittura dedicato con ring buffer per traccia, sincronizzazione
+  per campione, REC/STOP/PAUSE, contatore, spazio libero, struttura cartelle sessione.
+- Test: registrazione di segnale noto e confronto campione per campione.
+
+### Fase 8 – Backing Track
+- Decodifica WAV/AIFF/FLAC/MP3/OGG (libsndfile, vedi H9) in thread dedicato.
+- Player stereo come ingresso virtuale; player multitraccia sincronizzato;
+  loop, punti inizio/fine, forma d'onda.
+- Click interno (BPM, metrica, accenti) e routing per monitor.
+- Test: sincronizzazione tracce, durata, click al campione giusto.
+
+### Fase 9 – Profili, scene, scalette
+- Song Profile JSON versionati (LOAD, SAVE, SAVE AS, DUPLICATE, DELETE,
+  RENAME, EXPORT, IMPORT, LOCK), salvataggio automatico e backup.
+- Scene per brano, scalette che puntano ai profili, NEXT/PREVIOUS.
+- Precaricamento del brano successivo, doppio buffer, applicazione atomica,
+  transizioni 50/100/250/500 ms, export progetto con le basi.
+- Test: round-trip JSON, cambio scena/profilo senza discontinuità.
+
+### Fase 10 – Interfaccia stile L-8
+- Completamento dei controlli personalizzati (manopole, pulsanti illuminati,
+  VU analogici), aspetto del pannello hardware, schermata LIVE con pulsanti grandi.
+
+### Fase 11 – Test e ottimizzazione
+- Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità
+  Windows/Linux, documentazione finale.
+
+## 4. Dipendenze (per fase)
+
+| Libreria | Fase | Uso | Come viene integrata |
+|---|---|---|---|
+| FLTK 1.4.5 | 1 | GUI | FetchContent (compilata col progetto) |
+| nlohmann/json 3.12 | 1 | JSON | FetchContent (header-only) |
+| RtAudio 6 | 2 | Audio I/O | FetchContent |
+| KissFFT | 4 | FFT | FetchContent |
+| libsndfile ≥ 1.1 | 7 | WAV, decodifica basi | Linux: pacchetto di sistema; Windows: vcpkg o FetchContent (da decidere in Fase 7) |
+
+## Fonti
+- [Manuale operativo Zoom L-8 (PDF)](https://www.adorama.com/col/productManuals/ZOZL8D.pdf)
+- [Recensione Sound On Sound – Zoom LiveTrak L-8](https://www.soundonsound.com/reviews/zoom-livetrak-l-8)

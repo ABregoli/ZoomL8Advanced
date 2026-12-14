@@ -1,0 +1,22 @@
+{
+  "format": "ZoomL8Advanced.Config",
+  "version": 1,
+  "audio": {
+    "api": "auto",
+    "inputDevice": "",
+    "outputDevice": "",
+    "sampleRate": 48000,
+    "bufferFrames": 256,
+    "demoMode": true
+  },
+  "paths": {
+    "profiles": "Profiles",
+    "setlists": "Setlists",
+    "recordings": "Recordings"
+  },
+  "ui": {
+    "width": 1920,
+    "height": 1080,
+    "startScreen": "MIXER"
+  }
+}
