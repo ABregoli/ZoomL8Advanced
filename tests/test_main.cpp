@@ -10,6 +10,7 @@
 //         Master, JSON), TripleBuffer, mixing nel motore, rampe anti-click.
 #include "AudioApp.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
