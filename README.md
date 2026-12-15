@@ -5,11 +5,13 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Stato attuale: Fase 3 completata.** Funzionano il motore audio (RtAudio,
+> **Stato attuale: Fase 4 completata.** Funzionano il motore audio (RtAudio,
 > Zoom L-8, DEMO, meter, tono di prova, misura di latenza, riconnessione,
-> `zl8_diag`) e la schermata **MIXER** (fader, pan, mute, solo, Master con
-> uscite selezionabili). Monitor, FFT, EQ e le altre schermate arrivano nelle
-> fasi successive: ogni schermata non ancora pronta lo dice esplicitamente.
+> `zl8_diag`), la schermata **MIXER** (fader, pan, mute, solo, Master con
+> uscite selezionabili) e la schermata **SPECTRUM** (un analizzatore FFT per
+> ingresso con media, peak hold, freeze e frequenze dominanti). Monitor, EQ e
+> le altre schermate arrivano nelle fasi successive: ogni schermata non ancora
+> pronta lo dice esplicitamente.
 > Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
 
 ## Requisiti
@@ -87,6 +89,15 @@ Con lo L-8 il computer può restituire audio solo sui canali 7 (USB1-2) e
 del canale 7 su USB. I canali MASTER L/R in ingresso partono in MUTE: se li
 riattivi, il Master del software rientra in sé stesso (anello audio).
 Lo stato del mixer viene salvato in `config/mixer.json` alla chiusura.
+
+### Analizzatori (SPECTRUM)
+
+Ogni ingresso ha il suo analizzatore: **ON** attiva o spegne l'analisi del
+canale, **FRZ** congela il grafico, **HOLD** mostra la linea gialla dei picchi.
+In alto si scelgono la dimensione della FFT (1024–8192 campioni), la media
+temporale e il tempo di tenuta dei picchi; **Vista** mostra tutti gli ingressi
+o uno solo a tutto schermo. Le FFT vengono calcolate su un thread separato:
+il callback audio copia soltanto i campioni.
 
 ## Diagnostica dello Zoom L-8 (`zl8_diag`)
 

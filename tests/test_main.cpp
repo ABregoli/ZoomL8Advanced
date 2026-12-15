@@ -8,6 +8,9 @@
 //         motore in modalità DEMO.
 // Fase 3: scala del fader, legge di pan, modello del mixer (mute, solo,
 //         Master, JSON), TripleBuffer, mixing nel motore, rampe anti-click.
+// Fase 4: FFT con finestra di Hann (livello e frequenza di sinusoidi note),
+//         frequenze dominanti, analizzatore (media, peak hold, attivazione,
+//         cambio FFT, thread), analisi degli ingressi nel motore.
 #include "AudioApp.h"
 
 #include <algorithm>
@@ -495,6 +498,7 @@ static void testDemoEngine() {
         CHECK(!bad.start(b, berr) && !bad.isActive());
         b.bufferFrames = 0;
         CHECK(!bad.start(b, berr));
+        CHECK(!bad.analyzer().threadRunning()); // nessun thread lasciato attivo
     }
     zl8::AudioEngine e;
     zl8::AudioSettings s;
@@ -813,9 +817,181 @@ static void testEngineMixing() {
     CHECK(out[255] > out[0]);           // poi sale
 }
 
+// --- Fase 4: analizzatori ----------------------------------------------------
+static std::vector<float> sineBlock(unsigned n, double hz, double amp, unsigned sr, double phase = 0.3) {
+    std::vector<float> v(n);
+    for (unsigned i = 0; i < n; ++i) v[i] = static_cast<float>(amp * std::sin(2.0 * 3.14159265358979 * hz * i / sr + phase));
+    return v;
+}
+
+static void testSpectrumCore() {
+    for (unsigned n : zl8::kFftSizes) {
+        zl8::SpectrumCore core;
+        core.prepare(n);
+        CHECK(core.size() == n && core.bins() == n / 2 + 1);
+        std::vector<float> p(core.bins()), db(core.bins());
+        // Sinusoide centrata su un bin: livello esatto (0 dBFS e -12 dBFS).
+        const unsigned sr = 48000, k = n / 16;
+        const double binHz = static_cast<double>(sr) / n;
+        for (double ampDb : {0.0, -12.0}) {
+            auto x = sineBlock(n, k * binHz, std::pow(10.0, ampDb / 20.0), sr);
+            core.compute(x.data(), p.data());
+            CHECK(std::fabs(zl8::powerToDb(p[k]) - ampDb) < 0.01);
+            unsigned best = 0;
+            for (unsigned i = 1; i < core.bins(); ++i) if (p[i] > p[best]) best = i;
+            CHECK(best == k);
+        }
+        // Sinusoide fra due bin (1 kHz): frequenza e livello dall'interpolazione.
+        auto x = sineBlock(n, 1000.0, 0.5, sr);
+        core.compute(x.data(), p.data());
+        for (unsigned i = 0; i < core.bins(); ++i) db[i] = zl8::powerToDb(p[i]);
+        auto peaks = zl8::findSpectrumPeaks(db.data(), core.bins(), n, sr, 3, -80.0f);
+        CHECK(!peaks.empty());
+        if (!peaks.empty()) {
+            CHECK(std::fabs(peaks[0].hz - 1000.0f) < binHz * 0.1);
+            CHECK(std::fabs(peaks[0].db - (-6.02f)) < 0.5f);
+        }
+        // Silenzio: niente picchi, livello al pavimento.
+        std::vector<float> zero(n, 0.0f);
+        core.compute(zero.data(), p.data());
+        CHECK(zl8::powerToDb(p[10]) == zl8::kSpectrumFloorDb);
+    }
+    // Due sinusoidi: entrambe trovate, la più forte per prima.
+    {
+        const unsigned n = 8192, sr = 48000;
+        zl8::SpectrumCore core;
+        core.prepare(n);
+        auto a = sineBlock(n, 220.0, 0.5, sr), b = sineBlock(n, 3150.0, 0.1, sr, 1.1);
+        for (unsigned i = 0; i < n; ++i) a[i] += b[i];
+        std::vector<float> p(core.bins()), db(core.bins());
+        core.compute(a.data(), p.data());
+        for (unsigned i = 0; i < core.bins(); ++i) db[i] = zl8::powerToDb(p[i]);
+        auto peaks = zl8::findSpectrumPeaks(db.data(), core.bins(), n, sr, 5, -60.0f);
+        CHECK(peaks.size() >= 2);
+        if (peaks.size() >= 2) {
+            CHECK(std::fabs(peaks[0].hz - 220.0f) < 1.0f);
+            CHECK(std::fabs(peaks[1].hz - 3150.0f) < 2.0f);
+            CHECK(std::fabs(peaks[1].db - (-20.0f)) < 0.6f);
+        }
+    }
+}
+
+static void testSpectrumAnalyzer() {
+    const unsigned sr = 48000;
+    zl8::SpectrumAnalyzer an;
+    zl8::AnalyzerSettings st;
+    st.fftSize = 4096;
+    st.averagingMs = 0;     // nessuna media: lo spettro segue subito l'ingresso
+    st.peakHoldSec = 0;     // tenuta infinita
+    an.setSettings(st);
+    an.prepare(sr, 12);
+    zl8::SpectrumFrame f;
+    CHECK(!an.read(0, f));
+
+    // Sorgente non attiva: i campioni vengono ignorati.
+    auto blk = sineBlock(sr / 2, 2000.0, 0.5, sr);
+    an.push(3, blk.data(), 4096);
+    CHECK(an.analyzeNow() == 0);
+    CHECK(!an.read(3, f));
+
+    an.setEnabled(3, true);
+    for (unsigned off = 0; off + 256 <= blk.size(); off += 256) an.push(3, blk.data() + off, 256);
+    CHECK(an.analyzeNow() > 0);
+    CHECK(an.read(3, f));
+    CHECK(f.valid && f.fftSize == 4096 && f.sampleRate == sr && f.avgDb.size() == 2049);
+    CHECK(!f.peaks.empty() && std::fabs(f.peaks[0].hz - 2000.0f) < 2.0f);
+    CHECK(!f.peaks.empty() && std::fabs(f.peaks[0].db - (-6.02f)) < 0.5f);
+    const uint64_t serial = f.serial;
+    const unsigned k2k = static_cast<unsigned>(2000.0 * 4096 / sr + 0.5);
+
+    // Il segnale cessa: la media scende, il peak hold (infinito) resta.
+    std::vector<float> zero(sr / 2, 0.0f);
+    for (unsigned off = 0; off + 256 <= zero.size(); off += 256) an.push(3, zero.data() + off, 256);
+    an.analyzeNow();
+    CHECK(an.read(3, f) && f.serial > serial);
+    CHECK(f.avgDb[k2k] < -100.0f);
+    CHECK(f.holdDb[k2k] > -10.0f);
+    // Reset del peak hold.
+    an.resetPeakHold(3);
+    for (unsigned off = 0; off + 256 <= 8192; off += 256) an.push(3, zero.data() + off, 256);
+    an.analyzeNow();
+    CHECK(an.read(3, f) && f.holdDb[k2k] < -100.0f);
+
+    // Media temporale: con 1 s la media sale gradualmente.
+    st.averagingMs = 1000;
+    an.setSettings(st);
+    an.analyzeNow();
+    for (unsigned off = 0; off + 256 <= 4800; off += 256) an.push(3, blk.data() + off, 256);
+    an.analyzeNow();
+    CHECK(an.read(3, f) && f.avgDb[k2k] < -6.5f && f.avgDb[k2k] > -60.0f);
+
+    // Cambio della dimensione FFT: lo stato riparte.
+    st.fftSize = 1024;
+    an.setSettings(st);
+    an.analyzeNow();
+    CHECK(!an.read(3, f));
+    for (unsigned off = 0; off + 256 <= blk.size(); off += 256) an.push(3, blk.data() + off, 256);
+    an.analyzeNow();
+    CHECK(an.read(3, f) && f.fftSize == 1024 && f.avgDb.size() == 513);
+
+    // Disattivazione: il risultato sparisce.
+    an.setEnabled(3, false);
+    an.analyzeNow();
+    CHECK(!an.read(3, f));
+
+    // Thread di analisi reale.
+    an.setEnabled(5, true);
+    an.startThread();
+    for (unsigned off = 0; off + 256 <= blk.size(); off += 256) an.push(5, blk.data() + off, 256);
+    bool got = false;
+    for (int i = 0; i < 200 && !got; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        got = an.read(5, f);
+    }
+    an.stopThread();
+    CHECK(got);
+
+    // Configurazione: valori fuori range corretti.
+    zl8::AppConfig cfg;
+    cfg.analyzer.fftSize = 3000;
+    cfg.analyzer.averagingMs = -1;
+    cfg.analyzer.peakHoldSec = 1000;
+    CHECK(zl8::sanitizeConfig(cfg).size() == 3);
+    CHECK(cfg.analyzer.fftSize == 4096 && cfg.analyzer.averagingMs == 300.0f && cfg.analyzer.peakHoldSec == 2.0f);
+    cfg.analyzer.fftSize = 8192;
+    zl8::AppConfig back;
+    CHECK(zl8::parseConfig(zl8::configToJson(cfg), back).ok && back.analyzer.fftSize == 8192);
+}
+
+static void testEngineAnalyzer() {
+    OfflineRig rig(0);
+    rig.e.analyzer().setEnabled(2, true);
+    rig.run(40, [](unsigned c, size_t n) { return c == 2 ? 0.25f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 440.0 * n / 48000.0)) : 0.0f; });
+    rig.e.analyzer().analyzeNow();
+    zl8::SpectrumFrame f;
+    CHECK(rig.e.analyzer().read(2, f));
+    CHECK(!f.peaks.empty() && std::fabs(f.peaks[0].hz - 440.0f) < 2.0f);
+    CHECK(!rig.e.analyzer().read(3, f)); // ingresso non attivo
+
+    // Avvio fallito: il thread di analisi non resta attivo.
+    zl8::AudioEngine e;
+    zl8::AudioSettings bad;
+    bad.demoMode = false;
+    bad.api = "api-inesistente";
+    std::string err;
+    CHECK(!e.start(bad, err));
+    CHECK(!e.analyzer().threadRunning());
+    // In DEMO invece parte, e si ferma con stop().
+    zl8::AudioSettings demo;
+    CHECK(e.start(demo, err) && e.analyzer().threadRunning());
+    e.stop();
+    CHECK(!e.analyzer().threadRunning());
+}
+
 static void testNoAllocationInProcess() {
     OfflineRig rig(0);
     rig.e.setTestTone(0, 440.0f, -12.0f);
+    for (unsigned c = 0; c < 12; ++c) rig.e.analyzer().setEnabled(c, true); // push nel callback
     {
         zl8::MixerModel mm;
         mm.setChannels(std::vector<std::string>(12, "ch"), false);
@@ -856,6 +1032,9 @@ int main(int argc, char** argv) {
     testMixerModel();
     testTripleBuffer();
     testEngineMixing();
+    testSpectrumCore();
+    testSpectrumAnalyzer();
+    testEngineAnalyzer();
     testNoAllocationInProcess();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";

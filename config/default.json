@@ -18,5 +18,10 @@
     "width": 1920,
     "height": 1080,
     "startScreen": "MIXER"
+  },
+  "analyzer": {
+    "fftSize": 4096,
+    "averagingMs": 300,
+    "peakHoldSec": 2
   }
 }

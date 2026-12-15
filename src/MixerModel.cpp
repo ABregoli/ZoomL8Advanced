@@ -68,6 +68,19 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg) {
             fixes.push_back("paths: cartella vuota sostituita con il valore predefinito");
         }
     }
+    auto& an = cfg.analyzer;
+    if (std::find(std::begin(kFftSizes), std::end(kFftSizes), an.fftSize) == std::end(kFftSizes)) {
+        fixes.push_back("analyzer.fftSize " + std::to_string(an.fftSize) + " non valido, uso 4096");
+        an.fftSize = 4096;
+    }
+    if (!(an.averagingMs >= 0.0f && an.averagingMs <= 5000.0f)) {
+        fixes.push_back("analyzer.averagingMs fuori range (0..5000), uso 300");
+        an.averagingMs = 300.0f;
+    }
+    if (!(an.peakHoldSec >= 0.0f && an.peakHoldSec <= 60.0f)) {
+        fixes.push_back("analyzer.peakHoldSec fuori range (0..60), uso 2");
+        an.peakHoldSec = 2.0f;
+    }
     PathSettings def;
     if (cfg.paths.profiles.empty()) cfg.paths.profiles = def.profiles;
     if (cfg.paths.setlists.empty()) cfg.paths.setlists = def.setlists;
@@ -127,6 +140,11 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         readField(*it, "height", cfg.ui.height, r.warnings, "ui");
         readField(*it, "startScreen", cfg.ui.startScreen, r.warnings, "ui");
     }
+    if (auto it = j.find("analyzer"); it != j.end() && it->is_object()) {
+        readField(*it, "fftSize", cfg.analyzer.fftSize, r.warnings, "analyzer");
+        readField(*it, "averagingMs", cfg.analyzer.averagingMs, r.warnings, "analyzer");
+        readField(*it, "peakHoldSec", cfg.analyzer.peakHoldSec, r.warnings, "analyzer");
+    }
     cfg.version = kConfigVersion;
     auto fixes = sanitizeConfig(cfg);
     r.warnings.insert(r.warnings.end(), fixes.begin(), fixes.end());
@@ -163,6 +181,10 @@ std::string configToJson(const AppConfig& cfg) {
           {"setlists", cfg.paths.setlists},
           {"recordings", cfg.paths.recordings}}},
         {"ui", {{"width", cfg.ui.width}, {"height", cfg.ui.height}, {"startScreen", cfg.ui.startScreen}}},
+        {"analyzer",
+         {{"fftSize", cfg.analyzer.fftSize},
+          {"averagingMs", cfg.analyzer.averagingMs},
+          {"peakHoldSec", cfg.analyzer.peakHoldSec}}},
     };
     return j.dump(2) + "\n";
 }
