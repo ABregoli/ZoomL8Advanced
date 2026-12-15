@@ -286,6 +286,7 @@ struct AudioEngine::Impl {
     std::atomic<unsigned> bufferFrames{0};
     std::atomic<double> streamLatencyMs{0};
     std::atomic<bool> deviceLost{false};
+    std::atomic<uint64_t> lostCount{0};   // perdite del dispositivo (per l'avviso nella GUI)
 
     void setMessage(const std::string& m) {
         std::lock_guard<std::mutex> lk(msgMutex);
@@ -312,7 +313,9 @@ struct EngineCallbacks {
         return 0;
     }
     // Apre e avvia lo stream hardware. Chiamare con impl_->control bloccato.
-    static bool openHardware(AudioEngine& engine, std::string& error);
+    // reconnect: solo lo stesso dispositivo con gli stessi canali e la stessa
+    // frequenza, senza riallocare i buffer (prepare) mentre GUI e thread girano.
+    static bool openHardware(AudioEngine& engine, std::string& error, bool reconnect = false);
 };
 
 // ---------------------------------------------------------------------------
@@ -780,6 +783,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
     m.settings = settings;
     m.deviceLost = false;
     m.reconnections = 0;
+    m.lostCount = 0;
     m.setMessage({});
     m.stopThreads = false;
 
@@ -877,6 +881,8 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
                         // Una misura in corso non può finire senza callback: timeout.
                         for (int s : {1, 2}) im.latState.compare_exchange_strong(s, 4);
                         im.setMessage("Dispositivo perso, tentativo di riconnessione...");
+                        im.lostCount.fetch_add(1);
+                        if (im.rt && im.rt->isStreamRunning()) im.rt->abortStream();
                         if (im.rt && im.rt->isStreamOpen()) im.rt->closeStream();
                         im.rt.reset();
                     }
@@ -885,7 +891,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
                         lastAttempt = now;
                         std::string err;
                         im.deviceLost = false;
-                        if (EngineCallbacks::openHardware(*this, err)) {
+                        if (EngineCallbacks::openHardware(*this, err, true)) {
                             im.state = EngineState::Running;
                             lastCallbacks = im.callbacks.load();
                             lastProgress = std::chrono::steady_clock::now();
@@ -904,7 +910,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
     return true;
 }
 
-bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error) {
+bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool reconnect) {
     auto& m = *engine.impl_;
     const AudioSettings& s = m.settings;
     m.api = ZoomL8Device::resolveApi(s.api);
@@ -944,6 +950,19 @@ bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error) {
 
     const unsigned nIn = inDev ? std::min(inDev->inputs, AudioEngine::kMaxChannels) : 0;
     const unsigned nOut = outDev ? std::min(outDev->outputs, AudioEngine::kMaxChannels) : 0;
+    if (reconnect) {
+        // Mai su un altro dispositivo (es. la scheda del PC quando lo L-8 è
+        // spento) né con un'altra disposizione dei canali: si aspetta quello perso.
+        const std::string inName = inDev ? inDev->name : "", outName = outDev ? outDev->name : "";
+        if (inName != m.inName || outName != m.outName) {
+            error = "in attesa di " + (m.inName.empty() ? m.outName : m.inName);
+            return false;
+        }
+        if (nIn != engine.nIn_.load() || nOut != engine.nOut_.load()) {
+            error = "il dispositivo è tornato con un numero di canali diverso: riavvia il motore da SETTINGS";
+            return false;
+        }
+    }
     m.inName = inDev ? inDev->name : "";
     m.outName = outDev ? outDev->name : "";
     m.zoomL8 = inDev && inDev->isZoomL8;
@@ -971,7 +990,20 @@ bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error) {
     m.rt->showWarnings(false);
 
     // Prepara i buffer prima di aprire lo stream: il callback può partire subito.
-    engine.prepare(s.sampleRate, kMaxFrames, nIn, nOut);
+    // In riconnessione restano quelli di prima (stessi canali e frequenza).
+    if (!reconnect) {
+        engine.prepare(s.sampleRate, kMaxFrames, nIn, nOut);
+    } else {
+        // Callback fermo: l'audio riparte dal silenzio con la rampa di 10 ms.
+        m.startL.fill(0.0f);
+        m.startR.fill(0.0f);
+        m.startMaster = 0.0f;
+        m.rampPos = 0;
+        for (auto& a : m.monStartL) a.fill(0.0f);
+        for (auto& a : m.monStartR) a.fill(0.0f);
+        m.monRampPos = 0;
+        m.limiter.prepare(s.sampleRate);
+    }
 
     RtAudio::StreamParameters inP, outP;
     if (nIn) { inP.deviceId = inDev->id; inP.nChannels = nIn; inP.firstChannel = 0; }
@@ -1049,6 +1081,7 @@ EngineStatus AudioEngine::status() const {
     st.inputOverflows = m.overflows.load();
     st.outputUnderflows = m.underflows.load();
     st.reconnections = m.reconnections.load();
+    st.deviceLosses = m.lostCount.load();
     st.dspLoad = m.dspLoad.load();
     st.limiterReductionDb = m.limiterDb.load();
     {

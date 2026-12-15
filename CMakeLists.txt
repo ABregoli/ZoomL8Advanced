@@ -162,6 +162,10 @@ target_link_libraries(ZoomL8Advanced PRIVATE zl8_core fltk::fltk)
 
 # Commit e branch compilati (verifica degli aggiornamenti da GitHub).
 set(ZL8_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+# Subito alla configurazione (il file esiste prima della prima compilazione),
+# poi a ogni compilazione con il target zl8_gitinfo.
+execute_process(COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${ZL8_GENERATED_DIR}/zl8_gitinfo.h
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/GitInfo.cmake)
 add_custom_target(zl8_gitinfo
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${ZL8_GENERATED_DIR}/zl8_gitinfo.h
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/GitInfo.cmake

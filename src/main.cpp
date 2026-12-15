@@ -11,8 +11,10 @@
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
+#include <FL/fl_ask.H>
 
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <vector>
@@ -110,7 +112,18 @@ int main(int argc, char** argv) {
     // FLTK interpreta le sue opzioni standard (es. -display, -geometry).
     win->show(static_cast<int>(fltkArgs.size()), fltkArgs.data());
     win->startEngine(); // DEMO o hardware secondo la configurazione
-    const int rc = Fl::run();
+    // Ultima difesa: un errore imprevisto diventa un avviso invece di chiudere
+    // il programma di colpo (il motore viene fermato in ogni caso).
+    int rc = 0;
+    for (;;) {
+        try {
+            rc = Fl::run();
+            break;
+        } catch (const std::exception& e) {
+            fl_alert("Errore imprevisto: %s\n\nIl programma continua; se il problema si ripete, "
+                     "salva il profilo e riavvia.", e.what());
+        }
+    }
     delete win;   // ferma il timer della GUI prima del motore
     engine.stop();
     return rc;

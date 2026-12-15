@@ -350,6 +350,7 @@ struct EngineStatus {
     uint64_t inputOverflows = 0;
     uint64_t outputUnderflows = 0;
     uint64_t reconnections = 0;
+    uint64_t deviceLosses = 0;        // dispositivo perso (spento o scollegato)
     float dspLoad = 0;              // tempo di calcolo / durata del buffer (0..1+)
     float limiterReductionDb = 0;   // riduzione massima recente del limiter
     std::string message;            // ultimo errore o avviso

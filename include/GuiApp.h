@@ -29,6 +29,7 @@ class Fl_Light_Button;
 class Fl_Scroll;
 class Fl_Tabs;
 class Fl_Value_Input;
+class Fl_Window;
 
 namespace zl8::gui {
 
@@ -335,6 +336,9 @@ private:
     void startPull();
     void updateUpdates();
     void refreshUpdatePanel();
+    // Avviso a comparsa quando il dispositivo audio si spegne o si scollega.
+    void updateDevicePopup();
+    void showDevicePopup(const std::string& title, const std::string& text, Fl_Color color);
     static void timerCb(void* self);
 
     AppConfig& cfg_;
@@ -632,6 +636,16 @@ private:
     Fl_Button* updPull_ = nullptr;
     Fl_Button* updOpen_ = nullptr;
     Fl_Check_Button* updAuto_ = nullptr;
+
+    // Avviso di dispositivo perso
+    Fl_Window* lostWin_ = nullptr;
+    Fl_Box* lostTitle_ = nullptr;
+    Fl_Box* lostText_ = nullptr;
+    std::string lostTitleText_, lostBodyText_;
+    uint64_t seenLosses_ = 0;
+    bool lostWaiting_ = false;          // perso e non ancora riconnesso
+    bool lostRecStopped_ = false;       // registrazione fermata dalla perdita
+    std::chrono::steady_clock::time_point lostHideAt_{};
 };
 
 } // namespace zl8::gui

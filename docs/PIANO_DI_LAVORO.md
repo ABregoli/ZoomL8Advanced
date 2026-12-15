@@ -370,6 +370,13 @@ CMake aggiornato, istruzioni, test e documentazione.
   pagina GitHub. Limiti: l'aggiornamento riguarda i sorgenti, quindi serve
   ricompilare e riavviare; l'API senza autenticazione permette 60 richieste
   l'ora; senza `git` (sorgenti scaricati come ZIP) si confronta solo la release.
+- **Mixer spento o scollegato durante l'uso**: avviso a comparsa (non
+  bloccante) con lo stato dell'attesa, registrazione in corso chiusa con i file
+  validi, riconnessione automatica **solo allo stesso dispositivo** con gli
+  stessi canali (prima poteva ripiegare sulla scheda del PC e riallocare i
+  buffer mentre GUI, lettori e analizzatore li usavano), audio che riparte dal
+  silenzio con la rampa; secondo avviso quando torna. Un errore imprevisto
+  nella GUI diventa un messaggio invece di chiudere il programma.
 - **Lettura dello spettro col mouse** (SPECTRUM ed EQUALIZER): frequenza,
   nota musicale con scarto in cent, livello medio e di picco sotto il
   puntatore; segnaposto con clic, rimosso con clic destro.

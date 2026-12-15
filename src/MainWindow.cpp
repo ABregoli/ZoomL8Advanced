@@ -18,7 +18,17 @@
 // SCENES (scene del brano con transizioni) e SETLIST (scalette, NEXT/PREV,
 // precaricamento del brano successivo nello slot non attivo del motore).
 #include "GuiApp.h"
-#include "zl8_gitinfo.h"  // generato da cmake/GitInfo.cmake
+#if __has_include("zl8_gitinfo.h")
+#include "zl8_gitinfo.h"  // generato da cmake/GitInfo.cmake a ogni compilazione
+#endif
+#ifndef ZL8_GIT_COMMIT  // progetto non ancora rigenerato da CMake: commit sconosciuto
+#define ZL8_GIT_COMMIT ""
+#define ZL8_GIT_BRANCH ""
+#define ZL8_GIT_DIRTY 0
+#endif
+#ifndef ZL8_SOURCE_DIR
+#define ZL8_SOURCE_DIR ""
+#endif
 
 #include <FL/Fl.H>
 #include <FL/fl_ask.H>
@@ -35,6 +45,7 @@
 #include <FL/Fl_Scroll.H>
 #include <FL/Fl_Tabs.H>
 #include <FL/Fl_Value_Input.H>
+#include <FL/Fl_Window.H>
 #include <FL/fl_ask.H>
 
 #include <algorithm>
@@ -184,6 +195,7 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
     if (updThread_.joinable()) updThread_.join();  // verifica o git pull in corso
+    delete lostWin_;
     // Profilo modificato: salvato in chiusura se l'autosalvataggio è attivo.
     if (haveProfile_ && dirty_ && cfg_.live.autosave && !cur_.locked) saveProfile(true);
     for (auto& ui : bt_) {
@@ -803,6 +815,7 @@ void MainWindow::onTimer() {
     updateBacking();
     updateLive();
     updateUpdates();
+    updateDevicePopup();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Live)]) updateLiveScreen();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
         eqGraph_->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
@@ -3946,6 +3959,92 @@ void MainWindow::refreshUpdatePanel() {
     if (!busy && updHaveInfo_ && updInfo_.available && !build_.sourceDir.empty()) updPull_->activate();
     else updPull_->deactivate();
     if (auto* p = updResult_->parent()) p->redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Avviso a comparsa: dispositivo audio spento o scollegato
+// ---------------------------------------------------------------------------
+void MainWindow::showDevicePopup(const std::string& title, const std::string& text, Fl_Color color) {
+    if (!lostWin_) {
+        const int pw = 560, ph = 250;
+        Fl_Group::current(nullptr);  // finestra indipendente, non figlia di un gruppo aperto
+        lostWin_ = new Fl_Window(x() + (w() - pw) / 2, y() + (h() - ph) / 2, pw, ph, "Dispositivo audio");
+        lostWin_->color(fl_rgb_color(32, 33, 36));
+        lostTitle_ = new Fl_Box(20, 16, pw - 40, 40);
+        lostTitle_->labelfont(FL_HELVETICA_BOLD);
+        lostTitle_->labelsize(24);
+        lostTitle_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+        lostText_ = new Fl_Box(20, 62, pw - 40, ph - 62 - 56);
+        lostText_->labelsize(15);
+        lostText_->labelcolor(fl_rgb_color(230, 230, 230));
+        lostText_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+        auto* ok = new Fl_Button(pw - 140, ph - 48, 120, 34, "OK");
+        ok->labelfont(FL_HELVETICA_BOLD);
+        ok->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->lostWin_->hide(); }, this);
+        lostWin_->end();
+        lostWin_->set_non_modal();  // sopra la finestra principale, che resta utilizzabile
+    }
+    lostTitleText_ = title;
+    lostBodyText_ = text;
+    lostTitle_->label(lostTitleText_.c_str());
+    lostTitle_->labelcolor(color);
+    lostText_->label(lostBodyText_.c_str());
+    lostWin_->redraw();
+    if (!lostWin_->shown()) {
+        lostWin_->position(x() + (w() - lostWin_->w()) / 2, y() + (h() - lostWin_->h()) / 2);
+        lostWin_->show();
+    }
+}
+
+// Thread GUI, a ogni tick.
+void MainWindow::updateDevicePopup() {
+    const auto st = engine_.status();
+    if (st.deviceLosses > seenLosses_) {
+        seenLosses_ = st.deviceLosses;
+        lostWaiting_ = true;
+        lostHideAt_ = {};
+        std::string extra;
+        lostRecStopped_ = recording_;
+        if (recording_) {
+            // Senza callback la registrazione resterebbe ferma: si chiude, i file restano validi.
+            stopRecording("dispositivo audio perso");
+            extra = "\n\nLa registrazione è stata fermata: i file registrati fin qui sono salvi.";
+        }
+        const std::string dev = st.zoomL8 ? std::string("Lo Zoom L-8") : "Il dispositivo audio";
+        showDevicePopup(st.zoomL8 ? "ZOOM L-8 SCOLLEGATO" : "DISPOSITIVO AUDIO SCOLLEGATO",
+                        dev + " è stato spento o il cavo USB è stato staccato: l'audio del programma è fermo.\n\n"
+                              "Riaccendi o ricollega il mixer: il programma si ricollega da solo (un tentativo ogni 2 "
+                              "secondi), con le stesse impostazioni." + extra,
+                        fl_rgb_color(240, 90, 70));
+        setStatus("Dispositivo audio perso: in attesa che torni");
+        return;
+    }
+    if (lostWaiting_ && st.state == EngineState::Running) {
+        lostWaiting_ = false;
+        showDevicePopup(st.zoomL8 ? "ZOOM L-8 DI NUOVO COLLEGATO" : "DISPOSITIVO DI NUOVO COLLEGATO",
+                        std::string("L'audio è ripartito. Mixer, monitor e basi sono quelli di prima.") +
+                            (lostRecStopped_ ? "\nLa registrazione era stata fermata: avviane una nuova da RECORDING." : ""),
+                        fl_rgb_color(90, 210, 110));
+        lostHideAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        setStatus("Dispositivo audio riconnesso");
+        return;
+    }
+    if (lostWaiting_ && lostWin_ && lostWin_->shown() && st.state == EngineState::Reconnecting && !st.message.empty() &&
+        st.message.rfind("Riconnessione fallita: ", 0) == 0) {
+        // Motivo dell'attesa (es. "in attesa di ZOOM L-8") in fondo al testo.
+        const auto pos = lostBodyText_.find("\n\nStato: ");
+        const std::string body = (pos == std::string::npos ? lostBodyText_ : lostBodyText_.substr(0, pos)) + "\n\nStato: " +
+                                 st.message.substr(23);
+        if (body != lostBodyText_) {
+            lostBodyText_ = body;
+            lostText_->label(lostBodyText_.c_str());
+            lostWin_->redraw();
+        }
+    }
+    if (lostHideAt_ != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() >= lostHideAt_) {
+        lostHideAt_ = {};
+        if (lostWin_) lostWin_->hide();
+    }
 }
 
 } // namespace zl8::gui
