@@ -29,5 +29,13 @@
     "sensitivity": 0.5,
     "maxAutoFilters": 4,
     "maxCutDb": -12
+  },
+  "recording": {
+    "format": "pcm24",
+    "inputs": true,
+    "master": true,
+    "monitors": false,
+    "backing": true,
+    "click": false
   }
 }

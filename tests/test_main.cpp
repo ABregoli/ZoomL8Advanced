@@ -16,7 +16,13 @@
 //         avviso di anello, JSON v2 e v1, preset), mixing e EQ nel motore.
 // Fase 6: rilevamento del Larsen (Larsen simulato trovato, accordi e note che
 //         si spengono esclusi), notch suggeriti e automatici con i loro limiti.
+// Fase 7: registrazione WAV (16/24/32 bit e float riletti campione per
+//         campione), sincronizzazione fra tracce, pausa, coda piena, sessioni,
+//         assenza di allocazioni nel callback con il registratore attivo.
 #include "AudioApp.h"
+
+#include <dr_wav.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -1502,6 +1508,248 @@ static void testAntiLarsen() {
     }
 }
 
+// --- Fase 7: registrazione ---------------------------------------------------
+namespace {
+struct TempDir {
+    fs::path path;
+    explicit TempDir(const char* tag) {
+        path = fs::temp_directory_path() /
+               (std::string("zl8_") + tag + "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+std::vector<float> readWav(const fs::path& file, unsigned& channels, unsigned& rate, unsigned& bits) {
+    drwav wav;
+    std::vector<float> data;
+    if (!drwav_init_file(&wav, file.string().c_str(), nullptr)) return data;
+    channels = wav.channels;
+    rate = wav.sampleRate;
+    bits = wav.bitsPerSample;
+    data.resize(static_cast<size_t>(wav.totalPCMFrameCount) * wav.channels);
+    const auto got = drwav_read_pcm_frames_f32(&wav, wav.totalPCMFrameCount, data.data());
+    data.resize(static_cast<size_t>(got) * wav.channels);
+    drwav_uninit(&wav);
+    return data;
+}
+
+// Segnale di prova: ogni ingresso ha una sinusoide diversa e riconoscibile.
+float recSig(unsigned c, size_t n) {
+    return 0.25f * static_cast<float>(std::sin(0.013 * static_cast<double>(n) * (c + 1) + 0.1 * c));
+}
+
+std::vector<zl8::RecordSource> recSources() {
+    using K = zl8::TapKind;
+    return {{K::Input, 0, 1, "In 1"}, {K::Input, 2, 1, "In/3"}, {K::Master, 0, 2, "Master"}, {K::Monitor, 0, 2, "Monitor 1"}};
+}
+
+void setupRecMixer(OfflineRig& rig) {
+    zl8::MixerModel m;
+    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
+    m.monitor(0).sends[0].levelDb = 0.0f;  // monitor 1: solo l'ingresso 1, pan centro
+    for (size_t i = 1; i < 12; ++i) m.monitor(0).sends[i].mute = true;
+    rig.e.setMixer(m.snapshot());
+    rig.e.setMonitors(m.monitorSnapshot());
+    rig.run(4, [](unsigned, size_t) { return 0.0f; });  // rampe completate
+    rig.pos = 0;
+}
+} // namespace
+
+static void testSessionHelpers() {
+    CHECK(zl8::sanitizeSessionName("Prova: a/b*c?") == "Prova_ a_b_c_");
+    CHECK(zl8::sanitizeSessionName("..").empty());
+    CHECK(zl8::sanitizeSessionName("con") == "con_");
+    const auto def = zl8::defaultSessionName();
+    CHECK(def.rfind("Sessione_", 0) == 0 && def.size() == std::string("Sessione_2026-01-01_00-00-00").size());
+    CHECK(zl8::localTimeIso().size() >= 19);
+
+    TempDir tmp("session");
+    fs::path s1, s2;
+    std::string err;
+    CHECK(zl8::createSessionFolders(tmp.path, "Concerto", s1, err));
+    CHECK(zl8::createSessionFolders(tmp.path, "Concerto", s2, err));
+    CHECK(s1.filename() == "Concerto" && s2.filename() == "Concerto_2");
+    for (const char* sub : {"Audio", "Preset", "Configurazione"}) CHECK(fs::is_directory(s2 / sub));
+    CHECK(!zl8::createSessionFolders(tmp.path, "///", s2, err) || !s2.empty());
+
+    zl8::SessionInfo info;
+    info.name = "Concerto";
+    info.sampleRate = 48000;
+    info.format = zl8::SampleFormat::Pcm16;
+    info.sources = recSources();
+    info.files = {"Audio/01_In 1.wav"};
+    info.frames = 96000;
+    CHECK(zl8::writeSessionInfo(s1, info, err));
+    std::ifstream f(s1 / "InfoSessione.json");
+    const auto j = nlohmann::json::parse(f, nullptr, false);
+    CHECK(!j.is_discarded());
+    CHECK(j.value("format", "") == "ZoomL8Advanced.Session");
+    CHECK(j.value("sampleFormat", "") == "pcm16");
+    CHECK(std::fabs(j.value("durationSec", 0.0) - 2.0) < 1e-9);
+    CHECK(j["tracks"].size() == 4 && j["tracks"][2].value("source", "") == "master");
+    CHECK(j["tracks"][0].value("file", "") == "Audio/01_In 1.wav");
+}
+
+static void testRecordingFormats() {
+    using F = zl8::SampleFormat;
+    for (F fmt : {F::Pcm16, F::Pcm24, F::Pcm32, F::Float32}) {
+        TempDir tmp("rec");
+        OfflineRig rig(0);
+        setupRecMixer(rig);
+        std::string err;
+        auto& rec = rig.e.recorder();
+        CHECK(rec.start(tmp.path, recSources(), 48000, fmt, err));
+        CHECK(rec.active());
+        rig.run(40, recSig);
+        const auto st = rec.stop();
+        CHECK(!rec.active());
+        CHECK(st.state == zl8::Recorder::State::Idle);
+        CHECK(st.frames == 40u * 256u);
+        CHECK(st.droppedFrames == 0);
+        CHECK(st.tracks == 4);
+        const auto files = rec.files();
+        CHECK(files.size() == 4);
+        if (files.size() != 4) continue;
+        CHECK(files[0].filename() == "01_In 1.wav");
+        CHECK(files[1].filename() == "02_In_3.wav");
+        const float tol = fmt == F::Pcm16 ? 1.0f / 32767.0f + 1e-6f : fmt == F::Pcm24 ? 2e-7f : 1e-7f;
+        unsigned ch = 0, rate = 0, bits = 0;
+        // Ingressi: identici al segnale (a meno della quantizzazione).
+        for (unsigned t = 0; t < 2; ++t) {
+            const unsigned src = t == 0 ? 0 : 2;
+            auto d = readWav(files[t], ch, rate, bits);
+            CHECK(ch == 1 && rate == 48000 && bits == zl8::sampleFormatBits(fmt));
+            CHECK(d.size() == 40u * 256u);
+            float maxErr = 0;
+            for (size_t n = 0; n < d.size(); ++n) maxErr = std::max(maxErr, std::fabs(d[n] - recSig(src, n)));
+            CHECK(maxErr <= tol);
+        }
+        // Master: ingresso 3 a 0 dB con pan al centro, sullo stesso campione.
+        auto mst = readWav(files[2], ch, rate, bits);
+        CHECK(ch == 2 && mst.size() == 2u * 40u * 256u);
+        float errM = 0;
+        for (size_t n = 0; n < mst.size() / 2; ++n) {
+            const float x = 0.70710678f * recSig(2, n);
+            errM = std::max({errM, std::fabs(mst[2 * n] - x), std::fabs(mst[2 * n + 1] - x)});
+        }
+        CHECK(errM <= tol + 2e-6f);
+        // Monitor 1: ingresso 1, stesso allineamento.
+        auto mon = readWav(files[3], ch, rate, bits);
+        CHECK(ch == 2 && mon.size() == 2u * 40u * 256u);
+        float errMon = 0;
+        for (size_t n = 0; n < mon.size() / 2; ++n)
+            errMon = std::max(errMon, std::fabs(mon[2 * n] - 0.70710678f * recSig(0, n)));
+        CHECK(errMon <= tol + 2e-6f);
+    }
+}
+
+static void testRecordingPauseAndLimits() {
+    TempDir tmp("pause");
+    OfflineRig rig(0);
+    setupRecMixer(rig);
+    auto& rec = rig.e.recorder();
+    std::string err;
+    const std::vector<zl8::RecordSource> one{{zl8::TapKind::Input, 1, 1, "In2"}};
+    CHECK(rec.start(tmp.path, one, 48000, zl8::SampleFormat::Float32, err));
+    CHECK(!rec.start(tmp.path, one, 48000, zl8::SampleFormat::Float32, err));  // già in corso
+    rig.run(10, recSig);
+    rec.setPaused(true);
+    CHECK(rec.status().state == zl8::Recorder::State::Paused);
+    CHECK(rec.active());
+    rig.run(10, recSig);  // non registrato
+    rec.setPaused(false);
+    rig.run(10, recSig);
+    auto st = rec.stop();
+    CHECK(st.frames == 20u * 256u);
+    unsigned ch = 0, rate = 0, bits = 0;
+    auto d = readWav(rec.files()[0], ch, rate, bits);
+    CHECK(d.size() == 20u * 256u);
+    bool same = d.size() == 20u * 256u;
+    for (size_t n = 0; same && n < d.size(); ++n) {
+        const size_t src = n < 2560 ? n : n + 2560;  // salta il tratto in pausa
+        same = d[n] == recSig(1, src);
+    }
+    CHECK(same);
+
+    // Argomenti non validi.
+    CHECK(!rec.start(tmp.path, {}, 48000, zl8::SampleFormat::Pcm24, err));
+    CHECK(!rec.start(tmp.path, one, 1000, zl8::SampleFormat::Pcm24, err));
+    std::ofstream(tmp.path / "file").put('x');
+    CHECK(!rec.start(tmp.path / "file", one, 48000, zl8::SampleFormat::Pcm24, err));
+    CHECK(!err.empty());
+    CHECK(!rec.active());
+
+    // Sorgente mancante (ingresso oltre quelli del dispositivo): silenzio, non errore.
+    const std::vector<zl8::RecordSource> missing{{zl8::TapKind::Input, 20, 1, "X"}, {zl8::TapKind::Input, 3, 1, "In4"}};
+    CHECK(rec.start(tmp.path / "m", missing, 48000, zl8::SampleFormat::Pcm24, err));
+    rig.run(4, recSig);
+    rec.stop();
+    d = readWav(rec.files()[0], ch, rate, bits);
+    CHECK(d.size() == 1024 && *std::max_element(d.begin(), d.end()) == 0.0f);
+
+    // Coda: frames registrati + scartati = frames catturati, tracce sempre lunghe uguali.
+    // (Qui il motore gira molto più veloce del tempo reale.)
+    TempDir big("burst");
+    std::vector<zl8::RecordSource> many;
+    for (unsigned c = 0; c < 12; ++c) many.push_back({zl8::TapKind::Input, c, 1, "In" + std::to_string(c + 1)});
+    CHECK(rec.start(big.path, many, 48000, zl8::SampleFormat::Pcm24, err));
+    rig.run(1500, recSig);  // 8 s di audio
+    st = rec.stop();
+    CHECK(st.frames + st.droppedFrames == 1500u * 256u);
+    CHECK(st.droppedFrames % 256 == 0);
+    size_t len0 = 0;
+    bool equal = true;
+    for (size_t t = 0; t < rec.files().size(); ++t) {
+        auto x = readWav(rec.files()[t], ch, rate, bits);
+        if (t == 0) len0 = x.size();
+        equal = equal && x.size() == len0;
+    }
+    CHECK(equal && len0 == st.frames);
+}
+
+static void testRecordingNoAllocation() {
+    TempDir tmp("alloc");
+    OfflineRig rig(0);
+    setupRecMixer(rig);
+    auto& rec = rig.e.recorder();
+    std::string err;
+    CHECK(rec.start(tmp.path, recSources(), 48000, zl8::SampleFormat::Pcm24, err));
+    rig.run(2, recSig);
+    g_allocs = 0;
+    g_countAllocs = true;
+    // Solo il thread audio deve non allocare: il thread di scrittura (che
+    // converte e scrive) è escluso perché lavora su buffer preallocati.
+    for (int i = 0; i < 100; ++i) {
+        rig.e.process(rig.in.data(), rig.out.data(), rig.frames, false, false);
+    }
+    g_countAllocs = false;
+    CHECK(g_allocs.load() == 0);
+    rec.stop();
+}
+
+static void testRecordingConfig() {
+    zl8::AppConfig cfg;
+    cfg.recording.format = zl8::SampleFormat::Float32;
+    cfg.recording.monitors = true;
+    cfg.recording.inputs = false;
+    TempDir tmp("reccfg");
+    std::string err;
+    CHECK(zl8::saveConfig(tmp.path / "c.json", cfg, err));
+    zl8::AppConfig back;
+    auto r = zl8::loadConfig(tmp.path / "c.json", back);
+    CHECK(r.ok && r.warnings.empty());
+    CHECK(back.recording.format == zl8::SampleFormat::Float32);
+    CHECK(back.recording.monitors && !back.recording.inputs && back.recording.master);
+    std::ofstream(tmp.path / "bad.json") << R"({"format":"ZoomL8Advanced.Config","version":1,"recording":{"format":"mp3"}})";
+    r = zl8::loadConfig(tmp.path / "bad.json", back);
+    CHECK(r.ok && !r.warnings.empty() && back.recording.format == zl8::SampleFormat::Pcm24);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
         zl8::AppConfig cfg;
@@ -1537,6 +1785,11 @@ int main(int argc, char** argv) {
     testEngineMonitors();
     testAntiLarsen();
     testNoAllocationInProcess();
+    testSessionHelpers();
+    testRecordingFormats();
+    testRecordingPauseAndLimits();
+    testRecordingNoAllocation();
+    testRecordingConfig();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;

@@ -10,6 +10,8 @@
 // (20 bande per uscita, grafico con curva e spettro dell'uscita).
 // Fase 4: schermata SPECTRUM (un analizzatore per ingresso, FFT, media, peak
 // hold, freeze, attivazione per canale, vista singola o a griglia).
+// Fase 7: schermata RECORDING (REC/PAUSA/STOP, sessioni, formato, tracce,
+// spazio libero, meter).
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
@@ -21,6 +23,7 @@
 #include <FL/Fl_Group.H>
 #include <FL/Fl_Input.H>
 #include <FL/Fl_Light_Button.H>
+#include <FL/Fl_Native_File_Chooser.H>
 #include <FL/Fl_Scroll.H>
 #include <FL/Fl_Tabs.H>
 #include <FL/Fl_Value_Input.H>
@@ -54,7 +57,7 @@ constexpr ScreenInfo kScreens[] = {
     {"MONITOR 1-4", 5, "Quattro mix monitor indipendenti dal Master e matrice di routing."},
     {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor e anti-Larsen (Fase 6)."},
     {"BACKING TRACK", 8, "Lettore basi stereo e multitraccia, click e metronomo."},
-    {"RECORDING", 7, "Registrazione multitraccia WAV sul computer."},
+    {"RECORDING", 7, "Registrazione multitraccia WAV sincronizzata, con sessioni."},
     {"SONG PROFILES", 9, "Profili per brano: salvataggio e richiamo di tutte le impostazioni."},
     {"SCENES", 9, "Scene all'interno di ogni brano (intro, strofa, ritornello...)."},
     {"SETLIST", 9, "Scalette, navigazione NEXT/PREVIOUS e precaricamento."},
@@ -134,6 +137,7 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
                       : sc == Screen::Spectrum  ? buildSpectrum(0, cy, W, ch)
                       : sc == Screen::Monitor   ? buildMonitor(0, cy, W, ch)
                       : sc == Screen::Equalizer ? buildEqualizer(0, cy, W, ch)
+                      : sc == Screen::Recording ? buildRecording(0, cy, W, ch)
                                                 : buildScreen(sc, 0, cy, W, ch);
     }
     tabs_->end();
@@ -165,6 +169,16 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
 MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
+    if (recording_) {
+        // Chiusura dell'app: i file e InfoSessione.json vengono completati.
+        recording_ = false;
+        const auto st = engine_.recorder().stop();
+        recInfo_.stopped = localTimeIso();
+        recInfo_.frames = st.frames;
+        recInfo_.droppedFrames = st.droppedFrames;
+        std::string err;
+        writeSessionInfo(recSessionDir_, recInfo_, err);
+    }
     saveMixerState();
 }
 
@@ -640,6 +654,8 @@ void MainWindow::readSettingsControls() {
 }
 
 void MainWindow::startEngine() {
+    // Un riavvio del motore chiude prima una registrazione in corso.
+    if (recording_) stopRecording("Motore audio riavviato.");
     if (!apiNames_.empty()) readSettingsControls();
     toneBtn_->value(0);
     std::string err;
@@ -674,6 +690,13 @@ void MainWindow::syncChannelLists() {
     for (unsigned c = 0; c < nOut; ++c) out.push_back(engine_.outputChannelName(c));
     inMeters_->setChannels(in);
     outMeters_->setChannels(out);
+    {
+        auto recNames = in;
+        recNames.push_back("MIX L");  // Master del software, non gli ingressi MASTER dello L-8
+        recNames.push_back("MIX R");
+        recMeterIn_ = nIn;
+        recMeters_->setChannels(recNames);
+    }
     // Le scelte precedenti restano (limitate ai canali del nuovo dispositivo).
     fillChoice(toneOut_, out, toneOut_->value());
     fillChoice(latOut_, out, latOut_->value());
@@ -699,6 +722,7 @@ void MainWindow::onTimer() {
         inMeters_->update(c, m.peak, m.rms, m.clip, dt);
         if (c < strips_.size()) strips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
         if (c < monStrips_.size()) monStrips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
+        if (c < recMeterIn_) recMeters_->update(c, m.peak, m.rms, m.clip, dt);
     }
     for (unsigned c = 0; c < meterOut_; ++c) {
         auto m = engine_.readOutputMeter(c);
@@ -707,6 +731,8 @@ void MainWindow::onTimer() {
     for (unsigned side = 0; side < 2 && masterMeter_; ++side) {
         auto m = engine_.readMasterMeter(side);
         masterMeter_->update(side, m.peak, m.rms, m.clip, dt);
+        if (recMeters_ && recMeterIn_ + side < recMeters_->channels())
+            recMeters_->update(recMeterIn_ + side, m.peak, m.rms, m.clip, dt);
     }
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Settings)]) {
         inMeters_->redraw();
@@ -726,6 +752,7 @@ void MainWindow::onTimer() {
         monMeter_->redraw();
     }
     updateAntiLarsen();
+    updateRecording();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
         eqGraph_->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
         if (engine_.analyzer().read(kMonitorSourceBase + eqSel_, specFrame_)) eqGraph_->setFrame(specFrame_);
@@ -1665,6 +1692,347 @@ void MainWindow::setStatus(const std::string& text) {
     statusText_ = "  " + text;
     status_->label(statusText_.c_str());
     status_->redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Schermata RECORDING (Fase 7)
+// ---------------------------------------------------------------------------
+namespace {
+constexpr SampleFormat kRecFormats[] = {SampleFormat::Pcm16, SampleFormat::Pcm24, SampleFormat::Pcm32,
+                                        SampleFormat::Float32};
+
+std::string hms(double sec) {
+    const auto t = static_cast<long long>(std::max(0.0, sec));
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%02lld:%02lld:%02lld", t / 3600, (t / 60) % 60, t % 60);
+    return buf;
+}
+
+std::string sizeText(double bytes) {
+    char buf[32];
+    if (bytes >= 1e9) std::snprintf(buf, sizeof buf, "%.1f GB", bytes / 1e9);
+    else std::snprintf(buf, sizeof buf, "%.0f MB", bytes / 1e6);
+    return buf;
+}
+
+// Copia un file se esiste; errori raccolti in 'warn'.
+void copyIfExists(const std::filesystem::path& from, const std::filesystem::path& to, std::string& warn) {
+    std::error_code ec;
+    if (!std::filesystem::exists(from, ec)) return;
+    std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) warn += " " + from.filename().string() + " non copiato (" + ec.message() + ").";
+}
+} // namespace
+
+Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Recording)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    recRoot_ = paths_.recordings;
+
+    const int lx = x + 30;
+    sectionTitle(lx, y + 12, 600, "TRASPORTO");
+    recBtn_ = new LitButton(lx, y + 42, 130, 56, "@circle  REC", fl_rgb_color(225, 40, 40));
+    recBtn_->labelsize(18);
+    recBtn_->tooltip("Avvia la registrazione di tutte le tracce scelte, sincronizzate sullo stesso campione");
+    recBtn_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (self->recording_) self->recBtn_->value(1);  // già in corso: si ferma con STOP
+        else self->startRecording();
+    }, this);
+    recPause_ = new LitButton(lx + 140, y + 42, 110, 56, "@||  PAUSA", fl_rgb_color(240, 200, 40));
+    recPause_->labelsize(16);
+    recPause_->tooltip("Sospende tutte le tracce insieme; alla ripresa continuano negli stessi file");
+    recPause_->callback([](Fl_Widget* wd, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (!self->recording_) {
+            static_cast<LitButton*>(wd)->value(0);
+            return;
+        }
+        self->engine_.recorder().setPaused(static_cast<LitButton*>(wd)->value() != 0);
+    }, this);
+    recStop_ = new Fl_Button(lx + 260, y + 42, 110, 56, "@square  STOP");
+    recStop_->labelsize(16);
+    recStop_->labelfont(FL_HELVETICA_BOLD);
+    recStop_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->stopRecording(); }, this);
+    recTime_ = new Fl_Box(lx + 380, y + 42, 220, 56, "00:00:00");
+    recTime_->box(FL_FLAT_BOX);
+    recTime_->color(fl_rgb_color(18, 18, 20));
+    recTime_->labelcolor(fl_rgb_color(235, 235, 235));
+    recTime_->labelfont(FL_COURIER_BOLD);
+    recTime_->labelsize(34);
+
+    sectionTitle(lx, y + 112, 600, "SESSIONE");
+    recName_ = new Fl_Input(lx + 130, y + 142, 470, 30, "Nome");
+    recName_->value(defaultSessionName().c_str());
+    recName_->tooltip("Nome della cartella della sessione. Se esiste già si aggiunge _2, _3...");
+    auto* newName = new Fl_Button(lx + 130, y + 176, 150, 26, "Nome con data/ora");
+    newName->labelsize(12);
+    newName->callback([](Fl_Widget*, void* d) {
+        static_cast<MainWindow*>(d)->recName_->value(defaultSessionName().c_str());
+    }, this);
+    recFolder_ = new Fl_Box(lx + 130, y + 210, 470, 30);
+    recFolder_->box(FL_DOWN_BOX);
+    recFolder_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+    recFolder_->labelsize(12);
+    auto* fl = new Fl_Box(lx, y + 210, 125, 30, "Cartella");
+    fl->align(FL_ALIGN_INSIDE | FL_ALIGN_RIGHT);
+    recFolderBtn_ = new Fl_Button(lx + 130, y + 244, 150, 26, "Cambia cartella...");
+    recFolderBtn_->labelsize(12);
+    recFolderBtn_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        Fl_Native_File_Chooser fc;
+        fc.title("Cartella delle registrazioni");
+        fc.type(Fl_Native_File_Chooser::BROWSE_DIRECTORY);
+        fc.directory(self->recRoot_.string().c_str());
+        if (fc.show() != 0 || !fc.filename() || !*fc.filename()) return;
+        self->recRoot_ = std::filesystem::path(fc.filename());
+        self->cfg_.paths.recordings = self->recRoot_.string();
+        std::string err;
+        if (!saveConfig(self->paths_.userConfig, self->cfg_, err)) self->setStatus("Cartella non salvata: " + err);
+        self->recFreeKnown_ = false;
+        self->recSpaceAt_ = {};
+        self->refreshRecordingControls();
+    }, this);
+
+    sectionTitle(lx, y + 284, 600, "FORMATO E TRACCE");
+    recFormat_ = new Fl_Choice(lx + 130, y + 314, 200, 30, "Formato WAV");
+    for (const char* t : {"16 bit PCM", "24 bit PCM", "32 bit PCM", "32 bit float"}) recFormat_->add(t);
+    recFormat_->value(0);
+    for (size_t i = 0; i < std::size(kRecFormats); ++i)
+        if (kRecFormats[i] == cfg_.recording.format) recFormat_->value(static_cast<int>(i));
+    recInputs_ = new Fl_Check_Button(lx + 130, y + 352, 470, 26, "Ingressi (una traccia mono per ingresso)");
+    recMaster_ = new Fl_Check_Button(lx + 130, y + 380, 470, 26, "Mix Master del programma (stereo, dopo il fader, prima del limiter)");
+    recMonitors_ = new Fl_Check_Button(lx + 130, y + 408, 470, 26, "Mix monitor 1-4 (stereo, dopo EQ e fader)");
+    recBacking_ = new Fl_Check_Button(lx + 130, y + 436, 470, 26, "Basi (Fase 8)");
+    recClick_ = new Fl_Check_Button(lx + 130, y + 464, 470, 26, "Click (Fase 8)");
+    recInputs_->value(cfg_.recording.inputs);
+    recMaster_->value(cfg_.recording.master);
+    recMonitors_->value(cfg_.recording.monitors);
+    recBacking_->value(cfg_.recording.backing);
+    recClick_->value(cfg_.recording.click);
+    // Le basi e il click esistono dalla Fase 8.
+    recBacking_->deactivate();
+    recClick_->deactivate();
+    auto saveRec = [](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        auto& r = self->cfg_.recording;
+        r.format = kRecFormats[std::clamp(self->recFormat_->value(), 0, 3)];
+        r.inputs = self->recInputs_->value() != 0;
+        r.master = self->recMaster_->value() != 0;
+        r.monitors = self->recMonitors_->value() != 0;
+        r.backing = self->recBacking_->value() != 0;
+        r.click = self->recClick_->value() != 0;
+        std::string err;
+        if (!saveConfig(self->paths_.userConfig, self->cfg_, err)) self->setStatus("Impostazioni non salvate: " + err);
+        self->refreshRecordingControls();
+    };
+    for (Fl_Widget* wd : std::initializer_list<Fl_Widget*>{recFormat_, recInputs_, recMaster_, recMonitors_, recBacking_, recClick_})
+        wd->callback(saveRec, this);
+
+    recInfoBox_ = new Fl_Box(lx, y + 500, 600, std::max(120, h - 510));
+    recInfoBox_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    recInfoBox_->labelfont(FL_COURIER);
+    recInfoBox_->labelsize(13);
+
+    const int mx = lx + 640, mw = std::max(200, w - (mx - x) - 30);
+    sectionTitle(mx, y + 12, mw, "LIVELLI (INGRESSI E MIX MASTER)");
+    recMeters_ = new LevelMeterBank(mx, y + 42, mw, std::max(200, h - 60));
+    g->resizable(recMeters_);
+    g->end();
+    refreshRecordingControls();
+    return g;
+}
+
+std::vector<RecordSource> MainWindow::recordingSources() const {
+    std::vector<RecordSource> v;
+    const auto& r = cfg_.recording;
+    if (r.inputs) {
+        const unsigned n = engine_.inputChannels();
+        for (unsigned c = 0; c < n; ++c) {
+            // Nome dato dall'utente nel MIXER, altrimenti quello del dispositivo.
+            std::string name = c < mixer_.size() && !mixer_.channel(c).name.empty() ? mixer_.channel(c).name
+                                                                                    : engine_.inputChannelName(c);
+            v.push_back({TapKind::Input, c, 1, name});
+        }
+    }
+    if (r.master) v.push_back({TapKind::Master, 0, 2, "Mix Master"});
+    if (r.monitors)
+        for (unsigned b = 0; b < kMonitorBuses; ++b) v.push_back({TapKind::Monitor, b, 2, mixer_.monitor(b).name});
+    return v;
+}
+
+void MainWindow::startRecording() {
+    recBtn_->value(0);
+    if (recording_) return;
+    if (!engine_.isActive()) {
+        setStatus("Registrazione non avviata: il motore audio è fermo (SETTINGS > Avvia)");
+        return;
+    }
+    const auto sources = recordingSources();
+    if (sources.empty()) {
+        setStatus("Registrazione non avviata: nessuna traccia scelta");
+        return;
+    }
+    std::string name = sanitizeSessionName(recName_->value());
+    if (name.empty()) name = defaultSessionName();
+    std::string err;
+    std::filesystem::path dir;
+    if (!createSessionFolders(recRoot_, name, dir, err)) {
+        setStatus("Registrazione non avviata: " + err);
+        return;
+    }
+    // Configurazione e preset correnti salvati con la sessione.
+    std::string warn;
+    saveMixerState();
+    copyIfExists(paths_.userConfig, dir / "Configurazione" / "user.json", warn);
+    copyIfExists(paths_.root / "config" / "mixer.json", dir / "Configurazione" / "mixer.json", warn);
+    {
+        std::error_code ec;
+        const auto presets = paths_.profiles / "Monitor";
+        if (std::filesystem::is_directory(presets, ec)) {
+            std::filesystem::create_directories(dir / "Preset" / "Monitor", ec);
+            for (std::filesystem::directory_iterator it(presets, ec), end; !ec && it != end; it.increment(ec))
+                if (it->path().extension() == ".json")
+                    copyIfExists(it->path(), dir / "Preset" / "Monitor" / it->path().filename(), warn);
+        }
+    }
+
+    const auto st = engine_.status();
+    const auto fmt = cfg_.recording.format;
+    if (!engine_.recorder().start(dir / "Audio", sources, st.sampleRate, fmt, err)) {
+        setStatus("Registrazione non avviata: " + err);
+        return;
+    }
+    recording_ = true;
+    recSessionDir_ = dir;
+    recInfo_ = SessionInfo{};
+    recInfo_.name = dir.filename().string();
+    recInfo_.started = localTimeIso();
+    recInfo_.sampleRate = st.sampleRate;
+    recInfo_.format = fmt;
+    recInfo_.sources = sources;
+    recInfo_.device = st.api + " | " + st.inputDevice;
+    for (const auto& f : engine_.recorder().files())
+        recInfo_.files.push_back((std::filesystem::path("Audio") / f.filename()).generic_string());
+    if (!writeSessionInfo(dir, recInfo_, err)) warn += " " + err;
+    recBtn_->value(1);
+    recPause_->value(0);
+    refreshRecordingControls();
+    setStatus("Registrazione in corso: " + std::to_string(sources.size()) + " tracce in " + dir.string() +
+              (warn.empty() ? "" : "  | Attenzione:" + warn));
+}
+
+void MainWindow::stopRecording(const char* reason) {
+    if (!recording_) return;
+    const auto st = engine_.recorder().stop();
+    recording_ = false;
+    recInfo_.stopped = localTimeIso();
+    recInfo_.frames = st.frames;
+    recInfo_.droppedFrames = st.droppedFrames;
+    std::string err;
+    const bool infoOk = writeSessionInfo(recSessionDir_, recInfo_, err);
+    recBtn_->value(0);
+    recPause_->value(0);
+    recName_->value(defaultSessionName().c_str());
+    refreshRecordingControls();
+    std::string msg = st.state == Recorder::State::Error ? "Registrazione interrotta: " + st.error
+                                                         : "Registrazione salvata";
+    msg += " (" + hms(st.sampleRate ? static_cast<double>(st.frames) / st.sampleRate : 0.0) + ", " +
+           std::to_string(st.tracks) + " file) in " + recSessionDir_.string();
+    if (st.droppedFrames)
+        msg += "  | ATTENZIONE: " + std::to_string(st.droppedFrames) + " campioni persi (disco troppo lento)";
+    if (!infoOk) msg += "  | " + err;
+    if (reason) msg = std::string(reason) + " " + msg;
+    setStatus(msg);
+    if (st.state == Recorder::State::Error) fl_alert("%s", msg.c_str());
+}
+
+void MainWindow::refreshRecordingControls() {
+    recFolderText_ = recRoot_.string();
+    recFolder_->label(recFolderText_.c_str());
+    for (Fl_Widget* wd : std::initializer_list<Fl_Widget*>{recName_, recFolderBtn_, recFormat_, recInputs_, recMaster_, recMonitors_}) {
+        if (recording_) wd->deactivate();
+        else wd->activate();
+    }
+    redraw();
+}
+
+// Thread GUI, a ogni tick.
+void MainWindow::updateRecording() {
+    auto& rec = engine_.recorder();
+    const auto st = rec.status();
+    if (recording_ && st.state == Recorder::State::Error) {
+        stopRecording();  // errore di scrittura: chiude i file validi fin qui e avvisa
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= recSpaceAt_) {
+        recSpaceAt_ = now + std::chrono::seconds(1);
+        // La cartella potrebbe non esistere ancora: si misura il primo genitore esistente.
+        std::error_code ec;
+        auto p = recRoot_;
+        while (!p.empty() && !std::filesystem::exists(p, ec) && p.has_parent_path() && p.parent_path() != p)
+            p = p.parent_path();
+        const auto sp = std::filesystem::space(p.empty() ? std::filesystem::path(".") : p, ec);
+        recFreeKnown_ = !ec;
+        recFreeBytes_ = ec ? 0 : sp.available;
+    }
+    if (tabs_->value() != screens_[static_cast<size_t>(Screen::Recording)]) return;
+
+    const double secs = st.sampleRate ? static_cast<double>(st.frames) / st.sampleRate : 0.0;
+    const std::string t = hms(recording_ ? secs : 0.0);
+    if (t != recTimeText_) {
+        recTimeText_ = t;
+        recTime_->label(recTimeText_.c_str());
+        recTime_->redraw();
+    }
+    // REC lampeggia in pausa.
+    if (recording_ && st.state == Recorder::State::Paused) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        recBtn_->value((ms / 500) % 2 == 0);
+    } else {
+        recBtn_->value(recording_);
+    }
+    recBtn_->redraw();
+
+    // Riepilogo: tracce, occupazione, autonomia del disco.
+    const auto sources = recording_ ? recInfo_.sources : recordingSources();
+    unsigned channels = 0;
+    for (const auto& s : sources) channels += s.channels;
+    const unsigned rate = engine_.isActive() ? engine_.status().sampleRate : cfg_.audio.sampleRate;
+    const double bytesPerSec = static_cast<double>(channels) * rate * sampleFormatBits(cfg_.recording.format) / 8.0;
+    std::string text;
+    text += "Stato        : ";
+    text += !recording_ ? (engine_.isActive() ? "pronto" : "motore audio fermo")
+            : st.state == Recorder::State::Paused ? "IN PAUSA"
+                                                  : "IN REGISTRAZIONE";
+    text += "\nTracce       : " + std::to_string(sources.size()) + " file, " + std::to_string(channels) + " canali";
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "\nOccupazione  : %.1f MB al minuto (%u Hz)", bytesPerSec * 60.0 / 1e6, rate);
+    text += buf;
+    if (recFreeKnown_) {
+        text += "\nSpazio libero: " + sizeText(static_cast<double>(recFreeBytes_));
+        if (bytesPerSec > 0) text += "  (circa " + hms(static_cast<double>(recFreeBytes_) / bytesPerSec) + " di registrazione)";
+        if (recFreeBytes_ < 2e9) text += "\n               ATTENZIONE: meno di 2 GB liberi";
+    } else {
+        text += "\nSpazio libero: non disponibile";
+    }
+    if (recording_) {
+        text += "\nScritti      : " + sizeText(static_cast<double>(st.bytesWritten));
+        text += "\nCampioni persi: " + std::to_string(st.droppedFrames) +
+                (st.droppedFrames ? "  (disco troppo lento: tracce comunque allineate)" : "");
+        text += "\nSessione     : " + recSessionDir_.string();
+    } else {
+        text += "\nLe tracce partono, vanno in pausa e si fermano sullo stesso campione.";
+        text += "\nOgni sessione: Audio/ (WAV), Preset/, Configurazione/, InfoSessione.json";
+    }
+    if (text != recInfoText_) {
+        recInfoText_ = text;
+        recInfoBox_->label(recInfoText_.c_str());
+        recInfoBox_->redraw();
+    }
+    recMeters_->redraw();
 }
 
 } // namespace zl8::gui

@@ -232,6 +232,10 @@ struct AudioEngine::Impl {
     std::array<AtomicMeter, kMonitorBuses * 2> monMeters;
     float rmsCoef = 0.999f;
 
+    // Registratore (Fase 7): riceve ingressi, Master e bus monitor.
+    Recorder recorder;
+    std::array<const float*, kMaxChannels> inPtrs{};
+
     // Tono di prova
     std::atomic<float> toneFreq{1000.0f};
     std::atomic<float> toneGain{0.1f};
@@ -525,6 +529,22 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
                     m.monStartR[b][c] = m.monTarget.bus[b].gainR[c];
                 }
         }
+    }
+
+    // 2c. Registrazione: stessi buffer, nello stesso callback (tracce allineate).
+    if (m.recorder.active()) {
+        RecordTaps taps;
+        const unsigned nTap = std::min(nIn, kMaxChannels);
+        for (unsigned c = 0; c < nTap; ++c) m.inPtrs[c] = in + static_cast<size_t>(c) * frames;
+        taps.inputs = m.inPtrs.data();
+        taps.inputCount = nTap;
+        taps.masterL = mL;
+        taps.masterR = mR;
+        for (unsigned b = 0; b < kMonitorBuses; ++b) {
+            taps.monitorL[b] = m.monBuf.data() + (static_cast<size_t>(b) * 2) * m.maxFrames;
+            taps.monitorR[b] = taps.monitorL[b] + m.maxFrames;
+        }
+        m.recorder.capture(taps, frames);
     }
 
     // 3. Uscite: Master e bus monitor sulle uscite scelte (si sommano se
@@ -879,6 +899,7 @@ void AudioEngine::stop() {
     if (m.watchdog.joinable()) m.watchdog.join();
     if (m.demoThread.joinable()) m.demoThread.join();
     m.analyzer.stopThread();
+    if (m.recorder.active()) m.recorder.stop();
 
     std::lock_guard<std::mutex> lk(m.control);
     m.wantRunning = false;
@@ -973,6 +994,8 @@ void AudioEngine::resetClips() {
 void AudioEngine::setMixer(const MixerSnapshot& snapshot) {
     impl_->mixerIn.write(snapshot);
 }
+
+Recorder& AudioEngine::recorder() { return impl_->recorder; }
 
 SpectrumAnalyzer& AudioEngine::analyzer() { return impl_->analyzer; }
 

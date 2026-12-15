@@ -55,7 +55,7 @@ fisiche vengono mandati (mappa uscite in SETTINGS).
 | H6 | In modalità A il canale USB (CH7/CH8) può essere **alzato solo in un mix** A/B/C e abbassato nel Master | Prova manuale sui fader in modalità MIX | Modalità A ridotta a 1 mix software |
 | H7 | **Latenza** andata/ritorno accettabile per i monitor (obiettivo < 10 ms a 48 kHz, buffer 64–128) | Misura loopback nel diagnostico Fase 2 | Buffer più grandi o monitor diretti hardware |
 | H8 | In modalità B i due dispositivi derivano di poco (ppm) e basta un **ricampionatore adattivo** leggero | Misura della deriva per 30 minuti | Consigliare interfaccia unica (modalità C) o clock sincronizzato |
-| H9 | **libsndfile ≥ 1.1** su Windows e Linux legge MP3 (oltre a WAV/AIFF/FLAC/OGG), così basta una sola libreria | Test di decodifica in Fase 8 | Aggiungere un decoder MP3 leggero (es. minimp3 / dr_mp3) |
+| H9 | ~~libsndfile per tutti i formati~~ **Chiusa in Fase 7**: si usano dr_libs (WAV/FLAC/MP3) e stb_vorbis (OGG), file singoli senza vcpkg | – | – |
 | H10 | **RtAudio** con ASIO su Windows e ALSA/PulseAudio/JACK su Linux copre tutti i casi; PipeWire tramite i suoi strati compatibili PulseAudio/JACK | Strumento diagnostico Fase 2 | Backend aggiuntivo |
 
 **Decisioni prese (14/12/2026):**
@@ -231,15 +231,46 @@ CMake aggiornato, istruzioni, test e documentazione.
   persistenza viene visto solo dopo. La modalità automatica va usata con limiti
   prudenti e il controllo dei volumi resta al fonico.
 
-### Fase 7 – Registrazione
-- Dipendenza: **libsndfile**.
-- WAV 16/24/32 bit PCM e 32 bit float; ingressi, Master, monitor, basi, click.
-- Thread di scrittura dedicato con ring buffer per traccia, sincronizzazione
-  per campione, REC/STOP/PAUSE, contatore, spazio libero, struttura cartelle sessione.
-- Test: registrazione di segnale noto e confronto campione per campione.
+### Fase 7 – Registrazione ✅ (da provare con il sistema reale)
+- Dipendenza: **dr_libs** (dr_wav, file singoli in C, FetchContent) al posto
+  di libsndfile: nessun vcpkg su Windows e nessun pacchetto di sistema su
+  Linux (H9 risolta così; la decodifica delle basi usa dr_flac/dr_mp3 e
+  stb_vorbis nella Fase 8).
+- WAV 16/24/32 bit PCM e 32 bit float (saturazione, senza dither). Sorgenti:
+  ogni ingresso (mono), Mix Master del programma (stereo, dopo il fader e
+  prima del limiter), i 4 mix monitor (stereo, dopo EQ e fader). Basi e click
+  si aggiungono nella Fase 8 (stesso meccanismo, `TapKind::Virtual`).
+- Sincronizzazione per costruzione: il callback copia i campioni di tutte le
+  tracce, interlacciati, in **una sola** coda lock-free (4 s). Se il disco
+  rallenta e la coda è piena, il blocco viene scartato per tutte le tracce
+  insieme (contato e mostrato come "campioni persi"): le tracce restano
+  allineate fra loro. Il thread di scrittura svuota la coda ogni 50 ms,
+  separa le tracce, converte e scrive. Nel callback nessuna allocazione,
+  nessun lock, nessun I/O e nessuna notifica.
+- Schermata **RECORDING**: REC / PAUSA / STOP, contatore, nome della
+  sessione, cartella (salvata in `user.json`), formato, tracce, MB al minuto,
+  spazio libero e autonomia stimata, campioni persi, meter.
+- Sessione: `Nome/Audio/NN_Traccia.wav`, `Preset/Monitor/*.json`,
+  `Configurazione/user.json` e `mixer.json` (copie al momento del REC),
+  `InfoSessione.json` (inizio, fine, formato, dispositivo, durata, tracce e
+  file). Una cartella esistente non viene mai sovrascritta (`Nome_2`...).
+  Un riavvio del motore o la chiusura del programma chiudono i file in modo
+  corretto; un errore di scrittura (disco pieno) ferma la registrazione e
+  lascia validi i file fino a quel punto.
+- Test: registrazione di segnali noti nei 4 formati riletti e confrontati
+  campione per campione; tracce allineate (stesso campione su ingresso,
+  Master e monitor); pausa; sorgente mancante; argomenti non validi; coda
+  piena (registrati + persi = catturati, tracce di uguale lunghezza);
+  nessuna allocazione nel callback con il registratore attivo; sessioni,
+  nomi e InfoSessione.json; configurazione.
+- **Limiti**: i WAV classici sono limitati a 4 GB per file (circa 8 ore per
+  una traccia mono a 48 kHz/24 bit, 4 ore per una stereo): raggiunto il
+  limite la registrazione si ferma con un avviso e i file restano validi.
+  La coda copre 4 s di blocco del disco; oltre, i campioni persi sono
+  segnalati. Lo spazio libero è una stima del sistema operativo.
 
 ### Fase 8 – Backing Track
-- Decodifica WAV/AIFF/FLAC/MP3/OGG (libsndfile, vedi H9) in thread dedicato.
+- Decodifica WAV/AIFF (dr_wav), FLAC (dr_flac), MP3 (dr_mp3), OGG (stb_vorbis) in thread dedicato.
 - Player stereo come ingresso virtuale; player multitraccia sincronizzato;
   loop, punti inizio/fine, forma d'onda.
 - Click interno (BPM, metrica, accenti) e routing per monitor.
@@ -269,7 +300,7 @@ CMake aggiornato, istruzioni, test e documentazione.
 | nlohmann/json 3.12 | 1 | JSON | FetchContent (header-only) |
 | RtAudio 6 | 2 | Audio I/O | FetchContent |
 | KissFFT 131.2.0 | 4 | FFT | FetchContent (solo i sorgenti C) |
-| libsndfile ≥ 1.1 | 7 | WAV, decodifica basi | Linux: pacchetto di sistema; Windows: vcpkg o FetchContent (da decidere in Fase 7) |
+| dr_libs (dr_wav) | 7 | Scrittura e lettura WAV | FetchContent (file singoli, commit fissato) |
 
 ## Fonti
 - [Manuale operativo Zoom L-8 (PDF)](https://www.adorama.com/col/productManuals/ZOZL8D.pdf)
