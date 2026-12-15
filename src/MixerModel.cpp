@@ -128,6 +128,19 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg) {
             cfg.updates.repository.clear();
         }
     }
+    {
+        auto& rm = cfg.remote;
+        if (rm.port < 1024 || rm.port > 65535) {
+            fixes.push_back("remote.port fuori range (1024..65535), uso 8080");
+            rm.port = 8080;
+        }
+        const bool digits = std::all_of(rm.pin.begin(), rm.pin.end(), [](char c) { return c >= '0' && c <= '9'; });
+        if (!rm.pin.empty() && (!digits || rm.pin.size() < 4 || rm.pin.size() > 8)) {
+            fixes.push_back("remote.pin deve avere da 4 a 8 cifre: codice tolto, server non avviato");
+            rm.pin.clear();
+            rm.enabled = false;  // mai un server aperto a tutti per un PIN scritto male
+        }
+    }
     auto& lv = cfg.live;
     if (lv.transitionMs != 50 && lv.transitionMs != 100 && lv.transitionMs != 250 && lv.transitionMs != 500) {
         fixes.push_back("live.transitionMs deve essere 50, 100, 250 o 500: uso 100");
@@ -236,6 +249,11 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         readField(*it, "checkAtStartup", cfg.updates.checkAtStartup, r.warnings, "updates");
         readField(*it, "repository", cfg.updates.repository, r.warnings, "updates");
     }
+    if (auto it = j.find("remote"); it != j.end() && it->is_object()) {
+        readField(*it, "enabled", cfg.remote.enabled, r.warnings, "remote");
+        readField(*it, "port", cfg.remote.port, r.warnings, "remote");
+        readField(*it, "pin", cfg.remote.pin, r.warnings, "remote");
+    }
     if (auto it = j.find("live"); it != j.end() && it->is_object()) {
         readField(*it, "transitionMs", cfg.live.transitionMs, r.warnings, "live");
         readField(*it, "autosave", cfg.live.autosave, r.warnings, "live");
@@ -304,6 +322,7 @@ std::string configToJson(const AppConfig& cfg) {
           {"followPlayer", cfg.click.followPlayer},
           {"offsetSec", cfg.click.offsetSec}}},
         {"updates", {{"checkAtStartup", cfg.updates.checkAtStartup}, {"repository", cfg.updates.repository}}},
+        {"remote", {{"enabled", cfg.remote.enabled}, {"port", cfg.remote.port}, {"pin", cfg.remote.pin}}},
         {"live",
          {{"transitionMs", cfg.live.transitionMs},
           {"autosave", cfg.live.autosave},

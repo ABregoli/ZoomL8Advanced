@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.11.0
+    VERSION 0.12.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -116,10 +116,24 @@ FetchContent_Declare(stb
     GIT_TAG        21866938dc8288aec83f31bb02e655a0d3847cd7
     SOURCE_SUBDIR  zl8-no-cmake)
 
+# --- cpp-httplib (controllo remoto via web; licenza MIT, solo header) -------
+FetchContent_Declare(httplib
+    GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
+    GIT_TAG        v0.70.0
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  zl8-no-cmake)
+
+# --- QR Code generator di Nayuki (QR dell'indirizzo per il telefono; MIT) ---
+FetchContent_Declare(qrcodegen
+    GIT_REPOSITORY https://github.com/nayuki/QR-Code-generator.git
+    GIT_TAG        v1.8.0
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  zl8-no-cmake)
+
 if(NOT ZL8_FLTK_DIR)
     FetchContent_MakeAvailable(fltk)
 endif()
-FetchContent_MakeAvailable(nlohmann_json rtaudio kissfft dr_libs stb)
+FetchContent_MakeAvailable(nlohmann_json rtaudio kissfft dr_libs stb httplib qrcodegen)
 
 find_package(Threads REQUIRED)
 
@@ -195,6 +209,32 @@ else()
     set_source_files_properties(${stb_SOURCE_DIR}/stb_vorbis.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
+add_library(zl8_qrcodegen STATIC ${qrcodegen_SOURCE_DIR}/cpp/qrcodegen.cpp ${qrcodegen_SOURCE_DIR}/cpp/qrcodegen.hpp)
+target_include_directories(zl8_qrcodegen SYSTEM PUBLIC ${qrcodegen_SOURCE_DIR}/cpp)
+target_compile_features(zl8_qrcodegen PUBLIC cxx_std_11)
+
+# Pagina web del controllo remoto: web/remote.html diventa un array di byte in
+# un file generato (nessun limite di lunghezza delle stringhe di MSVC).
+# Modificare la pagina riconfigura CMake da solo.
+set(ZL8_REMOTE_PAGE ${CMAKE_CURRENT_SOURCE_DIR}/web/remote.html)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZL8_REMOTE_PAGE})
+file(READ ${ZL8_REMOTE_PAGE} ZL8_REMOTE_HEX HEX)
+string(LENGTH "${ZL8_REMOTE_HEX}" ZL8_REMOTE_HEXLEN)
+math(EXPR ZL8_REMOTE_BYTES "${ZL8_REMOTE_HEXLEN} / 2")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," ZL8_REMOTE_ARRAY "${ZL8_REMOTE_HEX}")
+string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){24})" "\\1\n" ZL8_REMOTE_ARRAY "${ZL8_REMOTE_ARRAY}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp @ONLY CONTENT
+"// Generato da CMakeLists.txt a partire da web/remote.html: non modificare.
+#include <string_view>
+namespace zl8 {
+namespace {
+const unsigned char kPage[] = {
+@ZL8_REMOTE_ARRAY@
+0};
+} // namespace
+std::string_view remotePageHtml() { return {reinterpret_cast<const char*>(kPage), @ZL8_REMOTE_BYTES@}; }
+} // namespace zl8
+")
 
 # --- Opzioni comuni di compilazione ------------------------------------------
 add_library(zl8_options INTERFACE)
@@ -212,9 +252,16 @@ add_library(zl8_core STATIC
     src/AudioEngine.cpp
     src/DSPProcessor.cpp
     src/RecordingEngine.cpp
-    src/ZoomL8Device.cpp)
+    src/ZoomL8Device.cpp
+    src/RemoteServer.cpp
+    web/remote.html
+    ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp)
+target_include_directories(zl8_core SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 target_link_libraries(zl8_core PUBLIC zl8_options nlohmann_json::nlohmann_json
                                PRIVATE zl8_rtaudio zl8_kissfft zl8_audiofile Threads::Threads)
+if(WIN32)
+    target_link_libraries(zl8_core PRIVATE ws2_32 iphlpapi)
+endif()
 target_compile_definitions(zl8_core PUBLIC
     ZL8_VERSION_STRING="${PROJECT_VERSION}")
 
@@ -226,7 +273,7 @@ add_executable(ZoomL8Advanced
     ui/ZoomL8Panels.fl
     ui/ZoomL8Panels.cxx
     ui/ZoomL8Panels.h)
-target_link_libraries(ZoomL8Advanced PRIVATE zl8_core fltk::fltk)
+target_link_libraries(ZoomL8Advanced PRIVATE zl8_core zl8_qrcodegen fltk::fltk)
 target_include_directories(ZoomL8Advanced PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ui)
 source_group("Interfaccia FLUID" FILES ui/ZoomL8Panels.fl ui/ZoomL8Panels.cxx ui/ZoomL8Panels.h)
 # Parti statiche dell'interfaccia disegnate con FLUID: ZoomL8Panels.cxx/.h sono
@@ -278,8 +325,13 @@ target_link_libraries(zl8_diag PRIVATE zl8_core)
 # --- Test ---------------------------------------------------------------------
 if(ZL8_BUILD_TESTS)
     enable_testing()
-    add_executable(zl8_tests tests/test_main.cpp)
-    target_link_libraries(zl8_tests PRIVATE zl8_core zl8_audiofile)
+    add_executable(zl8_tests tests/test_main.cpp tests/test_remote.cpp)
+    target_link_libraries(zl8_tests PRIVATE zl8_core zl8_audiofile Threads::Threads)
+    # Il test del controllo remoto usa il client HTTP di cpp-httplib.
+    target_include_directories(zl8_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
+    if(WIN32)
+        target_link_libraries(zl8_tests PRIVATE ws2_32)
+    endif()
     target_compile_definitions(zl8_tests PRIVATE ZL8_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     add_test(NAME core_tests COMMAND zl8_tests)
     add_test(NAME diag_demo
@@ -300,7 +352,7 @@ endif()
 # cartelle separate (ALL_BUILD, ZERO_CHECK, RUN_TESTS vanno in CMakePredefinedTargets).
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ZoomL8Advanced)
-foreach(t zl8_rtaudio zl8_kissfft zl8_audiofile fltk fltk_forms fltk_images fltk_jpeg fltk_png fltk_z uninstall)
+foreach(t zl8_rtaudio zl8_kissfft zl8_audiofile zl8_qrcodegen fltk fltk_forms fltk_images fltk_jpeg fltk_png fltk_z uninstall)
     if(TARGET ${t})
         get_target_property(_aliased ${t} ALIASED_TARGET)
         get_target_property(_imported ${t} IMPORTED)

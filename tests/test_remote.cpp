@@ -1,0 +1,159 @@
+// Test del controllo remoto: comandi, configurazione e server HTTP reale
+// (client cpp-httplib su 127.0.0.1, porta scelta dal sistema).
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#endif
+#include <httplib.h>
+
+#include "AudioApp.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <iostream>
+
+extern int g_failures;
+extern int g_checks;
+
+#define CHECK(cond)                                                                 \
+    do {                                                                            \
+        ++g_checks;                                                                 \
+        if (!(cond)) {                                                              \
+            ++g_failures;                                                           \
+            std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << "  " #cond "\n"; \
+        }                                                                           \
+    } while (0)
+
+using nlohmann::json;
+using zl8::RemoteCommand;
+using T = zl8::RemoteCommand::Type;
+
+void testRemoteCommands() {
+    RemoteCommand c;
+    std::string err;
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"fader","s":3,"pos":0.76})"), c, err));
+    CHECK(c.type == T::Fader && c.strip == 3 && std::fabs(c.value) < 0.01f);  // 0.76 = 0 dB
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"fader","s":0,"pos":0})"), c, err));
+    CHECK(c.value == zl8::kFaderMinDb);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"fader","s":0,"v":50})"), c, err));
+    CHECK(c.value == zl8::kFaderMaxDb);  // limitato
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"pan","s":1,"v":-3})"), c, err));
+    CHECK(c.type == T::Pan && c.value == -1.0f);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"mute","s":2,"on":true})"), c, err));
+    CHECK(c.type == T::Mute && c.on);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"solo","s":2,"on":false})"), c, err));
+    CHECK(c.type == T::Solo && !c.on);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"send","m":3,"s":5,"v":-6})"), c, err));
+    CHECK(c.type == T::SendLevel && c.bus == 3 && c.strip == 5 && c.value == -6.0f);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"monitorMute","m":0,"on":true})"), c, err));
+    CHECK(c.type == T::MonitorMute && c.bus == 0 && c.on);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"master","pos":1})"), c, err));
+    CHECK(c.type == T::MasterFader && c.value == zl8::kFaderMaxDb);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"live","a":"nextScene"})"), c, err));
+    CHECK(c.type == T::Live && c.action == 7);
+
+    // Rifiutati: tipo sconosciuto, indici fuori range o del tipo sbagliato, campi mancanti.
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"boom"})"), c, err));
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"fader","s":-1,"v":0})"), c, err));
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"fader","s":"3","v":0})"), c, err));
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"fader","s":3})"), c, err));
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"send","m":4,"s":1,"v":0})"), c, err));
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"mute","s":1,"on":1})"), c, err));
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"live","a":"esplodi"})"), c, err));
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"([1,2])"), c, err));
+
+    // Configurazione: valori validi letti, PIN non valido tolto e server spento.
+    zl8::AppConfig cfg;
+    CHECK(!cfg.remote.enabled && cfg.remote.port == 8080 && cfg.remote.pin.empty());
+    auto r = zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,"remote":{"enabled":true,"port":9000,"pin":"4321"}})", cfg);
+    CHECK(r.ok && r.warnings.empty());
+    CHECK(cfg.remote.enabled && cfg.remote.port == 9000 && cfg.remote.pin == "4321");
+    zl8::AppConfig back;
+    CHECK(zl8::parseConfig(zl8::configToJson(cfg), back).ok && back.remote.pin == "4321" && back.remote.port == 9000);
+    r = zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,"remote":{"enabled":true,"port":80,"pin":"12a"}})", cfg);
+    CHECK(r.ok && r.warnings.size() == 2);
+    CHECK(cfg.remote.port == 8080 && cfg.remote.pin.empty() && !cfg.remote.enabled);
+
+    // La pagina è incorporata nell'eseguibile.
+    CHECK(zl8::remotePageHtml().find("ZOOM L-8 ADVANCED") != std::string_view::npos);
+    CHECK(zl8::remotePageHtml().rfind("</html>") != std::string_view::npos);
+}
+
+void testRemoteServerHttp() {
+    zl8::RemoteServer srv;
+    std::string err;
+    CHECK(srv.start("127.0.0.1", 0, "2468", err));
+    CHECK(srv.running() && srv.port() > 0);
+    if (!srv.running()) return;
+    srv.publishState(R"({"hello":1})");
+
+    httplib::Client cli("127.0.0.1", static_cast<int>(srv.port()));
+    cli.set_connection_timeout(2, 0);
+    cli.set_read_timeout(2, 0);
+
+    auto page = cli.Get("/");
+    CHECK(page && page->status == 200 && page->body.find("ZOOM L-8 ADVANCED") != std::string::npos);
+    auto info = cli.Get("/api/info");
+    CHECK(info && info->status == 200 && json::parse(info->body).value("pin", false));
+
+    // Senza PIN o con PIN errato: 401, e lo stato non esce.
+    auto st = cli.Get("/api/state");
+    CHECK(st && st->status == 401);
+    st = cli.Get("/api/state", httplib::Headers{{"X-ZL8-PIN", "0000"}});
+    CHECK(st && st->status == 401);
+    const httplib::Headers ok = {{"X-ZL8-PIN", "2468"}};
+    st = cli.Get("/api/state", ok);
+    CHECK(st && st->status == 200 && st->body == R"({"hello":1})");
+
+    // Comandi: uno singolo e un elenco arrivano nella coda, in ordine.
+    auto res = cli.Post("/api/cmd", ok, R"({"t":"mute","s":2,"on":true})", "application/json");
+    CHECK(res && res->status == 200);
+    res = cli.Post("/api/cmd", ok, R"([{"t":"fader","s":1,"v":-6},{"t":"live","a":"play"}])", "application/json");
+    CHECK(res && res->status == 200);
+    auto cmds = srv.takeCommands();
+    CHECK(cmds.size() == 3);
+    if (cmds.size() == 3) {
+        CHECK(cmds[0].type == T::Mute && cmds[0].strip == 2 && cmds[0].on);
+        CHECK(cmds[1].type == T::Fader && cmds[1].value == -6.0f);
+        CHECK(cmds[2].type == T::Live && cmds[2].action == 3);
+    }
+    CHECK(srv.takeCommands().empty());
+    // Il dispositivo autorizzato compare tra i client recenti.
+    const auto clients = srv.recentClients(10.0);
+    CHECK(clients.size() == 1 && clients[0].address == "127.0.0.1");
+
+    // Un comando non valido scarta tutta la richiesta.
+    res = cli.Post("/api/cmd", ok, R"([{"t":"mute","s":2,"on":true},{"t":"boh"}])", "application/json");
+    CHECK(res && res->status == 400);
+    res = cli.Post("/api/cmd", ok, "{rotto", "application/json");
+    CHECK(res && res->status == 400);
+    CHECK(srv.takeCommands().empty());
+    // Comando senza PIN: rifiutato, niente in coda.
+    res = cli.Post("/api/cmd", R"({"t":"mute","s":2,"on":true})", "application/json");
+    CHECK(res && res->status == 401);
+    CHECK(srv.takeCommands().empty());
+
+    // Dopo una richiesta rifiutata il dispositivo non risulta più autorizzato.
+    CHECK(srv.recentClients(10.0).empty());
+
+    // Troppi PIN errati: l'indirizzo resta bloccato anche con il PIN giusto.
+    for (int i = 0; i < zl8::RemoteServer::kMaxPinFailures; ++i) cli.Get("/api/state", httplib::Headers{{"X-ZL8-PIN", "1111"}});
+    st = cli.Get("/api/state", ok);
+    CHECK(st && st->status == 429);
+
+    srv.stop();
+    CHECK(!srv.running());
+    CHECK(!cli.Get("/api/info"));
+
+    // Senza PIN il server risponde a tutti; si può riavviare.
+    CHECK(srv.start("127.0.0.1", 0, "", err));
+    httplib::Client cli2("127.0.0.1", static_cast<int>(srv.port()));
+    st = cli2.Get("/api/state");
+    CHECK(st && st->status == 200);
+    srv.stop();
+}

@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#1c1d20">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>ZOOM L-8 ADVANCED</title>
+<style>
+:root { --bg:#1c1d20; --panel:#26272b; --line:#3a3b40; --text:#e6e6e6; --dim:#8d8f96;
+        --accent:#f08c1e; --mute:#e03a3a; --solo:#f0c828; --ok:#3cc850; }
+* { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html, body { margin:0; background:var(--bg); color:var(--text);
+  font:15px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { position:sticky; top:0; z-index:5; background:#141517; padding:env(safe-area-inset-top) 10px 0; }
+.top { display:flex; align-items:center; gap:8px; height:44px; }
+.top h1 { font-size:16px; margin:0; flex:1; letter-spacing:.5px; }
+.dot { width:10px; height:10px; border-radius:50%; background:var(--mute); }
+.dot.on { background:var(--ok); }
+#conn { color:var(--dim); font-size:12px; }
+nav { display:flex; }
+nav button { flex:1; background:none; border:0; border-bottom:3px solid transparent; color:var(--dim);
+  font-weight:700; font-size:14px; padding:10px 0; }
+nav button.sel { color:var(--accent); border-bottom-color:var(--accent); }
+main { padding:8px 8px calc(16px + env(safe-area-inset-bottom)); }
+.page { display:none; } .page.sel { display:block; }
+.row { background:var(--panel); border-radius:10px; padding:8px 10px; margin-bottom:8px; }
+.row.off .name { color:var(--dim); }
+.head { display:flex; align-items:center; gap:8px; }
+.ico { font-size:20px; width:26px; text-align:center; }
+.name { font-weight:700; }
+.label { color:#9ec4e6; font-size:12px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.txt { flex:1; min-width:0; }
+.db { font:600 13px ui-monospace, Menlo, Consolas, monospace; min-width:62px; text-align:right; }
+.btn { border:1px solid var(--line); background:#323338; color:var(--text); border-radius:8px;
+  font-weight:800; font-size:13px; min-width:46px; height:38px; }
+.btn.m.on { background:var(--mute); border-color:var(--mute); color:#fff; }
+.btn.s.on { background:var(--solo); border-color:var(--solo); color:#000; }
+.ctl { display:flex; align-items:center; gap:8px; margin-top:6px; }
+.meter { height:6px; border-radius:3px; background:#101113; margin-top:6px; overflow:hidden; }
+.meter i { display:block; height:100%; width:0; background:var(--ok); transition:width .1s linear; }
+.meter i.y { background:var(--solo); } .meter i.r { background:var(--mute); }
+input[type=range] { -webkit-appearance:none; appearance:none; flex:1; height:38px; background:transparent; margin:0; }
+input[type=range]::-webkit-slider-runnable-track { height:8px; border-radius:4px; background:#45464c; }
+input[type=range]::-moz-range-track { height:8px; border-radius:4px; background:#45464c; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:30px; height:30px; margin-top:-11px;
+  border-radius:6px; background:#ddd; border:3px solid #555; }
+input[type=range]::-moz-range-thumb { width:26px; height:26px; border-radius:6px; background:#ddd; border:3px solid #555; }
+.pan { display:none; } .row.open .pan { display:flex; }
+.pan span { color:var(--dim); font-size:12px; width:34px; }
+.master { border:1px solid var(--accent); }
+.sec { color:var(--accent); font-weight:800; font-size:13px; margin:14px 2px 6px; letter-spacing:.5px; }
+.tools { display:flex; gap:8px; align-items:center; color:var(--dim); font-size:13px; margin:4px 2px 8px; }
+.tools label { display:flex; gap:6px; align-items:center; }
+.buses { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-bottom:8px; }
+.buses button { background:#323338; color:var(--text); border:1px solid var(--line); border-radius:8px;
+  padding:10px 2px; font-weight:700; font-size:12px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.buses button.sel { background:var(--accent); border-color:var(--accent); color:#000; }
+.info { background:var(--panel); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+.info .big { font-size:22px; font-weight:800; }
+.info .next { color:#96c3eb; }
+.info .scene { color:#f5aa3c; font-weight:700; }
+.info .player { color:#78d782; font-weight:700; }
+.grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.grid button { height:72px; border-radius:12px; border:0; font-size:17px; font-weight:800; color:#111; }
+.c-song { background:#6eaaf0; } .c-load { background:#f09628; } .c-play { background:#46be5a; }
+.c-stop { background:#e65046; color:#fff !important; } .c-rst { background:#c8c8c8; } .c-scene { background:#f5aa3c; }
+#pin { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; z-index:10;
+  align-items:center; justify-content:center; }
+#pin.show { display:flex; }
+#pin div { background:var(--panel); padding:20px; border-radius:12px; width:280px; text-align:center; }
+#pin input { width:100%; font-size:28px; text-align:center; letter-spacing:6px; padding:8px; margin:12px 0;
+  border-radius:8px; border:1px solid var(--line); background:#111; color:var(--text); }
+#pin button { width:100%; height:44px; border:0; border-radius:8px; background:var(--accent); font-weight:800; font-size:16px; }
+#pinErr { color:var(--mute); min-height:18px; font-size:13px; }
+.note { color:var(--dim); font-size:12px; margin:10px 2px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top"><span class="dot" id="dot"></span><h1>ZOOM L-8 ADVANCED</h1><span id="conn">connessione...</span></div>
+  <nav>
+    <button data-p="mixer" class="sel">MIXER</button>
+    <button data-p="monitor">MONITOR</button>
+    <button data-p="live">LIVE</button>
+  </nav>
+</header>
+<main>
+  <section class="page sel" id="p-mixer">
+    <div id="masterRow"></div>
+    <div class="tools"><label><input type="checkbox" id="showVirt"> basi, tracce e click</label></div>
+    <div id="strips"></div>
+    <p class="note">Tocca il nome di un canale per il pan.</p>
+  </section>
+  <section class="page" id="p-monitor">
+    <div class="buses" id="buses"></div>
+    <div id="busRow"></div>
+    <div class="sec">MANDATE AL MONITOR</div>
+    <div id="sends"></div>
+  </section>
+  <section class="page" id="p-live">
+    <div class="info">
+      <div class="big" id="lvSong">-</div>
+      <div class="next" id="lvNext"></div>
+      <div class="scene" id="lvScene"></div>
+      <div class="player" id="lvPlayer"></div>
+      <div id="lvRec"></div>
+    </div>
+    <div class="grid">
+      <button class="c-song" data-a="prevSong">&#9664;&#9664; BRANO</button>
+      <button class="c-song" data-a="nextSong">BRANO &#9654;&#9654;</button>
+      <button class="c-scene" data-a="prevScene">&#9650; SCENA</button>
+      <button class="c-scene" data-a="nextScene">SCENA &#9660;</button>
+      <button class="c-play" data-a="play" id="lvPlay">&#9654; PLAY</button>
+      <button class="c-stop" data-a="stop">&#9632; STOP</button>
+      <button class="c-rst" data-a="restart">&#9198; RESTART</button>
+      <button class="c-load" data-a="load">LOAD</button>
+    </div>
+  </section>
+</main>
+<div id="pin"><div>
+  <b>Codice PIN</b>
+  <input id="pinIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off">
+  <div id="pinErr"></div>
+  <button id="pinOk">ENTRA</button>
+</div></div>
+<script>
+"use strict";
+const ICONS = {vox:"🎤",vox_wireless:"🎤",inst_mic:"🎙️",condenser:"🎙️",kick:"🥁",snare:"🥁",tom:"🥁",hihat:"🥁",
+  overhead:"🥁",guitar_el:"🎸",guitar_ac:"🎸",bass:"🎸",keys:"🎹",di:"🔌",computer:"💻",wind:"🎺",other:"🎵"};
+const $ = id => document.getElementById(id);
+let pin = localStorage.getItem("zl8pin") || "";
+let state = null, bus = +(localStorage.getItem("zl8bus") || 0), sig = "";
+const busy = new Map();      // slider in uso: non lo aggiorna lo stato in arrivo
+const pending = new Map();   // ultimo valore da inviare per ogni controllo
+let sending = false;
+
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c])); }
+function dbText(db, min) { return db <= min ? "-inf" : (db > 0 ? "+" : "") + db.toFixed(1); }
+
+async function api(path, body) {
+  const opt = {headers:{"X-ZL8-PIN":pin}, cache:"no-store"};
+  if (body !== undefined) { opt.method = "POST"; opt.body = JSON.stringify(body);
+    opt.headers["Content-Type"] = "application/json"; }
+  const r = await fetch(path, opt);
+  if (r.status === 401 || r.status === 429) {
+    const e = await r.json().catch(() => ({}));
+    askPin(e.error || "Codice PIN errato");
+    throw new Error("pin");
+  }
+  if (!r.ok) throw new Error("http " + r.status);
+  return r.json();
+}
+
+// Invio: i movimenti di un controllo si fondono, parte sempre l'ultimo valore.
+function queue(key, cmd) { pending.set(key, cmd); flush(); }
+async function flush() {
+  if (sending || pending.size === 0) return;
+  sending = true;
+  const cmds = [...pending.values()]; pending.clear();
+  try { await api("/api/cmd", cmds); } catch (e) {}
+  sending = false;
+  if (pending.size) setTimeout(flush, 30);
+}
+
+function askPin(msg) { $("pinErr").textContent = pin ? msg : ""; $("pin").classList.add("show"); $("pinIn").focus(); }
+$("pinOk").onclick = () => { pin = $("pinIn").value.trim(); localStorage.setItem("zl8pin", pin);
+  $("pin").classList.remove("show"); poll(); };
+$("pinIn").onkeydown = e => { if (e.key === "Enter") $("pinOk").click(); };
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("sel", x === b));
+  document.querySelectorAll(".page").forEach(p => p.classList.toggle("sel", p.id === "p-" + b.dataset.p));
+});
+document.querySelectorAll("[data-a]").forEach(b => b.onclick = () => queue("live" + Date.now(), {t:"live", a:b.dataset.a}));
+$("showVirt").checked = localStorage.getItem("zl8virt") === "1";
+$("showVirt").onchange = () => { localStorage.setItem("zl8virt", $("showVirt").checked ? "1" : "0"); sig = ""; render(); };
+
+// Riga con fader orizzontale, dB, mute (e solo). opts.key identifica il controllo.
+function rowHtml(key, title, label, icon, withSolo, withPan) {
+  return `<div class="row" id="r-${key}">
+    <div class="head"><span class="ico">${icon}</span>
+      <div class="txt"><div class="name">${esc(title)}</div><div class="label">${esc(label)}</div></div>
+      <span class="db" id="d-${key}"></span></div>
+    <div class="ctl"><input type="range" min="0" max="1000" id="f-${key}">
+      <button class="btn m" id="m-${key}">M</button>${withSolo ? `<button class="btn s" id="s-${key}">S</button>` : ""}</div>
+    ${withPan ? `<div class="ctl pan"><span>PAN</span><input type="range" min="-100" max="100" id="p-${key}"><span id="pv-${key}"></span></div>` : ""}
+    <div class="meter"><i id="l-${key}"></i></div></div>`;
+}
+function bindRow(key, onFader, onMute, onSolo, onPan) {
+  const f = $("f-" + key);
+  const hold = () => busy.set(f, Date.now() + 100000);
+  const release = () => busy.set(f, Date.now() + 600);
+  f.addEventListener("pointerdown", hold); f.addEventListener("touchstart", hold, {passive:true});
+  f.addEventListener("pointerup", release); f.addEventListener("touchend", release); f.addEventListener("change", release);
+  f.oninput = () => { hold(); onFader(f.value / 1000); };
+  $("m-" + key).onclick = e => onMute(!e.currentTarget.classList.contains("on"));
+  if (onSolo) $("s-" + key).onclick = e => onSolo(!e.currentTarget.classList.contains("on"));
+  if (onPan) {
+    const p = $("p-" + key);
+    p.oninput = () => { busy.set(p, Date.now() + 100000); onPan(p.value / 100); };
+    p.onchange = () => busy.set(p, Date.now() + 600);
+    $("r-" + key).querySelector(".head").onclick = () => $("r-" + key).classList.toggle("open");
+  }
+}
+function setRow(key, pos, db, min, mute, solo, level, audible, pan) {
+  const f = $("f-" + key); if (!f) return;
+  if (!(busy.get(f) > Date.now())) f.value = Math.round(pos * 1000);
+  $("d-" + key).textContent = mute ? "MUTE" : dbText(db, min) + " dB";
+  $("m-" + key).classList.toggle("on", !!mute);
+  const s = $("s-" + key); if (s) s.classList.toggle("on", !!solo);
+  $("r-" + key).classList.toggle("off", audible === false);
+  const p = $("p-" + key);
+  if (p) { if (!(busy.get(p) > Date.now())) p.value = Math.round(pan * 100);
+    $("pv-" + key).textContent = Math.abs(pan) < 0.01 ? "C" : (pan < 0 ? "L" : "R") + Math.round(Math.abs(pan) * 100); }
+  const l = $("l-" + key);
+  if (l && level !== undefined) {
+    const w = Math.max(0, Math.min(1, (level + 60) / 60));
+    l.style.width = (w * 100).toFixed(1) + "%";
+    l.className = level > -3 ? "r" : level > -12 ? "y" : "";
+  }
+}
+
+function visibleStrips() { return state.strips.filter(s => !s.virtual || $("showVirt").checked || s.label); }
+
+function render() {
+  if (!state) return;
+  const st = visibleStrips();
+  const nsig = JSON.stringify([st.map(s => [s.id, s.name, s.label, s.source]), state.monitors.map(m => m.name), bus]);
+  if (nsig !== sig) {
+    sig = nsig;
+    $("masterRow").innerHTML = rowHtml("master", "MASTER", "uscita principale", "🔊", false, false).replace('class="row"', 'class="row master"');
+    bindRow("master", v => queue("master", {t:"master", pos:v}), on => queue("masterMute", {t:"masterMute", on}));
+    $("strips").innerHTML = st.map(s => rowHtml("c" + s.id, s.name, s.label || s.sourceName || "", ICONS[s.source] || "🎚️", true, true)).join("");
+    st.forEach(s => bindRow("c" + s.id,
+      v => queue("f" + s.id, {t:"fader", s:s.id, pos:v}),
+      on => queue("m" + s.id, {t:"mute", s:s.id, on}),
+      on => queue("s" + s.id, {t:"solo", s:s.id, on}),
+      v => queue("p" + s.id, {t:"pan", s:s.id, v})));
+    $("buses").innerHTML = state.monitors.map((m, i) => `<button data-b="${i}" class="${i === bus ? "sel" : ""}">${esc(m.name)}</button>`).join("");
+    $("buses").querySelectorAll("button").forEach(b => b.onclick = () => { bus = +b.dataset.b; localStorage.setItem("zl8bus", bus); sig = ""; render(); });
+    const mb = state.monitors[bus];
+    $("busRow").innerHTML = mb ? rowHtml("bus", mb.name, "volume del monitor", "🎧", false, false).replace('class="row"', 'class="row master"') : "";
+    if (mb) bindRow("bus", v => queue("bus" + bus, {t:"monitor", m:bus, pos:v}), on => queue("busm" + bus, {t:"monitorMute", m:bus, on}));
+    $("sends").innerHTML = st.map(s => rowHtml("x" + s.id, s.name, s.label || s.sourceName || "", ICONS[s.source] || "🎚️", false, false)).join("");
+    st.forEach(s => bindRow("x" + s.id,
+      v => queue("x" + bus + "_" + s.id, {t:"send", m:bus, s:s.id, pos:v}),
+      on => queue("xm" + bus + "_" + s.id, {t:"sendMute", m:bus, s:s.id, on})));
+  }
+  const min = state.minDb;
+  const ms = state.master;
+  setRow("master", ms.pos, ms.db, min, ms.mute, false, Math.max(ms.level[0], ms.level[1]));
+  for (const s of st) setRow("c" + s.id, s.pos, s.db, min, s.mute, s.solo, s.level, s.audible, s.pan);
+  const mb = state.monitors[bus];
+  if (mb) {
+    setRow("bus", mb.pos, mb.db, min, mb.mute, false, Math.max(mb.level[0], mb.level[1]));
+    for (const s of st) { const x = mb.sends[s.id]; if (x) setRow("x" + s.id, x.pos, x.db, min, x.mute, false, s.level); }
+  }
+  const lv = state.live;
+  $("lvSong").textContent = lv.song || "Nessun brano";
+  $("lvNext").textContent = lv.next || "";
+  $("lvScene").textContent = lv.scene ? "SCENA: " + lv.scene : "";
+  $("lvPlayer").textContent = lv.player || "";
+  $("lvRec").textContent = lv.rec || "";
+  $("lvPlay").innerHTML = lv.playing ? "&#10074;&#10074; PAUSA" : "&#9654; PLAY";
+}
+
+let fails = 0;
+async function poll() {
+  clearTimeout(poll.t);
+  if (document.hidden) { poll.t = setTimeout(poll, 1000); return; }
+  try {
+    state = await api("/api/state");
+    fails = 0;
+    $("dot").classList.add("on"); $("conn").textContent = state.engine || "connesso";
+    render();
+    poll.t = setTimeout(poll, 250);
+  } catch (e) {
+    if (e.message === "pin") return;  // si riparte dal pulsante ENTRA
+    if (++fails > 2) { $("dot").classList.remove("on"); $("conn").textContent = "non connesso"; }
+    poll.t = setTimeout(poll, 1000);
+  }
+}
+document.addEventListener("visibilitychange", poll);
+fetch("/api/info", {cache:"no-store"}).then(r => r.json()).then(i => { if (i.pin && !pin) askPin(""); else poll(); })
+  .catch(() => poll());
+</script>
+</body>
+</html>

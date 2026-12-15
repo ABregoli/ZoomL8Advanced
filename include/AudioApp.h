@@ -121,6 +121,13 @@ struct UpdateSettings {
     std::string repository;  // "proprietario/nome"; vuoto = quello da cui è stato compilato (git origin)
 };
 
+// Controllo remoto da telefono/tablet: web server nel programma.
+struct RemoteSettings {
+    bool enabled = false;           // avvia il server all'avvio
+    unsigned port = 8080;           // 1024..65535
+    std::string pin;                // 0 o 4..8 cifre; vuoto = nessun codice
+};
+
 struct AppConfig {
     int version = kConfigVersion;
     AudioSettings audio;
@@ -132,6 +139,7 @@ struct AppConfig {
     ClickSettings click;
     LiveSettings live;
     UpdateSettings updates;
+    RemoteSettings remote;
 };
 
 // Esito di un'operazione di caricamento/validazione: gli avvisi non bloccano,
@@ -661,6 +669,10 @@ public:
     }
     MonitorSend& monitorSend(size_t b, size_t g) {
         auto& m = monitors_.at(b);
+        return g < m.sends.size() ? m.sends[g] : m.virtualSends.at(g - m.sends.size());
+    }
+    const MonitorSend& monitorSend(size_t b, size_t g) const {
+        const auto& m = monitors_.at(b);
         return g < m.sends.size() ? m.sends[g] : m.virtualSends.at(g - m.sends.size());
     }
     // Indice del canale nel motore audio (ingresso fisico o kVirtualBase + v).
@@ -1326,6 +1338,77 @@ private:
     std::atomic<int> toneChannel_{-1};
 
     friend struct EngineCallbacks;
+};
+
+// ---------------------------------------------------------------------------
+// Controllo remoto via web (telefono sullo stesso Wi-Fi o hotspot del PC)
+// ---------------------------------------------------------------------------
+// Il server HTTP gira in thread propri e non tocca mai il mixer né la GUI:
+// - la GUI pubblica lo stato (JSON) con publishState();
+// - i comandi ricevuti finiscono in una coda letta dalla GUI con takeCommands().
+// Il callback audio non è coinvolto.
+
+// Azioni della schermata LIVE, nello stesso ordine di MainWindow::LiveAction.
+inline constexpr std::array<const char*, 8> kRemoteLiveActions = {
+    "prevSong", "nextSong", "load", "play", "stop", "restart", "prevScene", "nextScene"};
+
+struct RemoteCommand {
+    enum class Type { Fader, Pan, Mute, Solo, MasterFader, MasterMute, SendLevel, SendMute, MonitorFader, MonitorMute, Live };
+    Type type = Type::Fader;
+    int strip = -1;    // indice globale della striscia (MixerModel::strip)
+    int bus = -1;      // monitor 0..kMonitorBuses-1
+    float value = 0;   // dB per fader e mandate, -1..1 per il pan
+    bool on = false;   // mute / solo
+    int action = -1;   // indice in kRemoteLiveActions
+};
+
+// Interpreta un comando JSON, per esempio {"t":"fader","s":3,"pos":0.76}
+// ("pos" = corsa 0..1 del fader, oppure "v" = dB), {"t":"mute","s":2,"on":true},
+// {"t":"send","m":0,"s":4,"pos":0.5}, {"t":"live","a":"nextSong"}.
+// Controlla tipi e intervalli; l'esistenza della striscia la verifica la GUI.
+bool parseRemoteCommand(const nlohmann::json& j, RemoteCommand& out, std::string& error);
+
+// Indirizzo IPv4 di una scheda di rete attiva (loopback esclusa).
+struct LocalAddress {
+    std::string address;      // es. 192.168.137.1
+    std::string interfaceName;
+    bool hotspot = false;     // indirizzo tipico dell'hotspot di Windows o di NetworkManager
+};
+std::vector<LocalAddress> localIPv4Addresses();
+
+// Pagina web per il telefono (web/remote.html, incorporata dalla build).
+std::string_view remotePageHtml();
+
+class RemoteServer {
+public:
+    RemoteServer();
+    ~RemoteServer();
+    RemoteServer(const RemoteServer&) = delete;
+    RemoteServer& operator=(const RemoteServer&) = delete;
+
+    // host "0.0.0.0" = tutte le schede di rete. port 0 = porta libera qualsiasi (test).
+    bool start(const std::string& host, unsigned port, const std::string& pin, std::string& error);
+    void stop();
+    bool running() const;
+    unsigned port() const;
+
+    void publishState(std::string json);              // thread GUI
+    std::vector<RemoteCommand> takeCommands();        // thread GUI
+
+    struct Client {
+        std::string address;
+        std::string agent;
+        double secondsAgo = 0;
+    };
+    // Dispositivi che hanno fatto richieste autorizzate negli ultimi 'seconds' secondi.
+    std::vector<Client> recentClients(double seconds) const;
+
+    static constexpr size_t kMaxQueue = 1024;
+    static constexpr int kMaxPinFailures = 5;    // poi 30 s di blocco per quell'indirizzo
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace zl8

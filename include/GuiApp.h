@@ -64,6 +64,19 @@ private:
     const char* id_;
 };
 
+// QR code di un testo (indirizzo della pagina per il telefono), con margine bianco.
+class QrView : public Fl_Widget {
+public:
+    QrView(int x, int y, int w, int h);
+    void setText(const std::string& text);
+    void draw() override;
+
+private:
+    std::string text_;
+    std::vector<bool> modules_;
+    int size_ = 0;
+};
+
 // Mappa del palco: le sorgenti posizionate (coordinate 0..1), ciascuna con
 // icona, nome, etichetta, livello e stato del fader. Trascinamento = sposta,
 // clic = onClick (mini mixer), clic destro = onRemove.
@@ -304,7 +317,7 @@ private:
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
     Mixer, Stage, Spectrum, Monitor, Equalizer, BackingTrack, Recording,
-    SongProfiles, Scenes, Setlist, Live, Settings, Count
+    SongProfiles, Scenes, Setlist, Live, Remote, Settings, Count
 };
 
 const char* screenName(Screen s);
@@ -406,6 +419,16 @@ private:
     void updateLiveScreen();
     void liveAction(int action);
     int handle(int event) override;
+    std::array<std::string, 7> liveTexts() const;
+    // Controllo remoto da telefono (schermata REMOTE).
+    Fl_Group* buildRemote(int x, int y, int w, int h);
+    void startRemote();
+    void stopRemote();
+    void readRemoteControls();
+    void refreshRemoteAddresses();
+    void updateRemote();
+    void applyRemoteCommand(const RemoteCommand& c);
+    std::string remoteStateJson() const;
     // Aggiornamenti da GitHub (in SETTINGS).
     void buildUpdatePanel(int x, int y, int w, int h);
     void startUpdateCheck(bool quiet);
@@ -747,6 +770,27 @@ private:
     bool lostWaiting_ = false;          // perso e non ancora riconnesso
     bool lostRecStopped_ = false;       // registrazione fermata dalla perdita
     std::chrono::steady_clock::time_point lostHideAt_{};
+
+    // Controllo remoto (REMOTE)
+    RemoteServer remote_;
+    Fl_Check_Button* remEnable_ = nullptr;
+    Fl_Input* remPort_ = nullptr;
+    Fl_Input* remPin_ = nullptr;
+    Fl_Button* remStart_ = nullptr;
+    Fl_Box* remStatus_ = nullptr;
+    std::string remStatusText_;
+    Fl_Hold_Browser* remAddr_ = nullptr;
+    std::vector<std::string> remUrls_;
+    QrView* remQr_ = nullptr;
+    Fl_Box* remUrlBig_ = nullptr;
+    std::string remUrlText_;
+    Fl_Box* remClients_ = nullptr;
+    std::string remClientsText_;
+    std::string remError_;
+    unsigned remTick_ = 0;
+    bool remBusy_ = false;  // un comando ha aperto una finestra modale: niente comandi annidati
+    float remMaster_[2] = {-90.0f, -90.0f};                // dB, con caduta come i meter
+    float remMon_[kMonitorBuses][2] = {};
 };
 
 } // namespace zl8::gui

@@ -51,6 +51,11 @@
     "checkAtStartup": true,
     "repository": ""
   },
+  "remote": {
+    "enabled": false,
+    "port": 8080,
+    "pin": ""
+  },
   "live": {
     "transitionMs": 100,
     "autosave": true,
