@@ -45,6 +45,9 @@
 
 namespace fs = std::filesystem;
 
+// kPi non è standard (MSVC lo definisce solo con _USE_MATH_DEFINES).
+constexpr double kPi = 3.14159265358979323846;
+
 // --- Conteggio delle allocazioni (per verificare il callback real-time) ----
 static std::atomic<bool> g_countAllocs{false};
 static std::atomic<long> g_allocs{0};
@@ -1381,7 +1384,7 @@ struct Noise {
 // Nota "musicale" con 5 armoniche decrescenti.
 float note(double f, double t, float amp) {
     float v = 0;
-    for (int h = 1; h <= 5; ++h) v += amp / static_cast<float>(h) * static_cast<float>(std::sin(2 * M_PI * f * h * t));
+    for (int h = 1; h <= 5; ++h) v += amp / static_cast<float>(h) * static_cast<float>(std::sin(2 * kPi * f * h * t));
     return v;
 }
 } // namespace
@@ -1400,7 +1403,7 @@ static void testAntiLarsen() {
             v += note(notes[seg % 8], t, 0.08f) + note(notes[(seg * 3 + 2) % 8] * 2, t, 0.05f);
             if (t > 1.0) {
                 const float amp = 0.003f * std::pow(10.0f, static_cast<float>(std::min(t - 1.0, 3.0)) / 3.0f * 1.5f);
-                v += amp * static_cast<float>(std::sin(2 * M_PI * 2637.0 * t));
+                v += amp * static_cast<float>(std::sin(2 * kPi * 2637.0 * t));
             }
             sig[i] = v;
         }
@@ -1431,7 +1434,7 @@ static void testAntiLarsen() {
         auto det = runDetector([&](size_t i) {
             const double t = i / sr;
             return 0.0005f * nz.next() +
-                   0.3f * std::pow(10.0f, static_cast<float>(-10.0 * t / 20.0)) * static_cast<float>(std::sin(2 * M_PI * 880.0 * t));
+                   0.3f * std::pow(10.0f, static_cast<float>(-10.0 * t / 20.0)) * static_cast<float>(std::sin(2 * kPi * 880.0 * t));
         }, 4.0, 1.0f);
         CHECK(det.suspects().empty());
     }
@@ -1626,9 +1629,9 @@ static void testRecordingFormats() {
             auto d = readWav(files[t], ch, rate, bits);
             CHECK(ch == 1 && rate == 48000 && bits == zl8::sampleFormatBits(fmt));
             CHECK(d.size() == 40u * 256u);
-            float err = 0;
-            for (size_t n = 0; n < d.size(); ++n) err = std::max(err, std::fabs(d[n] - recSig(src, n)));
-            CHECK(err <= tol);
+            float maxErr = 0;
+            for (size_t n = 0; n < d.size(); ++n) maxErr = std::max(maxErr, std::fabs(d[n] - recSig(src, n)));
+            CHECK(maxErr <= tol);
         }
         // Master: ingresso 3 a 0 dB con pan al centro, sullo stesso campione.
         auto mst = readWav(files[2], ch, rate, bits);
