@@ -5,13 +5,13 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Stato attuale: Fase 5 completata.** Funzionano il motore audio (RtAudio,
+> **Stato attuale: Fase 6 completata.** Funzionano il motore audio (RtAudio,
 > Zoom L-8, DEMO, meter, tono di prova, misura di latenza, riconnessione,
 > `zl8_diag`), **MIXER**, **SPECTRUM** (un analizzatore FFT per ingresso),
 > **MONITOR 1-4** (4 mix indipendenti dal Master, matrice di routing, preset)
-> ed **EQUALIZER** (20 bande per uscita). Anti-Larsen, registrazione, basi e
-> profili arrivano nelle fasi successive: ogni schermata non ancora pronta lo
-> dice esplicitamente.
+> ed **EQUALIZER** (20 bande per uscita, anti-Larsen assistito o automatico).
+> Registrazione, basi e profili arrivano nelle fasi successive: ogni
+> schermata non ancora pronta lo dice esplicitamente.
 > Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
 
 ## Requisiti
@@ -104,8 +104,16 @@ anello audio.
 
 **EQUALIZER**: per ogni monitor HPF, low shelf, 8 bande peak, high shelf,
 LPF e 8 notch, con BYPASS. Il grafico mostra lo spettro dell'uscita, la curva
-dell'EQ (scala blu) e le bande accese. I valori si scrivono o si trascinano
-con il mouse; le variazioni sono graduali, quindi non producono click.
+dell'EQ (scala blu) e le bande accese. I valori si scrivono nella tabella o
+si cambiano sul grafico (trascina un punto = frequenza e guadagno, rotella =
+Q, doppio clic = ON/OFF); le variazioni sono graduali, quindi non producono click.
+
+**ANTI-LARSEN** (in alto a destra nell'EQUALIZER): in *Assistito* le
+frequenze sospette compaiono in rosso sul grafico e sotto di esso, con un
+pulsante che applica il notch; in *Automatico* i notch vengono creati e
+approfonditi da soli, entro *Notch auto* e *Att. max*. Il rilevatore esclude
+le frequenze che si spostano, che si spengono o che fanno parte di una serie
+armonica (note musicali), ma **non garantisce l'assenza di Larsen**.
 
 ### Analizzatori (SPECTRUM)
 

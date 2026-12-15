@@ -52,7 +52,7 @@ constexpr ScreenInfo kScreens[] = {
     {"MIXER", 3, "Mixer principale con tutti gli ingressi: fader, meter, mute, solo, pan."},
     {"SPECTRUM", 4, "Analizzatori FFT individuali per ogni ingresso, 20 Hz - 20 kHz."},
     {"MONITOR 1-4", 5, "Quattro mix monitor indipendenti dal Master e matrice di routing."},
-    {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor (HPF, shelf, 8 peak, LPF, 8 notch)."},
+    {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor e anti-Larsen (Fase 6)."},
     {"BACKING TRACK", 8, "Lettore basi stereo e multitraccia, click e metronomo."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sul computer."},
     {"SONG PROFILES", 9, "Profili per brano: salvataggio e richiamo di tutte le impostazioni."},
@@ -725,6 +725,7 @@ void MainWindow::onTimer() {
         for (auto& st : monStrips_) st.meter->redraw();
         monMeter_->redraw();
     }
+    updateAntiLarsen();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
         eqGraph_->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
         if (engine_.analyzer().read(kMonitorSourceBase + eqSel_, specFrame_)) eqGraph_->setFrame(specFrame_);
@@ -1365,18 +1366,91 @@ Fl_Group* MainWindow::buildEqualizer(int x, int y, int w, int h) {
         self->refreshEqPanel();
         self->publishMonitors();
     }, this);
-    bx += 120;
-    auto* note = new Fl_Box(bx, y + 8, w - (bx - x) - 10, 30,
-                            "Sistema anti-Larsen (rilevamento e notch automatici): Fase 6. Le bande Notch si regolano già a mano.");
-    note->labelsize(12);
-    note->labelcolor(fl_rgb_color(170, 170, 170));
-    note->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+    bx += 130;
+    // Anti-Larsen (Fase 6): modalità in alto, limiti e sospetti sotto il grafico.
+    auto* alTitle = new Fl_Box(bx, y + 8, 110, 30, "ANTI-LARSEN");
+    alTitle->labelfont(FL_HELVETICA_BOLD);
+    alTitle->labelsize(13);
+    alTitle->labelcolor(fl_rgb_color(255, 90, 70));
+    alTitle->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    alMode_ = new Fl_Choice(bx + 106, y + 8, 120, 30);
+    alMode_->add("Spento");
+    alMode_->add("Assistito");
+    alMode_->add("Automatico");
+    alMode_->tooltip("Assistito: segnala le frequenze sospette e propone il notch.\n"
+                     "Automatico: crea e approfondisce da solo i notch, entro i limiti sotto il grafico.\n"
+                     "Nessun rilevamento automatico garantisce l'assenza di Larsen.");
+    alMode_->value(static_cast<int>(cfg_.antiLarsen.mode));
 
-    const int gy = y + 44, gh = std::max(200, (h - 44) * 45 / 100);
+    const int gy = y + 44, gh = std::max(200, (h - 44) * 45 / 100 - 36);
     eqGraph_ = new EqGraph(x + 10, gy, w - 20, gh);
+    eqGraph_->tooltip("Trascina un punto: frequenza e guadagno. Rotella sul punto: Q. Doppio clic: ON/OFF.");
+    eqGraph_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->applyEqFromGraph(); }, this);
+
+    // Riga sotto il grafico: limiti, stato e fino a 4 pulsanti "applica notch".
+    const int sy = gy + gh + 4;
+    alSens_ = new Fl_Choice(x + 85, sy, 90, 28, "Sensibilità");
+    for (const char* t : {"Bassa", "Media", "Alta"}) alSens_->add(t);
+    alSens_->value(cfg_.antiLarsen.sensitivity < 0.34f ? 0 : cfg_.antiLarsen.sensitivity > 0.66f ? 2 : 1);
+    alSens_->tooltip("Alta: picchi meno marcati e più brevi vengono segnalati (più falsi allarmi)");
+    alMaxFilters_ = new Fl_Choice(x + 270, sy, 50, 28, "Notch auto");
+    for (unsigned k = 1; k <= kEqNotches; ++k) alMaxFilters_->add(std::to_string(k).c_str());
+    alMaxFilters_->value(static_cast<int>(cfg_.antiLarsen.maxAutoFilters) - 1);
+    alMaxFilters_->tooltip("Numero massimo di notch che la modalità automatica può creare su un'uscita");
+    alMaxCut_ = new Fl_Choice(x + 390, sy, 80, 28, "Att. max");
+    alMaxCut_->tooltip("Attenuazione massima dei notch automatici");
+    static const int kCuts[] = {-6, -9, -12, -15, -18, -24, -30};
+    int cutSel = 2;
+    for (int k = 0; k < 7; ++k) {
+        alMaxCut_->add((std::to_string(kCuts[k]) + " dB").c_str());
+        if (static_cast<int>(cfg_.antiLarsen.maxCutDb) == kCuts[k]) cutSel = k;
+    }
+    alMaxCut_->value(cutSel);
+    for (Fl_Choice* c : {alSens_, alMaxFilters_, alMaxCut_}) c->labelsize(12);
+    for (Fl_Choice* c : {alMode_, alSens_, alMaxFilters_, alMaxCut_})
+        c->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->applyAntiLarsenControls(); }, this);
+    auto* clearAuto = new Fl_Button(x + 480, sy, 110, 28, "Togli auto");
+    clearAuto->labelsize(12);
+    clearAuto->tooltip("Spegne i notch creati dalla modalità automatica su questa uscita");
+    clearAuto->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->fbAuto_[self->eqSel_].clear(self->mixer_.monitor(self->eqSel_).eq);
+        self->refreshEqPanel();
+        self->publishMonitors();
+    }, this);
+    alInfo_ = new Fl_Box(x + 600, sy, 190, 28);
+    alInfo_->labelsize(12);
+    alInfo_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+    for (unsigned k = 0; k < kSuspectButtons; ++k) {
+        // Solo i pulsanti che stanno nella larghezza della finestra.
+        const int bxk = x + 795 + static_cast<int>(k) * 236;
+        auto* b = new Fl_Button(bxk, sy, 230, 28);
+        b->labelsize(12);
+        b->color(fl_rgb_color(120, 30, 28));
+        b->labelcolor(FL_WHITE);
+        b->tooltip("Applica un notch su questa frequenza (stessa frequenza: lo approfondisce di 3 dB)");
+        auto ctx = std::make_unique<StripCtx>(StripCtx{this, k});
+        b->callback([](Fl_Widget*, void* d) {
+            auto* c = static_cast<StripCtx*>(d);
+            auto* self = c->win;
+            const float hz = self->alApplyHz_[c->index];
+            auto& eq = self->mixer_.monitor(self->eqSel_).eq;
+            const int band = applyFeedbackNotch(eq, hz, kSuggestedNotchCutDb, kSuggestedNotchQ, -3.0f, -30.0f);
+            char t[96];
+            if (band < 0) std::snprintf(t, sizeof t, "Nessun notch libero su %s", self->mixer_.monitor(self->eqSel_).name.c_str());
+            else std::snprintf(t, sizeof t, "Notch %u a %.0f Hz, %.1f dB", band - kEqBandFirstNotch + 1, hz, eq.bands[static_cast<size_t>(band)].gainDb);
+            self->setStatus(t);
+            self->refreshEqPanel();
+            self->publishMonitors();
+        }, ctx.get());
+        eqCtx_.push_back(std::move(ctx));
+        b->hide();
+        alApply_[k] = b;
+        alFits_[k] = bxk + 230 <= x + w - 10;
+    }
 
     // Tabella delle bande in due colonne di 10 righe.
-    const int ty = gy + gh + 8;
+    const int ty = sy + 34;
     const int colW = (w - 30) / 2;
     const int rowH = std::clamp((y + h - ty - 30) / 10, 22, 34);
     for (int col = 0; col < 2; ++col) {
@@ -1467,7 +1541,119 @@ void MainWindow::refreshEqPanel() {
     eqGraph_->setEq(eq, engine_.status().sampleRate);
     eqGraph_->setTitle(mixer_.monitor(eqSel_).name + "  (spettro dell'uscita)");
     eqGraph_->clearFrame();
+    eqGraph_->setAutoBands(fbAuto_[eqSel_].ownedBands());
+    refreshSuspectButtons();
     for (unsigned i = 0; i < kMonitorBuses; ++i) eqSelBtn_[i]->redraw();
+}
+
+void MainWindow::applyEqFromGraph() {
+    // Il grafico ha già applicato e corretto la modifica: copia nel modello e nella tabella.
+    auto& eq = mixer_.monitor(eqSel_).eq;
+    eq = eqGraph_->eq();
+    const int i = eqGraph_->editedBand();
+    if (i >= 0) {
+        auto& r = eqRows_[static_cast<size_t>(i)];
+        const auto& b = eq.bands[static_cast<size_t>(i)];
+        r.on->value(b.enabled);
+        r.freq->value(b.freq);
+        r.gain->value(b.gainDb);
+        r.q->value(b.q);
+    }
+    publishMonitors();
+}
+
+void MainWindow::applyAntiLarsenControls() {
+    auto& al = cfg_.antiLarsen;
+    al.mode = static_cast<AntiLarsenMode>(std::clamp(alMode_->value(), 0, 2));
+    static const float kSens[] = {0.15f, 0.5f, 0.85f};
+    al.sensitivity = kSens[std::clamp(alSens_->value(), 0, 2)];
+    al.maxAutoFilters = static_cast<unsigned>(std::max(0, alMaxFilters_->value()) + 1);
+    static const float kCuts[] = {-6, -9, -12, -15, -18, -24, -30};
+    al.maxCutDb = kCuts[std::clamp(alMaxCut_->value(), 0, 6)];
+    for (auto& d : fbDetect_) d.setSensitivity(al.sensitivity);
+    if (al.mode == AntiLarsenMode::Off) {
+        for (auto& d : fbDetect_) d.reset();
+        for (auto& s : fbSuspects_) s.clear();
+    }
+    std::string err;
+    if (!saveConfig(paths_.userConfig, cfg_, err)) setStatus("Impostazioni anti-Larsen non salvate: " + err);
+    refreshSuspectButtons();
+}
+
+// Thread GUI, a ogni tick: analizza lo spettro delle 4 uscite monitor.
+void MainWindow::updateAntiLarsen() {
+    const auto& al = cfg_.antiLarsen;
+    if (al.mode == AntiLarsenMode::Off) return;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - fbStart_).count();
+    bool eqChanged = false;
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        if (!engine_.analyzer().read(kMonitorSourceBase + b, specFrame_) || specFrame_.serial == fbSerial_[b]) continue;
+        fbSerial_[b] = specFrame_.serial;
+        fbDetect_[b].setSensitivity(al.sensitivity);
+        fbDetect_[b].update(specFrame_.avgDb.data(), static_cast<unsigned>(specFrame_.avgDb.size()), specFrame_.fftSize,
+                            specFrame_.sampleRate, now);
+        fbSuspects_[b] = fbDetect_[b].suspects();
+        auto& eq = mixer_.monitor(b).eq;
+        if (fbAuto_[b].step(eq, fbSuspects_[b], al, now)) {
+            eqChanged = true;
+            if (b == eqSel_) refreshEqPanel();
+        }
+        // Barra di stato: una volta per ogni nuova frequenza.
+        if (!fbSuspects_[b].empty() && std::fabs(fbSuspects_[b][0].hz - fbAnnounced_[b]) > fbAnnounced_[b] * 0.03f) {
+            fbAnnounced_[b] = fbSuspects_[b][0].hz;
+            char t[128];
+            std::snprintf(t, sizeof t, "%s: possibile Larsen a %.0f Hz%s", mixer_.monitor(b).name.c_str(),
+                          fbSuspects_[b][0].hz, al.mode == AntiLarsenMode::Auto ? " (notch automatico)" : "");
+            setStatus(t);
+        } else if (fbSuspects_[b].empty()) {
+            fbAnnounced_[b] = 0;
+        }
+    }
+    if (eqChanged) publishMonitors();
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        // Selettore dell'uscita in rosso se ci sono sospetti.
+        const Fl_Color c = fbSuspects_[b].empty() ? fl_rgb_color(230, 120, 30) : fl_rgb_color(255, 40, 30);
+        if (eqSelBtn_[b]->selection_color() != c) {
+            eqSelBtn_[b]->selection_color(c);
+            eqSelBtn_[b]->labelcolor(fbSuspects_[b].empty() ? FL_FOREGROUND_COLOR : fl_rgb_color(255, 90, 70));
+            eqSelBtn_[b]->redraw();
+        }
+    }
+    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) refreshSuspectButtons();
+}
+
+void MainWindow::refreshSuspectButtons() {
+    if (!alInfo_) return;
+    const auto& al = cfg_.antiLarsen;
+    const auto& sus = fbSuspects_[eqSel_];
+    std::string info;
+    if (al.mode == AntiLarsenMode::Off) info = "Anti-Larsen spento";
+    else if (sus.empty()) info = "Nessuna frequenza sospetta";
+    else info = "Possibile Larsen (" + std::to_string(sus.size()) + "):";
+    if (info != alInfoText_) {
+        alInfoText_ = info;
+        alInfo_->label(alInfoText_.c_str());
+        alInfo_->labelcolor(sus.empty() || al.mode == AntiLarsenMode::Off ? fl_rgb_color(170, 170, 170)
+                                                                           : fl_rgb_color(255, 90, 70));
+        alInfo_->redraw();
+    }
+    for (unsigned k = 0; k < kSuspectButtons; ++k) {
+        auto* b = alApply_[k];
+        if (al.mode == AntiLarsenMode::Off || k >= sus.size() || !alFits_[k]) {
+            if (b->visible()) b->hide();
+            continue;
+        }
+        char t[96];
+        std::snprintf(t, sizeof t, "%.0f Hz  +%.0f dB  %.0f s  -> NOTCH", sus[k].hz, sus[k].prominenceDb, sus[k].ageSec);
+        if (alApplyText_[k] != t) {
+            alApplyText_[k] = t;
+            b->label(alApplyText_[k].c_str());
+            b->redraw();
+        }
+        alApplyHz_[k] = sus[k].hz;
+        if (!b->visible()) b->show();
+    }
+    eqGraph_->setSuspects(al.mode == AntiLarsenMode::Off ? std::vector<FeedbackCandidate>{} : sus);
 }
 
 void MainWindow::showScreen(Screen s) {

@@ -71,12 +71,23 @@ struct AnalyzerSettings {
     float peakHoldSec = 2.0f;      // tempo di tenuta dei picchi (0 = infinito), 0..60
 };
 
+// Fase 6: sistema anti-Larsen (rilevamento sulle uscite monitor).
+enum class AntiLarsenMode { Off, Assist, Auto };
+const char* antiLarsenModeName(AntiLarsenMode m);   // "off" | "assist" | "auto"
+struct AntiLarsenSettings {
+    AntiLarsenMode mode = AntiLarsenMode::Assist; // Assist: solo suggerimenti
+    float sensitivity = 0.5f;      // 0 (prudente) .. 1 (sensibile)
+    unsigned maxAutoFilters = 4;   // notch che la modalità automatica può creare per uscita, 1..8
+    float maxCutDb = -12.0f;       // attenuazione massima dei notch automatici, -30..-3
+};
+
 struct AppConfig {
     int version = kConfigVersion;
     AudioSettings audio;
     PathSettings paths;
     UiSettings ui;
     AnalyzerSettings analyzer;
+    AntiLarsenSettings antiLarsen;
 };
 
 // Esito di un'operazione di caricamento/validazione: gli avvisi non bloccano,
@@ -533,6 +544,86 @@ private:
     };
     OutFit fitL_, fitR_;
     std::array<OutFit, kMonitorBuses * 2> fitMon_{};
+};
+
+// ===========================================================================
+// FASE 6 - Anti-Larsen (DSPProcessor.cpp)
+// ===========================================================================
+// Un picco viene considerato possibile Larsen quando, nello spettro di
+// un'uscita, è stretto e molto sopra il livello circostante, resta alla stessa
+// frequenza per un certo tempo, non cala e non fa parte di una serie armonica
+// (le note musicali hanno armoniche, il Larsen in genere no). È un aiuto:
+// nessun rilevamento automatico garantisce l'assenza di Larsen.
+struct FeedbackCandidate {
+    float hz = 0;
+    float db = 0;              // livello del picco (dBFS dello spettro)
+    float prominenceDb = 0;    // quanto supera la mediana attorno (±1/3 ottava)
+    float ageSec = 0;          // da quanto è presente
+    float driftCents = 0;      // variazione massima di frequenza
+    float slopeDbPerSec = 0;   // andamento del livello
+    float harmonicRatio = 0;   // quota recente dei frame in cui sembrava parte di una serie armonica
+    float score = 0;           // 0..1 (1 = Larsen molto probabile)
+    bool feedback = false;     // supera tutte le soglie
+};
+
+class FeedbackDetector {
+public:
+    void reset();
+    void setSensitivity(float s);  // 0..1
+    float sensitivity() const { return sensitivity_; }
+    // db: spettro in dB (bins valori) calcolato con FFT di fftSize campioni.
+    // timeSec: istante dello spettro (crescente).
+    void update(const float* db, unsigned bins, unsigned fftSize, unsigned sampleRate, double timeSec);
+    const std::vector<FeedbackCandidate>& candidates() const { return out_; }
+    std::vector<FeedbackCandidate> suspects() const;  // solo feedback == true, dal più probabile
+
+    // Soglie derivate dalla sensibilità (pubbliche per test e interfaccia).
+    float minProminenceDb() const;
+    float minAgeSec() const;
+
+private:
+    struct Track {
+        double hz = 0, firstSeen = 0, lastSeen = 0;
+        double minHz = 0, maxHz = 0;
+        float db = 0, prominence = 0;
+        unsigned frames = 0;
+        float harmonic = 0;  // media recente dei frame in cui era un'armonica
+        std::vector<std::pair<double, float>> levels;  // (tempo, dB) recenti
+        bool matched = false;
+    };
+    std::vector<Track> tracks_;
+    std::vector<FeedbackCandidate> out_;
+    std::vector<float> scratch_;
+    float sensitivity_ = 0.5f;
+    double lastTime_ = -1;
+};
+
+// Notch suggerito per una frequenza: Q stretto (circa 1/15 di ottava).
+inline constexpr float kSuggestedNotchQ = 20.0f;
+inline constexpr float kSuggestedNotchCutDb = -6.0f;
+
+// Applica un notch all'EQ: se esiste già un notch acceso entro 1/12 di ottava lo
+// approfondisce di 'stepDb' (fino a maxCutDb), altrimenti usa la prima banda
+// notch spenta. Restituisce l'indice della banda o -1 se non ce n'è una libera.
+int applyFeedbackNotch(EqSettings& eq, float hz, float cutDb, float q, float stepDb, float maxCutDb);
+
+// Modalità automatica per un'uscita (thread GUI): sui sospetti del rilevatore
+// crea notch (al massimo maxAutoFilters, solo nelle bande che ha creato lei) o
+// approfondisce quelli già creati di 3 dB al secondo finché il picco resta.
+class FeedbackAutoNotcher {
+public:
+    void reset();
+    // true se l'EQ è cambiato.
+    bool step(EqSettings& eq, const std::vector<FeedbackCandidate>& suspects, const AntiLarsenSettings& s,
+              double timeSec);
+    // Bande create dalla modalità automatica (indici assoluti nell'EQ).
+    std::vector<unsigned> ownedBands() const;
+    // Spegne le bande create automaticamente.
+    void clear(EqSettings& eq);
+
+private:
+    std::array<bool, kEqNotches> owned_{};
+    std::array<double, kEqNotches> lastChange_{};
 };
 
 // ===========================================================================

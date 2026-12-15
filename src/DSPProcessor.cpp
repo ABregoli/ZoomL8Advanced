@@ -573,4 +573,243 @@ void EqProcessor::process(float* left, float* right, unsigned frames) noexcept {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Fase 6 - Anti-Larsen
+// ---------------------------------------------------------------------------
+const char* antiLarsenModeName(AntiLarsenMode m) {
+    switch (m) {
+    case AntiLarsenMode::Off: return "off";
+    case AntiLarsenMode::Auto: return "auto";
+    default: return "assist";
+    }
+}
+
+void FeedbackDetector::reset() {
+    tracks_.clear();
+    out_.clear();
+    lastTime_ = -1;
+}
+
+void FeedbackDetector::setSensitivity(float s) {
+    sensitivity_ = std::isfinite(s) ? std::clamp(s, 0.0f, 1.0f) : 0.5f;
+}
+
+float FeedbackDetector::minProminenceDb() const { return 22.0f - 10.0f * sensitivity_; } // 22..12 dB
+float FeedbackDetector::minAgeSec() const { return 2.0f - 1.2f * sensitivity_; }         // 2,0..0,8 s
+
+namespace {
+constexpr float kMaxDriftCents = 25.0f;     // il Larsen resta fermo in frequenza
+constexpr float kMinSlopeDbPerSec = -3.0f;  // una nota che si spegne non è Larsen
+constexpr float kMaxHarmonicRatio = 0.3f;   // parte di una serie armonica = musica
+constexpr double kTrackWindowOct = 1.0 / 24.0;
+constexpr double kLevelHistorySec = 2.0;
+
+// true se a e b stanno in rapporto intero 2..6 (uno è armonica dell'altro).
+bool harmonicPair(double a, double b) {
+    const double r = a > b ? a / b : b / a;
+    const double n = std::round(r);
+    return n >= 2.0 && n <= 6.0 && std::fabs(r - n) / n < 0.006;
+}
+} // namespace
+
+void FeedbackDetector::update(const float* db, unsigned bins, unsigned fftSize, unsigned sampleRate,
+                              double timeSec) {
+    if (!db || bins < 16 || fftSize == 0 || sampleRate == 0 || !std::isfinite(timeSec)) return;
+    if (lastTime_ >= 0 && timeSec <= lastTime_) return;
+    const double dt = lastTime_ < 0 ? 0.0 : timeSec - lastTime_;
+    lastTime_ = timeSec;
+    const double binHz = static_cast<double>(sampleRate) / fftSize;
+
+    float maxDb = kSpectrumFloorDb;
+    for (unsigned k = 1; k < bins; ++k) maxDb = std::max(maxDb, db[k]);
+    const auto peaks = findSpectrumPeaks(db, bins, fftSize, sampleRate, 12, std::max(maxDb - 45.0f, -90.0f));
+
+    // Prominenza: picco meno la mediana dello spettro entro ±1/3 di ottava
+    // (escluso il lobo del picco stesso).
+    std::vector<float> prom(peaks.size(), 0.0f);
+    std::vector<bool> harm(peaks.size(), false);
+    for (size_t i = 0; i < peaks.size(); ++i) {
+        const double k0 = peaks[i].hz / binHz;
+        const auto lo = static_cast<long>(std::floor(k0 / std::pow(2.0, 1.0 / 3.0)));
+        const auto hi = static_cast<long>(std::ceil(k0 * std::pow(2.0, 1.0 / 3.0)));
+        scratch_.clear();
+        for (long k = std::max(1L, lo); k <= std::min<long>(bins - 1, hi); ++k)
+            if (std::fabs(static_cast<double>(k) - k0) > 3.0) scratch_.push_back(db[k]);
+        if (scratch_.size() < 4) continue;
+        auto mid = scratch_.begin() + static_cast<long>(scratch_.size() / 2);
+        std::nth_element(scratch_.begin(), mid, scratch_.end());
+        prom[i] = peaks[i].db - *mid;
+        // Parte di una serie armonica: armonica superiore di un picco più basso
+        // non molto più debole, oppure fondamentale con almeno due armoniche.
+        // Un Larsen che cade per caso su un multiplo di una nota è molto più
+        // forte dell'armonica attesa e non viene escluso.
+        unsigned uppers = 0;
+        for (size_t j = 0; j < peaks.size(); ++j) {
+            if (j == i || !harmonicPair(peaks[i].hz, peaks[j].hz)) continue;
+            if (peaks[j].hz < peaks[i].hz && peaks[i].db <= peaks[j].db + 6.0f) harm[i] = true;
+            if (peaks[j].hz > peaks[i].hz && peaks[j].db <= peaks[i].db + 6.0f && peaks[j].db > peaks[i].db - 30.0f) ++uppers;
+        }
+        if (uppers >= 2) harm[i] = true;
+    }
+
+    for (auto& t : tracks_) t.matched = false;
+    for (size_t i = 0; i < peaks.size(); ++i) {
+        const double hz = peaks[i].hz;
+        Track* best = nullptr;
+        double bestDist = kTrackWindowOct;
+        for (auto& t : tracks_) {
+            const double d = std::fabs(std::log2(hz / t.hz));
+            if (!t.matched && d < bestDist) { best = &t; bestDist = d; }
+        }
+        if (!best) {
+            tracks_.push_back(Track{});
+            best = &tracks_.back();
+            best->hz = best->minHz = best->maxHz = hz;
+            best->firstSeen = timeSec;
+            best->prominence = prom[i];
+        }
+        Track& t = *best;
+        t.hz = 0.7 * t.hz + 0.3 * hz;
+        t.minHz = std::min(t.minHz, hz);
+        t.maxHz = std::max(t.maxHz, hz);
+        t.db = peaks[i].db;
+        t.prominence = 0.5f * t.prominence + 0.5f * prom[i];
+        ++t.frames;
+        // Media mobile (~0,3 s): conta il comportamento recente del picco.
+        t.harmonic = t.frames == 1 ? (harm[i] ? 1.0f : 0.0f) : t.harmonic + 0.15f * ((harm[i] ? 1.0f : 0.0f) - t.harmonic);
+        t.levels.emplace_back(timeSec, peaks[i].db);
+        while (!t.levels.empty() && t.levels.front().first < timeSec - kLevelHistorySec) t.levels.erase(t.levels.begin());
+        t.lastSeen = timeSec;
+        t.matched = true;
+    }
+    // Un picco che sparisce per più di ~0,3 s (o 3 frame) non è un Larsen in corso.
+    const double gone = std::max(0.3, 3.0 * dt);
+    tracks_.erase(std::remove_if(tracks_.begin(), tracks_.end(),
+                                 [&](const Track& t) { return timeSec - t.lastSeen > gone; }),
+                  tracks_.end());
+
+    out_.clear();
+    const float minProm = minProminenceDb(), minAge = minAgeSec();
+    for (const auto& t : tracks_) {
+        if (!t.matched) continue;
+        FeedbackCandidate c;
+        c.hz = static_cast<float>(t.hz);
+        c.db = t.db;
+        c.prominenceDb = t.prominence;
+        c.ageSec = static_cast<float>(timeSec - t.firstSeen);
+        c.driftCents = static_cast<float>(1200.0 * std::log2(t.maxHz / t.minHz));
+        c.harmonicRatio = t.harmonic;
+        if (t.levels.size() >= 3 && t.levels.back().first - t.levels.front().first >= 0.3) {
+            double st = 0, sl = 0, stt = 0, stl = 0;
+            const double n = static_cast<double>(t.levels.size()), t0 = t.levels.front().first;
+            for (const auto& [tt, l] : t.levels) {
+                const double x = tt - t0;
+                st += x; sl += l; stt += x * x; stl += x * l;
+            }
+            const double den = n * stt - st * st;
+            if (den > 1e-12) c.slopeDbPerSec = static_cast<float>((n * stl - st * sl) / den);
+        }
+        const bool promOk = c.prominenceDb >= minProm;
+        const bool ageOk = c.ageSec >= minAge;
+        const bool driftOk = c.driftCents <= kMaxDriftCents;
+        const bool slopeOk = c.slopeDbPerSec >= kMinSlopeDbPerSec;
+        const bool harmOk = c.harmonicRatio < kMaxHarmonicRatio;
+        c.feedback = promOk && ageOk && driftOk && slopeOk && harmOk && c.db > -90.0f;
+        // Punteggio indicativo per l'interfaccia: media dei criteri (0..1).
+        const float sProm = std::clamp(c.prominenceDb / minProm, 0.0f, 1.0f);
+        const float sAge = std::clamp(c.ageSec / minAge, 0.0f, 1.0f);
+        const float sDrift = driftOk ? 1.0f : 0.0f;
+        const float sSlope = slopeOk ? 1.0f : 0.0f;
+        const float sHarm = std::clamp(1.0f - c.harmonicRatio / kMaxHarmonicRatio, 0.0f, 1.0f);
+        c.score = (sProm + sAge + sDrift + sSlope + sHarm) / 5.0f;
+        if (!c.feedback) c.score = std::min(c.score, 0.8f);
+        out_.push_back(c);
+    }
+    std::sort(out_.begin(), out_.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
+}
+
+std::vector<FeedbackCandidate> FeedbackDetector::suspects() const {
+    std::vector<FeedbackCandidate> s;
+    for (const auto& c : out_)
+        if (c.feedback) s.push_back(c);
+    return s;
+}
+
+int applyFeedbackNotch(EqSettings& eq, float hz, float cutDb, float q, float stepDb, float maxCutDb) {
+    if (!(hz >= kSpectrumMinHz && hz <= kSpectrumMaxHz)) return -1;
+    maxCutDb = std::clamp(maxCutDb, -60.0f, 0.0f);
+    for (unsigned i = kEqBandFirstNotch; i < kEqBands; ++i) {
+        auto& b = eq.bands[i];
+        if (b.enabled && std::fabs(std::log2(b.freq / hz)) < 1.0 / 12.0) {
+            b.gainDb = std::max(maxCutDb, b.gainDb + std::min(0.0f, stepDb));
+            return static_cast<int>(i);
+        }
+    }
+    for (unsigned i = kEqBandFirstNotch; i < kEqBands; ++i) {
+        auto& b = eq.bands[i];
+        if (b.enabled) continue;
+        b.freq = hz;
+        b.gainDb = std::clamp(cutDb, maxCutDb, 0.0f);
+        b.q = std::clamp(q, 0.1f, 40.0f);
+        b.enabled = true;
+        return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void FeedbackAutoNotcher::reset() {
+    owned_.fill(false);
+    lastChange_.fill(0.0);
+}
+
+std::vector<unsigned> FeedbackAutoNotcher::ownedBands() const {
+    std::vector<unsigned> v;
+    for (unsigned i = 0; i < kEqNotches; ++i)
+        if (owned_[i]) v.push_back(kEqBandFirstNotch + i);
+    return v;
+}
+
+void FeedbackAutoNotcher::clear(EqSettings& eq) {
+    for (unsigned i = 0; i < kEqNotches; ++i)
+        if (owned_[i]) eq.bands[kEqBandFirstNotch + i].enabled = false;
+    reset();
+}
+
+bool FeedbackAutoNotcher::step(EqSettings& eq, const std::vector<FeedbackCandidate>& suspects,
+                               const AntiLarsenSettings& s, double timeSec) {
+    // Una banda spenta o spostata a mano non è più della modalità automatica.
+    for (unsigned i = 0; i < kEqNotches; ++i)
+        if (owned_[i] && !eq.bands[kEqBandFirstNotch + i].enabled) owned_[i] = false;
+    if (s.mode != AntiLarsenMode::Auto) return false;
+    const float maxCut = std::clamp(s.maxCutDb, -30.0f, -3.0f);
+    bool changed = false;
+    for (const auto& c : suspects) {
+        int near = -1;
+        for (unsigned i = 0; i < kEqNotches; ++i) {
+            const auto& b = eq.bands[kEqBandFirstNotch + i];
+            if (b.enabled && std::fabs(std::log2(b.freq / c.hz)) < 1.0 / 12.0) { near = static_cast<int>(i); break; }
+        }
+        if (near >= 0) {
+            // Picco ancora presente sopra un notch automatico: si scende di 3 dB al secondo.
+            auto& b = eq.bands[kEqBandFirstNotch + static_cast<unsigned>(near)];
+            if (owned_[static_cast<size_t>(near)] && timeSec - lastChange_[static_cast<size_t>(near)] >= 1.0 &&
+                b.gainDb > maxCut) {
+                b.gainDb = std::max(maxCut, b.gainDb - 3.0f);
+                lastChange_[static_cast<size_t>(near)] = timeSec;
+                changed = true;
+            }
+            continue; // un notch dell'utente non viene toccato
+        }
+        unsigned ownedCount = 0;
+        for (bool o : owned_) ownedCount += o ? 1u : 0u;
+        if (ownedCount >= std::clamp(s.maxAutoFilters, 1u, kEqNotches)) continue;
+        const int idx = applyFeedbackNotch(eq, c.hz, std::max(maxCut, kSuggestedNotchCutDb), kSuggestedNotchQ, 0.0f, maxCut);
+        if (idx < 0) continue;
+        owned_[static_cast<size_t>(idx) - kEqBandFirstNotch] = true;
+        lastChange_[static_cast<size_t>(idx) - kEqBandFirstNotch] = timeSec;
+        changed = true;
+    }
+    return changed;
+}
+
 } // namespace zl8

@@ -81,6 +81,19 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg) {
         fixes.push_back("analyzer.peakHoldSec fuori range (0..60), uso 2");
         an.peakHoldSec = 2.0f;
     }
+    auto& al = cfg.antiLarsen;
+    if (!(al.sensitivity >= 0.0f && al.sensitivity <= 1.0f)) {
+        fixes.push_back("antiLarsen.sensitivity fuori range (0..1), uso 0.5");
+        al.sensitivity = 0.5f;
+    }
+    if (al.maxAutoFilters < 1 || al.maxAutoFilters > kEqNotches) {
+        fixes.push_back("antiLarsen.maxAutoFilters fuori range (1..8), uso 4");
+        al.maxAutoFilters = 4;
+    }
+    if (!(al.maxCutDb >= -30.0f && al.maxCutDb <= -3.0f)) {
+        fixes.push_back("antiLarsen.maxCutDb fuori range (-30..-3), uso -12");
+        al.maxCutDb = -12.0f;
+    }
     PathSettings def;
     if (cfg.paths.profiles.empty()) cfg.paths.profiles = def.profiles;
     if (cfg.paths.setlists.empty()) cfg.paths.setlists = def.setlists;
@@ -145,6 +158,17 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         readField(*it, "averagingMs", cfg.analyzer.averagingMs, r.warnings, "analyzer");
         readField(*it, "peakHoldSec", cfg.analyzer.peakHoldSec, r.warnings, "analyzer");
     }
+    if (auto it = j.find("antiLarsen"); it != j.end() && it->is_object()) {
+        std::string mode = antiLarsenModeName(cfg.antiLarsen.mode);
+        readField(*it, "mode", mode, r.warnings, "antiLarsen");
+        if (mode == "off") cfg.antiLarsen.mode = AntiLarsenMode::Off;
+        else if (mode == "auto") cfg.antiLarsen.mode = AntiLarsenMode::Auto;
+        else if (mode == "assist") cfg.antiLarsen.mode = AntiLarsenMode::Assist;
+        else r.warnings.push_back("antiLarsen.mode '" + mode + "' non valido, uso assist");
+        readField(*it, "sensitivity", cfg.antiLarsen.sensitivity, r.warnings, "antiLarsen");
+        readField(*it, "maxAutoFilters", cfg.antiLarsen.maxAutoFilters, r.warnings, "antiLarsen");
+        readField(*it, "maxCutDb", cfg.antiLarsen.maxCutDb, r.warnings, "antiLarsen");
+    }
     cfg.version = kConfigVersion;
     auto fixes = sanitizeConfig(cfg);
     r.warnings.insert(r.warnings.end(), fixes.begin(), fixes.end());
@@ -185,6 +209,11 @@ std::string configToJson(const AppConfig& cfg) {
          {{"fftSize", cfg.analyzer.fftSize},
           {"averagingMs", cfg.analyzer.averagingMs},
           {"peakHoldSec", cfg.analyzer.peakHoldSec}}},
+        {"antiLarsen",
+         {{"mode", antiLarsenModeName(cfg.antiLarsen.mode)},
+          {"sensitivity", cfg.antiLarsen.sensitivity},
+          {"maxAutoFilters", cfg.antiLarsen.maxAutoFilters},
+          {"maxCutDb", cfg.antiLarsen.maxCutDb}}},
     };
     return j.dump(2) + "\n";
 }

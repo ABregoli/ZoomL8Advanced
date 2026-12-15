@@ -14,6 +14,8 @@
 // Fase 5: filtri biquad (risposta in frequenza), EQ con parametri inseguiti
 //         senza click, bus monitor (indipendenza dal Master, solo/mute/mono,
 //         avviso di anello, JSON v2 e v1, preset), mixing e EQ nel motore.
+// Fase 6: rilevamento del Larsen (Larsen simulato trovato, accordi e note che
+//         si spengono esclusi), notch suggeriti e automatici con i loro limiti.
 #include "AudioApp.h"
 
 #include <algorithm>
@@ -1331,6 +1333,172 @@ static void testNoAllocationInProcess() {
     CHECK(g_allocs.load() == 0);
 }
 
+// --- Fase 6: anti-Larsen ---------------------------------------------------
+namespace {
+// Analizza un segnale generato a blocchi e passa gli spettri (mediati come
+// nell'analizzatore, ~300 ms) al rilevatore. gen(n) restituisce il campione n.
+template <class Gen>
+zl8::FeedbackDetector runDetector(Gen gen, double seconds, float sensitivity = 0.5f) {
+    const unsigned sr = 48000, n = 4096, hop = 1600;
+    zl8::SpectrumCore core;
+    core.prepare(n);
+    zl8::FeedbackDetector det;
+    det.setSensitivity(sensitivity);
+    std::vector<float> win(n), power(core.bins()), avg(core.bins(), 0.0f), db(core.bins());
+    const float a = 1.0f - std::exp(-static_cast<float>(hop) / (0.3f * sr));
+    bool first = true;
+    for (size_t start = 0; start + n < static_cast<size_t>(seconds * sr); start += hop) {
+        for (unsigned i = 0; i < n; ++i) win[i] = gen(start + i);
+        core.compute(win.data(), power.data());
+        for (unsigned k = 0; k < core.bins(); ++k) {
+            avg[k] = first ? power[k] : avg[k] + a * (power[k] - avg[k]);
+            db[k] = zl8::powerToDb(avg[k]);
+        }
+        first = false;
+        det.update(db.data(), core.bins(), n, sr, static_cast<double>(start + n) / sr);
+    }
+    return det;
+}
+
+struct Noise {
+    uint32_t s = 12345;
+    float next() {
+        s = s * 1664525u + 1013904223u;
+        return static_cast<float>(s >> 8) / 8388608.0f - 1.0f;
+    }
+};
+
+// Nota "musicale" con 5 armoniche decrescenti.
+float note(double f, double t, float amp) {
+    float v = 0;
+    for (int h = 1; h <= 5; ++h) v += amp / static_cast<float>(h) * static_cast<float>(std::sin(2 * M_PI * f * h * t));
+    return v;
+}
+} // namespace
+
+static void testAntiLarsen() {
+    constexpr double sr = 48000.0;
+    // 1. Musica che cambia ogni 0,4 s + rumore + Larsen a 2637 Hz che cresce.
+    {
+        static const double notes[] = {110.0, 146.83, 164.81, 196.0, 220.0, 261.63, 293.66, 329.63};
+        std::vector<float> sig(static_cast<size_t>(6 * sr));
+        Noise nz;
+        for (size_t i = 0; i < sig.size(); ++i) {
+            const double t = i / sr;
+            const size_t seg = static_cast<size_t>(t / 0.4);
+            float v = 0.002f * nz.next();
+            v += note(notes[seg % 8], t, 0.08f) + note(notes[(seg * 3 + 2) % 8] * 2, t, 0.05f);
+            if (t > 1.0) {
+                const float amp = 0.003f * std::pow(10.0f, static_cast<float>(std::min(t - 1.0, 3.0)) / 3.0f * 1.5f);
+                v += amp * static_cast<float>(std::sin(2 * M_PI * 2637.0 * t));
+            }
+            sig[i] = v;
+        }
+        auto det = runDetector([&](size_t i) { return sig[i]; }, 6.0);
+        const auto sus = det.suspects();
+        CHECK(!sus.empty());
+        bool found = false, music = false;
+        for (const auto& c : sus) {
+            if (std::fabs(c.hz - 2637.0f) < 2637.0f * 0.01f) found = true;
+            else music = true;
+        }
+        CHECK(found);
+        CHECK(!music); // nessuna nota della musica scambiata per Larsen
+    }
+    // 2. Accordo d'organo tenuto 5 s (Do-Mi-Sol con armoniche): non è Larsen.
+    {
+        Noise nz;
+        auto det = runDetector([&](size_t i) {
+            const double t = i / sr;
+            return 0.002f * nz.next() + note(261.63, t, 0.06f) + note(329.63, t, 0.06f) + note(392.0, t, 0.06f);
+        }, 5.0);
+        CHECK(det.suspects().empty());
+        CHECK(!det.candidates().empty()); // i picchi ci sono, ma esclusi come armoniche
+    }
+    // 3. Nota senza armoniche che si spegne (10 dB/s): non è Larsen.
+    {
+        Noise nz;
+        auto det = runDetector([&](size_t i) {
+            const double t = i / sr;
+            return 0.0005f * nz.next() +
+                   0.3f * std::pow(10.0f, static_cast<float>(-10.0 * t / 20.0)) * static_cast<float>(std::sin(2 * M_PI * 880.0 * t));
+        }, 4.0, 1.0f);
+        CHECK(det.suspects().empty());
+    }
+    // 4. Sensibilità: soglie più basse con sensibilità alta.
+    {
+        zl8::FeedbackDetector d;
+        d.setSensitivity(0.0f);
+        const float p0 = d.minProminenceDb(), a0 = d.minAgeSec();
+        d.setSensitivity(1.0f);
+        CHECK(d.minProminenceDb() < p0 && d.minAgeSec() < a0);
+        d.setSensitivity(std::nanf(""));
+        CHECK(d.sensitivity() == 0.5f);
+    }
+    // 5. Applicazione dei notch.
+    {
+        auto eq = zl8::EqSettings::defaults();
+        const int i = zl8::applyFeedbackNotch(eq, 2637.0f, -6.0f, 20.0f, -3.0f, -12.0f);
+        CHECK(i == static_cast<int>(zl8::kEqBandFirstNotch));
+        CHECK(eq.bands[static_cast<size_t>(i)].enabled && eq.bands[static_cast<size_t>(i)].gainDb == -6.0f);
+        // Stessa frequenza (entro 1/12 di ottava): stessa banda, più profonda.
+        CHECK(zl8::applyFeedbackNotch(eq, 2650.0f, -6.0f, 20.0f, -3.0f, -12.0f) == i);
+        CHECK(eq.bands[static_cast<size_t>(i)].gainDb == -9.0f);
+        zl8::applyFeedbackNotch(eq, 2650.0f, -6.0f, 20.0f, -3.0f, -10.0f);
+        CHECK(eq.bands[static_cast<size_t>(i)].gainDb == -10.0f); // limite
+        for (unsigned k = 1; k < zl8::kEqNotches; ++k)
+            CHECK(zl8::applyFeedbackNotch(eq, 100.0f * (k + 1) * 1.3f, -6, 20, -3, -12) == static_cast<int>(zl8::kEqBandFirstNotch + k));
+        CHECK(zl8::applyFeedbackNotch(eq, 15000.0f, -6, 20, -3, -12) == -1); // nessuna banda libera
+    }
+    // 6. Modalità automatica: limiti di numero e attenuazione, notch dell'utente intatti.
+    {
+        auto eq = zl8::EqSettings::defaults();
+        auto& user = eq.bands[zl8::kEqBandFirstNotch];
+        user.enabled = true;
+        user.freq = 1000.0f;
+        user.gainDb = -4.0f;
+        zl8::AntiLarsenSettings s;
+        s.mode = zl8::AntiLarsenMode::Auto;
+        s.maxAutoFilters = 2;
+        s.maxCutDb = -9.0f;
+        auto sus = [](std::initializer_list<float> hz) {
+            std::vector<zl8::FeedbackCandidate> v;
+            for (float h : hz) { zl8::FeedbackCandidate c; c.hz = h; c.feedback = true; v.push_back(c); }
+            return v;
+        };
+        zl8::FeedbackAutoNotcher an;
+        CHECK(an.step(eq, sus({1000.0f, 2500.0f, 3500.0f, 5000.0f}), s, 0.0));
+        CHECK(user.gainDb == -4.0f);                 // notch dell'utente non toccato
+        CHECK(an.ownedBands().size() == 2);          // massimo 2 automatici
+        const auto b = an.ownedBands()[0];
+        CHECK(eq.bands[b].enabled && eq.bands[b].gainDb == -6.0f && eq.bands[b].q == zl8::kSuggestedNotchQ);
+        CHECK(!an.step(eq, sus({2500.0f}), s, 0.5)); // meno di 1 s: non scende
+        CHECK(an.step(eq, sus({2500.0f}), s, 1.0));
+        CHECK(eq.bands[b].gainDb == -9.0f);
+        CHECK(!an.step(eq, sus({2500.0f}), s, 3.0)); // già al massimo
+        s.mode = zl8::AntiLarsenMode::Assist;
+        CHECK(!an.step(eq, sus({7000.0f}), s, 4.0));  // in modalità assistita non cambia nulla
+        an.clear(eq);
+        CHECK(!eq.bands[b].enabled && user.enabled && an.ownedBands().empty());
+    }
+    // 7. Configurazione.
+    {
+        zl8::AppConfig c;
+        auto r = zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,
+            "antiLarsen":{"mode":"auto","sensitivity":0.8,"maxAutoFilters":6,"maxCutDb":-18}})", c);
+        CHECK(r.ok && r.warnings.empty());
+        CHECK(c.antiLarsen.mode == zl8::AntiLarsenMode::Auto && c.antiLarsen.maxAutoFilters == 6 &&
+              c.antiLarsen.maxCutDb == -18.0f && std::fabs(c.antiLarsen.sensitivity - 0.8f) < 1e-6f);
+        zl8::AppConfig back;
+        CHECK(zl8::parseConfig(zl8::configToJson(c), back).ok && back.antiLarsen.mode == zl8::AntiLarsenMode::Auto);
+        r = zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,
+            "antiLarsen":{"mode":"boh","sensitivity":3,"maxAutoFilters":0,"maxCutDb":-90}})", c);
+        CHECK(r.ok && r.warnings.size() == 4);
+        CHECK(c.antiLarsen.mode == zl8::AntiLarsenMode::Assist && c.antiLarsen.sensitivity == 0.5f &&
+              c.antiLarsen.maxAutoFilters == 4 && c.antiLarsen.maxCutDb == -12.0f);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
         zl8::AppConfig cfg;
@@ -1364,6 +1532,7 @@ int main(int argc, char** argv) {
     testEqProcessor();
     testMonitorModel();
     testEngineMonitors();
+    testAntiLarsen();
     testNoAllocationInProcess();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
