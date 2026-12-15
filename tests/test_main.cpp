@@ -23,6 +23,9 @@
 //         (posizione, pausa, spostamento, loop, punti, fine), multitraccia
 //         sincronizzata, click al campione giusto, canali virtuali nel mixer,
 //         basi e click nel motore e nella registrazione.
+// Fase 9: profili per brano (JSON, percorsi, archivio, copie, LOCK,
+//         esportazione), scalette, transizioni 50-500 ms, cambio di brano
+//         con dissolvenza e precarico.
 #include "AudioApp.h"
 
 #include <dr_wav.h>
@@ -2272,6 +2275,304 @@ static void testEngineBacking() {
     rig.e.multitrack().unload();
 }
 
+// --- Fase 9: profili, scene, scalette, transizioni --------------------------
+static zl8::SongProfile sampleProfile(const fs::path& audio) {
+    zl8::SongProfile p;
+    p.name = "Brano Uno";
+    p.autoPlay = true;
+    zl8::MixerModel m;
+    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.channel(3).faderDb = -7.5f;
+    m.master().faderDb = -2.0f;
+    p.mixerJson = m.toJson();
+    p.click.bpm = 132.0f;
+    p.click.beatsPerBar = 3;
+    p.backing.files = {audio};
+    p.backing.startSec = 0.25;
+    p.backing.endSec = 1.5;
+    p.backing.loop = true;
+    zl8::SceneData sc;
+    sc.name = "STROFA";
+    m.channel(3).faderDb = -20.0f;
+    sc.mixerJson = m.toJson();
+    sc.click = p.click;
+    sc.click.bpm = 90.0f;
+    sc.backing.startSec = 0.5;
+    p.scenes.push_back(sc);
+    sc.name = "RITORNELLO";
+    p.scenes.push_back(sc);
+    p.activeScene = 1;
+    return p;
+}
+
+static void testProfiles() {
+    TempDir tmp("prof");
+    const auto songs = tmp.path / "Songs";
+    fs::create_directories(songs / "Audio");
+    CHECK(writeWavFloat(songs / "Audio" / "base.wav", 2, 48000, rampData(2, 4800)));
+    CHECK(writeWavFloat(tmp.path / "fuori.wav", 2, 48000, rampData(2, 4800)));
+    auto p = sampleProfile(songs / "Audio" / "base.wav");
+    p.multitrack.files = {tmp.path / "fuori.wav"};
+
+    // JSON: percorso dentro la cartella relativo, fuori assoluto; tutto ritorna uguale.
+    const std::string text = zl8::profileToJson(p, songs);
+    auto j = nlohmann::json::parse(text);
+    CHECK(j["format"] == "ZoomL8Advanced.SongProfile" && j["version"] == 1);
+    CHECK(j["backing"]["files"][0] == "Audio/base.wav");
+    CHECK(fs::path(j["multitrack"]["files"][0].get<std::string>()).is_absolute());
+    CHECK(j["mixer"].is_object() && j["scenes"].size() == 2);
+    zl8::SongProfile b;
+    std::string err;
+    std::vector<std::string> warn;
+    CHECK(zl8::profileFromJson(text, songs, b, err, &warn));
+    CHECK(warn.empty());
+    CHECK(b.name == "Brano Uno" && b.autoPlay && b.click.bpm == 132.0f && b.click.beatsPerBar == 3);
+    CHECK(fs::equivalent(b.backing.files.at(0), songs / "Audio" / "base.wav"));
+    CHECK(b.backing.startSec == 0.25 && b.backing.endSec == 1.5 && b.backing.loop);
+    CHECK(b.scenes.size() == 2 && b.scenes[0].name == "STROFA" && b.scenes[1].click.bpm == 90.0f);
+    CHECK(b.scenes[0].backing.startSec == 0.5 && b.activeScene == 1);
+    zl8::MixerModel mm;
+    mm.setChannels(std::vector<std::string>(12, "ch"), false);
+    CHECK(mm.fromJson(b.mixerJson, err) && mm.channel(3).faderDb == -7.5f && mm.master().faderDb == -2.0f);
+    CHECK(mm.fromJson(b.scenes[0].mixerJson, err) && mm.channel(3).faderDb == -20.0f);
+
+    // Formati estranei, versioni future, valori fuori scala, file mancanti.
+    CHECK(!zl8::profileFromJson("{}", songs, b, err));
+    CHECK(!zl8::profileFromJson("non json", songs, b, err));
+    j["version"] = 99;
+    CHECK(!zl8::profileFromJson(j.dump(), songs, b, err));
+    j["version"] = 1;
+    j["click"]["bpm"] = 1000;
+    j["activeScene"] = 40;
+    j["backing"]["files"][0] = "Audio/manca.wav";
+    warn.clear();
+    CHECK(zl8::profileFromJson(j.dump(), songs, b, err, &warn));
+    CHECK(b.click.bpm == 300.0f && b.activeScene == 1);
+    CHECK(zl8::missingFiles(b).size() == 1 && warn.size() == 1);
+
+    // Archivio: salva, elenca, carica, copie di sicurezza.
+    zl8::ProfileStore st(songs);
+    CHECK(st.save(p, err));
+    CHECK(st.list() == std::vector<std::string>{"Brano Uno"});
+    CHECK(st.load("Brano Uno", b, err) && b.backing.files.size() == 1 && !b.modified.empty());
+    CHECK(st.backups("Brano Uno").empty());
+    for (int i = 0; i < 23; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        CHECK(st.save(p, err));
+    }
+    CHECK(st.backups("Brano Uno").size() == zl8::ProfileStore::kKeepBackups);
+
+    // Salva con nome (mai sovrascrive), duplica, rinomina.
+    zl8::SongProfile c = p;
+    CHECK(!st.saveAs(c, "Brano Uno", err));
+    CHECK(st.saveAs(c, "Brano Due", err) && c.name == "Brano Due");
+    CHECK(st.duplicate("Brano Due", "Brano Tre", err));
+    CHECK(!st.duplicate("Brano Due", "Brano Tre", err));
+    CHECK(st.rename("Brano Tre", "Bis", err) && st.exists("Bis") && !st.exists("Brano Tre"));
+    CHECK(st.list().size() == 3);
+
+    // LOCK: niente salvataggi, rinomina o eliminazione finché è bloccato.
+    CHECK(st.setLocked("Bis", true, err));
+    CHECK(st.load("Bis", b, err) && b.locked);
+    b.locked = false;  // anche un profilo in memoria "sbloccato" non può scrivere sopra
+    CHECK(!st.save(b, err));
+    CHECK(!st.rename("Bis", "Altro", err));
+    CHECK(!st.remove("Bis", err));
+    CHECK(st.setLocked("Bis", false, err));
+    CHECK(st.remove("Bis", err) && !st.exists("Bis"));
+    bool trashed = false;
+    for (const auto& e : fs::directory_iterator(songs / "Backup"))
+        trashed = trashed || e.path().filename().string().rfind("Bis__eliminato-", 0) == 0;
+    CHECK(trashed);
+    CHECK(st.backups("Bis").size() == 2);  // le copie di LOCK e UNLOCK, non il file eliminato
+
+    // Esporta con le basi e reimporta in un altro archivio.
+    fs::path outDir;
+    CHECK(st.exportTo("Brano Uno", tmp.path / "Export", outDir, err));
+    CHECK(fs::is_regular_file(outDir / "Brano Uno.json"));
+    CHECK(fs::is_regular_file(outDir / "Audio" / "base.wav") && fs::is_regular_file(outDir / "Audio" / "fuori.wav"));
+    {
+        std::ifstream in(outDir / "Brano Uno.json");
+        auto ej = nlohmann::json::parse(in);
+        CHECK(ej["backing"]["files"][0] == "Audio/base.wav" && ej["multitrack"]["files"][0] == "Audio/fuori.wav");
+    }
+    zl8::ProfileStore other(tmp.path / "Altro");
+    std::string name;
+    CHECK(other.importFrom(outDir / "Brano Uno.json", name, err) && name == "Brano Uno");
+    CHECK(other.importFrom(outDir / "Brano Uno.json", name, err) && name == "Brano Uno_2");
+    CHECK(other.load("Brano Uno_2", b, err) && zl8::missingFiles(b).empty());
+    CHECK(b.backing.files.at(0).parent_path().filename() == "Brano Uno_2");
+    CHECK(b.scenes.size() == 2);
+    fs::remove(outDir / "Audio" / "fuori.wav");
+    CHECK(!other.importFrom(outDir / "Brano Uno.json", name, err));
+}
+
+static void testSetlists() {
+    TempDir tmp("setl");
+    zl8::Setlist s;
+    s.name = "Concerto";
+    s.songs = {"Apertura", "Lenta", "Apertura"};
+    zl8::Setlist b;
+    std::string err;
+    CHECK(zl8::setlistFromJson(zl8::setlistToJson(s), b, err) && b.songs == s.songs && b.name == "Concerto");
+    CHECK(!zl8::setlistFromJson(R"({"format":"altro"})", b, err));
+    CHECK(!zl8::setlistFromJson(R"({"format":"ZoomL8Advanced.Setlist","version":7})", b, err));
+
+    CHECK(zl8::setlistNext(s, -1) == 0 && zl8::setlistNext(s, 0) == 1 && zl8::setlistNext(s, 2) == 2);
+    CHECK(zl8::setlistPrevious(s, 2) == 1 && zl8::setlistPrevious(s, 0) == 0);
+    CHECK(zl8::setlistNext(zl8::Setlist{}, 0) == -1);
+
+    zl8::SetlistStore st(tmp.path / "Setlists");
+    CHECK(st.save(s, err) && st.list() == std::vector<std::string>{"Concerto"});
+    CHECK(st.load("Concerto", b, err) && b.songs.size() == 3);
+    CHECK(st.rename("Concerto", "Tour", err) && st.list() == std::vector<std::string>{"Tour"});
+    CHECK(st.remove("Tour", err) && st.list().empty());
+
+    // Progetto completo: scaletta + profili (una volta sola) + basi.
+    zl8::ProfileStore ps(tmp.path / "Songs");
+    CHECK(writeWavFloat(tmp.path / "a.wav", 1, 48000, rampData(1, 480)));
+    zl8::SongProfile p;
+    p.name = "Apertura";
+    p.backing.files = {tmp.path / "a.wav"};
+    CHECK(ps.save(p, err));
+    p.name = "Lenta";
+    p.backing.files.clear();
+    CHECK(ps.save(p, err));
+    fs::path out;
+    CHECK(st.exportProject(s, ps, tmp.path / "Export", out, err));
+    CHECK(fs::is_regular_file(out / "Concerto.json"));
+    CHECK(fs::is_regular_file(out / "Profiles" / "Apertura" / "Apertura.json"));
+    CHECK(fs::is_regular_file(out / "Profiles" / "Apertura" / "Audio" / "a.wav"));
+    CHECK(fs::is_regular_file(out / "Profiles" / "Lenta" / "Lenta.json"));
+    CHECK(!fs::exists(out / "Profiles" / "Apertura_2"));
+    s.songs.push_back("Inesistente");
+    CHECK(!st.exportProject(s, ps, tmp.path / "Export", out, err));
+
+    // Configurazione LIVE: valori validi conservati, altri corretti.
+    zl8::AppConfig cfg;
+    cfg.live.transitionMs = 250;
+    cfg.live.autosaveSec = 30;
+    cfg.live.lastProfile = "Apertura";
+    CHECK(zl8::saveConfig(tmp.path / "c.json", cfg, err));
+    zl8::AppConfig back;
+    auto r = zl8::loadConfig(tmp.path / "c.json", back);
+    CHECK(r.ok && r.warnings.empty() && back.live.transitionMs == 250 && back.live.autosaveSec == 30 &&
+          back.live.lastProfile == "Apertura");
+    cfg.live.transitionMs = 333;
+    cfg.live.autosaveSec = 2;
+    CHECK(!zl8::sanitizeConfig(cfg).empty());
+    CHECK(cfg.live.transitionMs == 100 && cfg.live.autosaveSec >= 15);
+}
+
+// Transizioni fra scene/brani: il fader del Master e la mandata al monitor
+// arrivano al nuovo valore esattamente dopo la durata scelta, senza salti.
+static void testSceneTransitions() {
+    for (float ms : {50.0f, 100.0f, 250.0f, 500.0f}) {
+        zl8::MixerModel m;
+        m.setChannels(std::vector<std::string>(12, "ch"), false);
+        for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
+        m.monitorSend(0, 2).levelDb = 0.0f;
+        m.monitor(0).outLeft = 2;
+        m.monitor(0).outRight = 3;
+        OfflineRig rig(0);
+        rig.e.setMixer(m.snapshot());
+        rig.e.setMonitors(m.monitorSnapshot());
+        auto sig = [](unsigned c, size_t) { return c == 2 ? 0.5f : 0.0f; };
+        rig.run(4, sig);
+        const float a0 = rig.out[255], m0 = rig.out[2 * 256 + 255];
+        m.master().faderDb = -120.0f;
+        m.master().mute = true;
+        m.monitorSend(0, 2).levelDb = -6.0206f;
+        auto snap = m.snapshot();
+        snap.rampSec = ms / 1000.0f;
+        auto mon = m.monitorSnapshot();
+        mon.rampSec = ms / 1000.0f;
+        rig.e.setMixer(snap);
+        rig.e.setMonitors(mon);
+        const size_t n = static_cast<size_t>(ms * 48.0f);
+        std::vector<float> a, b;
+        for (size_t k = 0; k < n / 256 + 3; ++k) {
+            rig.run(1, sig);
+            for (unsigned i = 0; i < 256; ++i) {
+                a.push_back(rig.out[i]);
+                b.push_back(rig.out[2 * 256 + i]);
+            }
+        }
+        float stepA = 0, stepB = 0;
+        float prevA = a0, prevB = m0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            stepA = std::max(stepA, std::fabs(a[i] - prevA));
+            stepB = std::max(stepB, std::fabs(b[i] - prevB));
+            prevA = a[i];
+            prevB = b[i];
+        }
+        // Rampa lineare: passo massimo circa (differenza / campioni).
+        CHECK(stepA <= 1.5f * a0 / n + 1e-6f);
+        CHECK(stepB <= 1.5f * (m0 * 0.5f) / n + 1e-6f);
+        CHECK(std::fabs(a[n / 2] - a0 * 0.5f) < 0.02f);        // a metà strada a metà tempo
+        CHECK(std::fabs(a[n] ) < 1e-6f && std::fabs(a.back()) < 1e-6f);
+        CHECK(std::fabs(b[n] - m0 * 0.5f) < 1e-4f && std::fabs(b.back() - m0 * 0.5f) < 1e-4f);
+        CHECK(a[n - 2 * 48] > 0.0f);                            // non arriva prima del tempo
+    }
+}
+
+// Cambio di brano: il nuovo slot entra fermo, il vecchio si dissolve e poi
+// resta in pausa; nessuna allocazione durante la dissolvenza.
+static void testSongSwitch() {
+    TempDir tmp("switch");
+    CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 96000)));
+    OfflineRig rig(0);
+    zl8::MixerModel m;
+    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = true;
+    rig.e.setMixer(m.snapshot());
+    rig.e.setMonitors(m.monitorSnapshot());
+    auto zero = [](unsigned, size_t) { return 0.0f; };
+    rig.run(2, zero);
+    std::string err;
+    CHECK(rig.e.activeSlot() == 0);
+    auto& a = rig.e.backingSlot(0);
+    auto& nb = rig.e.backingSlot(1);
+    CHECK(&rig.e.backing() == &a);
+    CHECK(a.load({tmp.path / "base.wav"}, err) && a.waitReady(3.0));
+    CHECK(nb.load({tmp.path / "base.wav"}, err) && nb.waitReady(3.0));  // precarico: silenzio
+    a.play();
+    int64_t n = 0;
+    bool same = true;
+    for (int k = 0; k < 8; ++k, n += 256) {
+        rig.run(1, zero);
+        for (unsigned i = 0; i < 256; ++i) same = same && std::fabs(rig.out[i] - rampVal(n + i)) < 1e-6f;
+    }
+    CHECK(same);
+    CHECK(nb.state() == zl8::BackingPlayer::State::Stopped);
+    rig.e.setActiveSlot(1, 0.1f);
+    CHECK(rig.e.activeSlot() == 1 && &rig.e.backing() == &nb);
+    const int64_t n0 = n, len = 4800;
+    bool fade = true;
+    g_allocs = 0;
+    g_countAllocs = true;
+    for (int k = 0; k < 24; ++k, n += 256) {
+        rig.e.process(rig.in.data(), rig.out.data(), rig.frames, false, false);
+        for (unsigned i = 0; i < 256; ++i) {
+            const int64_t t = n + i - n0;
+            const float g = 1.0f - std::min<float>(1.0f, static_cast<float>(t) / len);
+            fade = fade && std::fabs(rig.out[i] - rampVal(n + i) * g) < 1e-5f;
+        }
+    }
+    g_countAllocs = false;
+    CHECK(fade);
+    CHECK(g_allocs.load() == 0);
+    CHECK(a.state() == zl8::BackingPlayer::State::Paused);
+    CHECK(nb.state() == zl8::BackingPlayer::State::Stopped);
+    rig.run(2, zero);
+    CHECK(std::fabs(rig.out[100]) < 1e-9f);
+    nb.play();  // il nuovo brano parte dal suo inizio
+    rig.run(1, zero);
+    CHECK(std::fabs(rig.out[10] - rampVal(10)) < 1e-6f);
+    a.unload();
+    nb.unload();
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
         zl8::AppConfig cfg;
@@ -2319,6 +2620,10 @@ int main(int argc, char** argv) {
     testClick();
     testVirtualChannels();
     testEngineBacking();
+    testProfiles();
+    testSetlists();
+    testSceneTransitions();
+    testSongSwitch();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;
