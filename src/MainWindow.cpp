@@ -49,6 +49,7 @@
 #include <FL/Fl_Scroll.H>
 #include <FL/Fl_Tabs.H>
 #include <FL/Fl_Value_Input.H>
+#include <FL/Fl_Return_Button.H>
 #include <FL/Fl_Window.H>
 #include <FL/fl_ask.H>
 
@@ -78,6 +79,7 @@ struct ScreenInfo {
 
 constexpr ScreenInfo kScreens[] = {
     {"MIXER", 3, "Mixer principale con tutti gli ingressi: fader, meter, mute, solo, pan."},
+    {"STAGE", 10, "Mappa del palco: dove sono le sorgenti, con livello e regolazione rapida."},
     {"SPECTRUM", 4, "Analizzatori FFT individuali per ogni ingresso, 20 Hz - 20 kHz."},
     {"MONITOR 1-4", 5, "Quattro mix monitor indipendenti dal Master e matrice di routing."},
     {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor e anti-Larsen (Fase 6)."},
@@ -159,6 +161,7 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
         const auto sc = static_cast<Screen>(i);
         screens_[i] = sc == Screen::Settings ? buildSettings(0, cy, W, ch)
                       : sc == Screen::Mixer    ? buildMixer(0, cy, W, ch)
+                      : sc == Screen::Stage    ? buildStage(0, cy, W, ch)
                       : sc == Screen::Spectrum  ? buildSpectrum(0, cy, W, ch)
                       : sc == Screen::Monitor   ? buildMonitor(0, cy, W, ch)
                       : sc == Screen::Equalizer ? buildEqualizer(0, cy, W, ch)
@@ -503,8 +506,15 @@ void MainWindow::rebuildMixerStrips() {
             auto* c = static_cast<StripCtx*>(d);
             c->win->mixer_.strip(c->index).name = static_cast<Fl_Input*>(w)->value();
         }, ud);
+        // Cosa è collegato: icona + etichetta (clic = modifica).
+        ui.badge = new SourceBadge(sx + 2, y0 + 35, inner - 4, 24);
+        ui.badge->set(ch.source, ch.label);
+        ui.badge->callback([](Fl_Widget*, void* d) {
+            auto* c = static_cast<StripCtx*>(d);
+            c->win->editChannelLabel(c->index);
+        }, ud);
 
-        ui.pan = new PanKnob(sx + inner / 2 - 26, y0 + 38, 52, 52);
+        ui.pan = new PanKnob(sx + inner / 2 - 26, y0 + 64, 52, 52);
         ui.pan->value(ch.pan);
         ui.pan->tooltip("PAN (doppio clic = centro)");
         ui.pan->callback([](Fl_Widget* w, void* d) {
@@ -513,14 +523,14 @@ void MainWindow::rebuildMixerStrips() {
             c->win->publishMixer();
         }, ud);
 
-        ui.solo = new LitButton(sx + 6, y0 + 96, inner - 12, 28, "SOLO", fl_rgb_color(240, 200, 40));
+        ui.solo = new LitButton(sx + 6, y0 + 122, inner - 12, 28, "SOLO", fl_rgb_color(240, 200, 40));
         ui.solo->value(ch.solo);
         ui.solo->callback([](Fl_Widget* w, void* d) {
             auto* c = static_cast<StripCtx*>(d);
             c->win->mixer_.strip(c->index).solo = static_cast<LitButton*>(w)->value() != 0;
             c->win->publishMixer();
         }, ud);
-        ui.mute = new LitButton(sx + 6, y0 + 128, inner - 12, 28, "MUTE", fl_rgb_color(230, 40, 40));
+        ui.mute = new LitButton(sx + 6, y0 + 154, inner - 12, 28, "MUTE", fl_rgb_color(230, 40, 40));
         ui.mute->value(ch.mute);
         ui.mute->callback([](Fl_Widget* w, void* d) {
             auto* c = static_cast<StripCtx*>(d);
@@ -528,7 +538,7 @@ void MainWindow::rebuildMixerStrips() {
             c->win->publishMixer();
         }, ud);
 
-        const int fy = y0 + 166, fh = h0 - 166 - 30;
+        const int fy = y0 + 192, fh = h0 - 192 - 30;
         const int meterW = std::max(14, inner / 7);
         ui.fader = new L8Fader(sx + 2, fy, inner - meterW - 4, fh);
         ui.fader->setDb(ch.faderDb);
@@ -565,6 +575,11 @@ void MainWindow::rebuildMixerStrips() {
                               : "Il Master del software esce sulle uscite scelte a destra.";
     mixerNote_->label(mixerNoteText_.c_str());
     publishMixer();
+    refreshStageList();
+    if (stPop_ && stPop_->shown()) {
+        if (stPopG_ < mixer_.stripCount()) refreshStagePopup();
+        else stPop_->hide();
+    }
     redraw();
 }
 
@@ -740,8 +755,20 @@ void MainWindow::timerCb(void* self) {
 void MainWindow::onTimer() {
     syncChannelLists();
     const float dt = static_cast<float>(kTimerSec);
+    // STAGE: livello per striscia dalla stessa lettura (la lettura azzera il picco).
+    if (stLevel_.size() != mixer_.stripCount()) {
+        stLevel_.assign(mixer_.stripCount(), -90.0f);
+        stMeter_.assign(mixer_.stripCount(), {});
+    }
+    auto stageLevel = [&](size_t g, float peak, float rms, bool clip) {
+        if (g >= stLevel_.size()) return;
+        const float db = peak > 1e-6f ? 20.0f * std::log10(peak) : -90.0f;
+        stLevel_[g] = std::max(db, stLevel_[g] - 26.0f * dt);  // caduta 26 dB/s
+        stMeter_[g] = {peak, rms, clip};
+    };
     for (unsigned c = 0; c < meterIn_; ++c) {
         auto m = engine_.readInputMeter(c); // una sola lettura per entrambe le schermate
+        stageLevel(c, m.peak, m.rms, m.clip);
         inMeters_->update(c, m.peak, m.rms, m.clip, dt);
         if (c < strips_.size() && strips_[c].global == c) strips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
         if (c < monStrips_.size() && monStrips_[c].global == c) monStrips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
@@ -751,6 +778,7 @@ void MainWindow::onTimer() {
     for (unsigned v = 0; v < kVirtualChannels; ++v) {
         auto m = engine_.readVirtualMeter(v);
         const size_t g = mixer_.size() + v;
+        stageLevel(g, m.peak, m.rms, m.clip);
         for (size_t k = mixer_.size(); k < strips_.size(); ++k)
             if (strips_[k].global == g) strips_[k].meter->update(0, m.peak, m.rms, m.clip, dt);
         for (size_t k = mixer_.size(); k < monStrips_.size(); ++k)
@@ -789,6 +817,7 @@ void MainWindow::onTimer() {
         for (auto& st : monStrips_) st.meter->redraw();
         monMeter_->redraw();
     }
+    updateStage();
     updateAntiLarsen();
     updateRecording();
     updateBacking();
@@ -2577,12 +2606,23 @@ void MainWindow::markProfileSaved() {
 }
 
 // Mixer e monitor con la rampa della transizione scelta (50-500 ms).
-void MainWindow::applyMixerState(const std::string& mixerJson) {
+void MainWindow::applyMixerState(const std::string& mixerJson, bool keepStage) {
     if (mixerJson.empty()) return;
+    // Le scene cambiano livelli e routing, non cosa è collegato né dove sta.
+    std::vector<ChannelStrip> before;
+    if (keepStage)
+        for (size_t g = 0; g < mixer_.stripCount(); ++g) before.push_back(mixer_.strip(g));
     std::string err;
     if (!mixer_.fromJson(mixerJson, err)) {
         setStatus("Mixer del profilo non applicato: " + err);
         return;
+    }
+    for (size_t g = 0; g < before.size() && g < mixer_.stripCount(); ++g) {
+        auto& s = mixer_.strip(g);
+        s.label = before[g].label;
+        s.source = before[g].source;
+        s.stageX = before[g].stageX;
+        s.stageY = before[g].stageY;
     }
     for (unsigned b = 0; b < kMonitorBuses; ++b) fbAuto_[b].reset();  // le bande del profilo non sono "automatiche"
     rampSec_ = transitionSec();
@@ -2703,7 +2743,7 @@ void MainWindow::applyScene(size_t index) {
     const SceneData sc = cur_.scenes[index];
     cfg_.click = sc.click;
     applySettingsFromConfig();
-    applyMixerState(sc.mixerJson);
+    applyMixerState(sc.mixerJson, true);
     for (unsigned k = 0; k < 2; ++k) {
         BackingPlayer* pl = bt_[k].player;
         if (pl->state() == BackingPlayer::State::Empty) continue;
@@ -4072,6 +4112,352 @@ void MainWindow::recoverInterruptedSessions() {
 
 std::string MainWindow::updRepo() const {
     return cfg_.updates.repository.empty() ? std::string(ZL8_GIT_REPOSITORY) : cfg_.updates.repository;
+}
+
+// ---------------------------------------------------------------------------
+// Schermata STAGE: etichette dei canali, libreria di sorgenti, mappa del palco
+// ---------------------------------------------------------------------------
+namespace {
+std::string stageDbText(float db) {
+    char buf[16];
+    if (db <= kFaderMinDb) std::snprintf(buf, sizeof buf, "-inf");
+    else std::snprintf(buf, sizeof buf, "%+.1f", db);
+    return buf;
+}
+} // namespace
+
+Fl_Group* MainWindow::buildStage(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Stage)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    const int lx = x + 12, lw = 300;
+    sectionTitle(lx, y + 8, lw, "SORGENTI (CANALI)");
+    // La libreria (5 righe di icone) e il suggerimento hanno la precedenza: la lista prende il resto.
+    const int cols = 4, bw = lw / cols, bh = 60;
+    const int iconRows = static_cast<int>((sourceTypes().size() + cols - 1) / cols);
+    const int listH = std::max(120, h - 36 - 42 - 28 - iconRows * bh - 60);
+    stList_ = new Fl_Hold_Browser(lx, y + 36, lw, listH);
+    stList_->textsize(13);
+    stList_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (Fl::event_clicks() && stageSelectedValid(self)) self->editChannelLabel(self->stageSelected());
+        self->updateStage();
+    }, this);
+    int yy = stList_->y() + stList_->h() + 6;
+    auto* place = new Fl_Button(lx, yy, 98, 30, "Sul palco");
+    place->tooltip("Mette la sorgente scelta sulla mappa (poi trascinala nella posizione reale)");
+    place->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (stageSelectedValid(self)) self->placeOnStage(self->stageSelected());
+    }, this);
+    auto* remove = new Fl_Button(lx + 101, yy, 98, 30, "Togli");
+    remove->tooltip("Toglie la sorgente scelta dalla mappa (anche: clic destro sulla mappa)");
+    remove->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (!stageSelectedValid(self)) return;
+        auto& s = self->mixer_.strip(self->stageSelected());
+        s.stageX = s.stageY = -1.0f;
+        self->refreshStageList();
+        self->updateStage();
+    }, this);
+    auto* edit = new Fl_Button(lx + 202, yy, 98, 30, "Etichetta...");
+    edit->tooltip("Nome, etichetta e tipo di sorgente (anche: doppio clic nella lista)");
+    edit->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (stageSelectedValid(self)) self->editChannelLabel(self->stageSelected());
+    }, this);
+    yy += 42;
+    sectionTitle(lx, yy, lw, "LIBRERIA (clic = tipo del canale scelto)");
+    yy += 28;
+    const auto& types = sourceTypes();
+    for (size_t i = 0; i < types.size(); ++i) {
+        auto* b = new SourceIconButton(lx + static_cast<int>(i % cols) * bw, yy + static_cast<int>(i / cols) * bh, bw - 2,
+                                       bh - 2, types[i].id, types[i].name);
+        b->copy_label(types[i].shortName);
+        b->callback([](Fl_Widget* wd, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            if (!stageSelectedValid(self)) {
+                self->setStatus("STAGE: scegli prima un canale nella lista");
+                return;
+            }
+            const size_t gi = self->stageSelected();
+            self->mixer_.strip(gi).source = static_cast<SourceIconButton*>(wd)->sourceId();
+            if (self->mixer_.strip(gi).stageX < 0) self->placeOnStage(gi);
+            self->syncStripUi(gi);
+            self->refreshStageList();
+            self->updateStage();
+        }, this);
+        stIcons_.push_back(b);
+    }
+    auto* hint = new Fl_Box(lx, y + h - 50, lw, 46,
+                            "Mappa: trascina = sposta, clic = volume/pan/mute/solo, "
+                            "clic destro = togli. Salvata con mixer e profili.");
+    hint->labelsize(11);
+    hint->labelcolor(fl_rgb_color(170, 170, 170));
+    hint->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+
+    const int mx = lx + lw + 14;
+    stMap_ = new StageMap(mx, y + 8, x + w - mx - 10, h - 16);
+    stMap_->onSelect = [this](size_t id) {
+        for (size_t r = 0; r < stRows_.size(); ++r)
+            if (stRows_[r] == id) stList_->select(static_cast<int>(r) + 1);
+    };
+    stMap_->onMove = [this](size_t id, float px, float py) {
+        if (id >= mixer_.stripCount()) return;
+        mixer_.strip(id).stageX = px;
+        mixer_.strip(id).stageY = py;
+        updateStage();
+    };
+    stMap_->onClick = [this](size_t id, int sx, int sy) { showStagePopup(id, sx, sy); };
+    stMap_->onRemove = [this](size_t id) {
+        if (id >= mixer_.stripCount()) return;
+        mixer_.strip(id).stageX = mixer_.strip(id).stageY = -1.0f;
+        if (stPop_ && stPop_->shown() && stPopG_ == id) stPop_->hide();
+        refreshStageList();
+        updateStage();
+    };
+    g->resizable(stMap_);
+    g->end();
+    return g;
+}
+
+bool MainWindow::stageSelectedValid(const MainWindow* self) {
+    const int v = self->stList_ ? self->stList_->value() : 0;
+    return v > 0 && static_cast<size_t>(v) <= self->stRows_.size() && self->stRows_[static_cast<size_t>(v) - 1] < self->mixer_.stripCount();
+}
+
+size_t MainWindow::stageSelected() const {
+    const int v = stList_ ? stList_->value() : 0;
+    return v > 0 && static_cast<size_t>(v) <= stRows_.size() ? stRows_[static_cast<size_t>(v) - 1] : static_cast<size_t>(-1);
+}
+
+void MainWindow::refreshStageList() {
+    if (!stList_) return;
+    const size_t sel = stageSelected();
+    const int top = stList_->topline();
+    stList_->clear();
+    stRows_.clear();
+    for (size_t gi = 0; gi < mixer_.stripCount(); ++gi) {
+        const auto& s = mixer_.strip(gi);
+        const auto* t = findSourceType(s.source);
+        std::string line = (s.stageX >= 0 ? "@b@." : "@.") + s.name;
+        if (!s.label.empty()) line += "  -  " + s.label;
+        else if (t) line += "  -  " + std::string(t->name);
+        stList_->add(line.c_str());
+        stRows_.push_back(gi);
+        if (gi == sel) stList_->select(static_cast<int>(stRows_.size()));
+    }
+    stList_->topline(top);
+}
+
+void MainWindow::placeOnStage(size_t gi) {
+    if (gi >= mixer_.stripCount()) return;
+    // Primo posto libero su una griglia, dal fronte palco verso il fondo.
+    auto freeAt = [&](float px, float py) {
+        for (size_t k = 0; k < mixer_.stripCount(); ++k) {
+            const auto& s = mixer_.strip(k);
+            if (k != gi && s.stageX >= 0 && std::fabs(s.stageX - px) < 0.1f && std::fabs(s.stageY - py) < 0.18f) return false;
+        }
+        return true;
+    };
+    float bx = 0.5f, by = 0.5f;
+    bool found = false;
+    for (int row = 0; row < 5 && !found; ++row)
+        for (int col = 0; col < 8 && !found; ++col) {
+            const float px = 0.06f + col * 0.125f, py = 0.9f - row * 0.2f;
+            if (freeAt(px, py)) {
+                bx = px;
+                by = py;
+                found = true;
+            }
+        }
+    mixer_.strip(gi).stageX = bx;
+    mixer_.strip(gi).stageY = by;
+    refreshStageList();
+    updateStage();
+}
+
+void MainWindow::updateStage() {
+    if (!stMap_) return;
+    const bool visible = tabs_->value() == screens_[static_cast<size_t>(Screen::Stage)];
+    if (visible) {
+        const size_t sel = stageSelected();
+        std::vector<StageMap::Token> tokens;
+        for (size_t gi = 0; gi < mixer_.stripCount(); ++gi) {
+            const auto& s = mixer_.strip(gi);
+            if (s.stageX < 0 || s.stageY < 0) continue;
+            StageMap::Token t;
+            t.id = gi;
+            t.x = s.stageX;
+            t.y = s.stageY;
+            t.source = s.source;
+            t.name = s.name;
+            t.label = s.label;
+            t.faderDb = s.faderDb;
+            t.dbText = stageDbText(s.faderDb);
+            t.mute = s.mute;
+            t.solo = s.solo;
+            t.audible = mixer_.audible(gi);
+            t.levelDb = gi < stLevel_.size() ? stLevel_[gi] : -90.0f;
+            t.selected = gi == sel;
+            tokens.push_back(std::move(t));
+        }
+        stMap_->setTokens(std::move(tokens));
+    }
+    if (stPop_ && stPop_->shown() && stPopG_ < stMeter_.size()) {
+        const auto& m = stMeter_[stPopG_];
+        stPopMeter_->update(0, m.peak, m.rms, m.clip, static_cast<float>(kTimerSec));
+        stPopMeter_->redraw();
+    }
+}
+
+void MainWindow::syncStripUi(size_t gi) {
+    if (gi >= mixer_.stripCount()) return;
+    const auto& s = mixer_.strip(gi);
+    for (auto& ui : strips_) {
+        if (ui.global != gi) continue;
+        ui.fader->setDb(s.faderDb);
+        ui.pan->value(s.pan);
+        ui.mute->value(s.mute);
+        ui.solo->value(s.solo);
+        if (ui.name->value() != s.name) ui.name->value(s.name.c_str());
+        ui.badge->set(s.source, s.label);
+        ui.fader->redraw();
+        ui.pan->redraw();
+        ui.mute->redraw();
+        ui.solo->redraw();
+    }
+    publishMixer();
+    if (stPop_ && stPop_->shown() && stPopG_ == gi) refreshStagePopup();
+}
+
+void MainWindow::showStagePopup(size_t gi, int screenX, int screenY) {
+    if (gi >= mixer_.stripCount()) return;
+    if (!stPop_) {
+        const int pw = 250, ph = 330;
+        Fl_Group::current(nullptr);  // finestra indipendente
+        stPop_ = new Fl_Window(pw, ph, "Regolazione rapida");
+        stPop_->color(fl_rgb_color(32, 33, 36));
+        stPopTitle_ = new Fl_Box(10, 6, pw - 50, 44);
+        stPopTitle_->labelfont(FL_HELVETICA_BOLD);
+        stPopTitle_->labelsize(14);
+        stPopTitle_->labelcolor(fl_rgb_color(235, 235, 235));
+        stPopTitle_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
+        auto* close = new Fl_Button(pw - 38, 8, 30, 28, "X");
+        close->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->stPop_->hide(); }, this);
+        stPopFader_ = new L8Fader(10, 56, 70, 230);
+        stPopFader_->tooltip("Volume del canale (doppio clic = 0 dB)");
+        stPopFader_->callback([](Fl_Widget*, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            self->mixer_.strip(self->stPopG_).faderDb = self->stPopFader_->db();
+            self->syncStripUi(self->stPopG_);
+        }, this);
+        stPopMeter_ = new LevelMeterBank(84, 56, 18, 230);
+        stPopMeter_->setChannels({""});
+        stPopMeter_->setCompact(true);
+        stPopDb_ = new Fl_Box(10, 290, 100, 24);
+        stPopDb_->labelfont(FL_COURIER_BOLD);
+        stPopDb_->labelsize(13);
+        stPopDb_->labelcolor(fl_rgb_color(225, 225, 225));
+        stPopPan_ = new PanKnob(140, 60, 70, 70);
+        stPopPan_->tooltip("PAN (doppio clic = centro)");
+        stPopPan_->callback([](Fl_Widget*, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            self->mixer_.strip(self->stPopG_).pan = static_cast<float>(self->stPopPan_->value());
+            self->syncStripUi(self->stPopG_);
+        }, this);
+        stPopSolo_ = new LitButton(120, 150, 110, 40, "SOLO", fl_rgb_color(240, 200, 40));
+        stPopSolo_->callback([](Fl_Widget*, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            self->mixer_.strip(self->stPopG_).solo = self->stPopSolo_->value() != 0;
+            self->syncStripUi(self->stPopG_);
+        }, this);
+        stPopMute_ = new LitButton(120, 198, 110, 40, "MUTE", fl_rgb_color(230, 40, 40));
+        stPopMute_->callback([](Fl_Widget*, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            self->mixer_.strip(self->stPopG_).mute = self->stPopMute_->value() != 0;
+            self->syncStripUi(self->stPopG_);
+        }, this);
+        auto* edit = new Fl_Button(120, 250, 110, 30, "Etichetta...");
+        edit->callback([](Fl_Widget*, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            self->editChannelLabel(self->stPopG_);
+        }, this);
+        stPop_->end();
+        stPop_->set_non_modal();  // sopra la finestra principale, che resta utilizzabile
+    }
+    stPopG_ = gi;
+    refreshStagePopup();
+    stPopMeter_->setChannels({""});
+    // Accanto al punto cliccato, dentro lo schermo.
+    int sx, sy, sw, sh;
+    Fl::screen_work_area(sx, sy, sw, sh, screenX, screenY);
+    // screenX/screenY = angolo in alto a destra del token: a destra se c'è posto, altrimenti a sinistra.
+    int px = screenX + 8;
+    if (px + stPop_->w() > sx + sw) px = screenX - StageMap::kTokenW - 8 - stPop_->w();
+    px = std::clamp(px, sx, sx + sw - stPop_->w());
+    const int py = std::clamp(screenY - 20, sy + 30, sy + sh - stPop_->h());
+    stPop_->position(px, py);
+    stPop_->show();
+}
+
+void MainWindow::refreshStagePopup() {
+    if (!stPop_ || stPopG_ >= mixer_.stripCount()) return;
+    const auto& s = mixer_.strip(stPopG_);
+    const auto* t = findSourceType(s.source);
+    stPopTitleText_ = s.name + (s.label.empty() ? std::string() : "\n" + s.label) +
+                      (s.label.empty() && t ? "\n" + std::string(t->name) : std::string());
+    stPopTitle_->label(stPopTitleText_.c_str());
+    stPopFader_->setDb(s.faderDb);
+    stPopPan_->value(s.pan);
+    stPopMute_->value(s.mute);
+    stPopSolo_->value(s.solo);
+    stPopDbText_ = s.faderDb <= kFaderMinDb ? "-inf dB" : stageDbText(s.faderDb) + " dB";
+    stPopDb_->label(stPopDbText_.c_str());
+    stPop_->redraw();
+}
+
+void MainWindow::editChannelLabel(size_t gi) {
+    if (gi >= mixer_.stripCount()) return;
+    auto& s = mixer_.strip(gi);
+    Fl_Group::current(nullptr);
+    Fl_Window dlg(420, 210, "Etichetta del canale");
+    auto* name = new Fl_Input(140, 16, 260, 28, "Nome breve");
+    name->value(s.name.c_str());
+    auto* label = new Fl_Input(140, 52, 260, 28, "Collegato a");
+    label->value(s.label.c_str());
+    label->tooltip("Cosa è attaccato al canale, es. \"Voce Marco\", \"Cassa\", \"Chitarra Luca\"");
+    auto* type = new Fl_Choice(140, 88, 260, 28, "Tipo di sorgente");
+    type->add("(nessuno)");
+    int cur = 0;
+    const auto& types = sourceTypes();
+    for (size_t i = 0; i < types.size(); ++i) {
+        type->add(types[i].name);
+        if (s.source == types[i].id) cur = static_cast<int>(i) + 1;
+    }
+    type->value(cur);
+    auto* stage = new Fl_Check_Button(140, 122, 260, 26, "Sulla mappa del palco");
+    stage->value(s.stageX >= 0);
+    auto* ok = new Fl_Return_Button(206, 166, 94, 32, "OK");
+    auto* cancel = new Fl_Button(306, 166, 94, 32, "Annulla");
+    int result = 0;
+    ok->callback([](Fl_Widget* w, void* r) { *static_cast<int*>(r) = 1; w->window()->hide(); }, &result);
+    cancel->callback([](Fl_Widget* w, void*) { w->window()->hide(); });
+    dlg.end();
+    dlg.set_modal();
+    dlg.position(x() + (w() - dlg.w()) / 2, y() + (h() - dlg.h()) / 3);
+    dlg.show();
+    while (dlg.shown()) Fl::wait();
+    if (result != 1) return;
+    s.name = name->value();
+    s.label = label->value();
+    s.source = type->value() > 0 ? types[static_cast<size_t>(type->value()) - 1].id : "";
+    const bool wantStage = stage->value() != 0;
+    if (!wantStage) s.stageX = s.stageY = -1.0f;
+    syncStripUi(gi);
+    if (wantStage && s.stageX < 0) placeOnStage(gi);
+    refreshStageList();
+    updateStage();
 }
 
 } // namespace zl8::gui

@@ -463,7 +463,21 @@ struct ChannelStrip {
     float pan = 0.0f;      // -1 .. +1
     bool mute = false;
     bool solo = false;
+    // Cosa è collegato al canale (schermata STAGE e strisce del mixer).
+    std::string label;     // descrizione libera, es. "Voce Marco"
+    std::string source;    // tipo di sorgente (icona), es. "vox"; vedi sourceTypes()
+    float stageX = -1.0f;  // posizione sulla mappa del palco 0..1; < 0 = non posizionato
+    float stageY = -1.0f;
 };
+
+// Libreria dei tipi di sorgente (microfoni e strumenti) per le icone.
+struct SourceType {
+    const char* id;
+    const char* name;
+    const char* shortName;  // per i pulsanti piccoli della libreria
+};
+const std::vector<SourceType>& sourceTypes();
+const SourceType* findSourceType(const std::string& id);
 
 struct MasterStrip {
     float faderDb = 0.0f;

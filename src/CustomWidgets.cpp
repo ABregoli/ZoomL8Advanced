@@ -984,4 +984,369 @@ int WaveformView::handle(int event) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Libreria di icone delle sorgenti
+// ---------------------------------------------------------------------------
+namespace {
+// Coordinate dell'icona in 0..100 (trasformate da fl_push_matrix).
+void iCircle(double cx, double cy, double r, bool fill) {
+    if (fill) fl_begin_polygon(); else fl_begin_loop();
+    fl_circle(cx, cy, r);
+    if (fill) fl_end_polygon(); else fl_end_loop();
+}
+void iEllipse(double cx, double cy, double rx, double ry, bool fill) {
+    fl_push_matrix();
+    fl_translate(cx, cy);
+    fl_scale(rx, ry);
+    iCircle(0, 0, 1, fill);
+    fl_pop_matrix();
+}
+void iPoly(std::initializer_list<std::pair<double, double>> pts, bool fill) {
+    if (fill) fl_begin_polygon(); else fl_begin_loop();
+    for (const auto& p : pts) fl_vertex(p.first, p.second);
+    if (fill) fl_end_polygon(); else fl_end_loop();
+}
+void iRect(double x, double y, double w, double h, bool fill) {
+    iPoly({{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}, fill);
+}
+void iLine(double x1, double y1, double x2, double y2) {
+    fl_begin_line();
+    fl_vertex(x1, y1);
+    fl_vertex(x2, y2);
+    fl_end_line();
+}
+void iArc(double cx, double cy, double r, double a1, double a2) {
+    fl_begin_line();
+    fl_arc(cx, cy, r, a1, a2);
+    fl_end_line();
+}
+} // namespace
+
+void drawSourceIcon(const std::string& id, int x, int y, int w, int h, Fl_Color color) {
+    const int s = std::min(w, h);
+    if (s < 8) return;
+    const Fl_Color dark = fl_rgb_color(30, 30, 33);
+    fl_push_matrix();
+    fl_translate(x + (w - s) / 2.0, y + (h - s) / 2.0);
+    fl_scale(s / 100.0, s / 100.0);
+    fl_color(color);
+    fl_line_style(FL_SOLID | FL_CAP_ROUND, std::max(1, s / 22));
+    const std::string k = findSourceType(id) ? id : "other";
+    if (k == "vox" || k == "vox_wireless") {
+        iCircle(50, 26, 17, true);
+        iPoly({{37, 40}, {63, 40}, {56, 92}, {44, 92}}, true);
+        fl_color(dark);
+        for (int i = -1; i <= 1; ++i) iLine(38, 26 + i * 8, 62, 26 + i * 8);
+        fl_color(color);
+        if (k == "vox_wireless") {
+            iArc(50, 26, 28, 20, 70);
+            iArc(50, 26, 36, 25, 65);
+        }
+    } else if (k == "inst_mic") {
+        fl_push_matrix();
+        fl_translate(50, 50);
+        fl_rotate(-35);
+        iRect(-9, -40, 18, 22, true);  // griglia
+        iPoly({{-9, -16}, {9, -16}, {6, 40}, {-6, 40}}, true);
+        fl_color(dark);
+        iLine(-9, -30, 9, -30);
+        fl_pop_matrix();
+    } else if (k == "condenser") {
+        iRect(36, 8, 28, 50, true);
+        iCircle(50, 8, 14, true);
+        iCircle(50, 58, 14, true);
+        fl_color(dark);
+        for (int i = 0; i < 4; ++i) iLine(38, 14 + i * 10, 62, 14 + i * 10);
+        fl_color(color);
+        iArc(50, 40, 26, 200, 340);
+        iLine(50, 66, 50, 94);
+        iLine(36, 94, 64, 94);
+    } else if (k == "kick") {
+        iCircle(50, 46, 40, false);
+        iCircle(50, 46, 28, false);
+        iCircle(50, 46, 7, true);
+        iLine(22, 78, 12, 96);
+        iLine(78, 78, 88, 96);
+    } else if (k == "snare" || k == "tom") {
+        const double top = k == "snare" ? 34 : 22, bot = k == "snare" ? 66 : 78;
+        iRect(14, top, 72, bot - top, false);
+        iEllipse(50, top, 36, 10, true);
+        iEllipse(50, bot, 36, 10, false);
+        for (int i = 0; i < 4; ++i) iLine(22 + i * 19, top + 6, 22 + i * 19, bot);
+    } else if (k == "hihat") {
+        iEllipse(50, 30, 42, 7, true);
+        iEllipse(50, 42, 42, 7, true);
+        iLine(50, 18, 50, 92);
+        iLine(30, 92, 70, 92);
+    } else if (k == "overhead") {
+        iEllipse(42, 70, 40, 8, true);
+        iLine(42, 70, 42, 96);
+        fl_push_matrix();
+        fl_translate(70, 30);
+        fl_rotate(-30);
+        iRect(-6, -26, 12, 40, true);
+        fl_pop_matrix();
+    } else if (k == "guitar_el" || k == "guitar_ac" || k == "bass") {
+        fl_push_matrix();
+        fl_translate(50, 50);
+        fl_rotate(-40);
+        const bool bass = k == "bass", ac = k == "guitar_ac";
+        const double neckTop = bass ? -50 : -44;
+        iRect(-4, neckTop, 8, 46, true);              // manico
+        iRect(-7, neckTop - 10, 14, 12, true);        // paletta
+        iCircle(0, 12, ac ? 18 : 15, true);           // corpo
+        iCircle(0, 32, ac ? 22 : 19, true);
+        fl_color(dark);
+        if (ac) iCircle(0, 16, 6, true);              // buca
+        else {
+            iRect(-10, 24, 20, 4, true);              // pickup
+            if (!bass) iRect(-10, 14, 20, 4, true);
+        }
+        iLine(0, neckTop + 4, 0, 40);                 // corde
+        fl_pop_matrix();
+    } else if (k == "keys") {
+        iRect(6, 30, 88, 44, false);
+        for (int i = 1; i < 8; ++i) iLine(6 + i * 11, 30, 6 + i * 11, 74);
+        for (int i : {0, 1, 3, 4, 5}) iRect(13 + i * 11, 30, 7, 26, true);
+        iLine(18, 74, 14, 94);
+        iLine(82, 74, 86, 94);
+    } else if (k == "di") {
+        iRect(14, 26, 72, 48, false);
+        iCircle(32, 50, 9, false);
+        iCircle(68, 50, 9, false);
+        iCircle(32, 50, 3, true);
+        iCircle(68, 50, 3, true);
+        fl_font(FL_HELVETICA_BOLD, std::max(6, s / 5));
+        fl_pop_matrix();
+        fl_draw("DI", x, y + h / 2 - s / 3, w, s / 4, FL_ALIGN_CENTER);
+        fl_line_style(0);
+        return;
+    } else if (k == "computer") {
+        iRect(18, 18, 64, 44, false);
+        iRect(24, 24, 52, 32, true);
+        iPoly({{8, 70}, {92, 70}, {98, 82}, {2, 82}}, true);
+    } else if (k == "wind") {
+        iRect(8, 44, 50, 10, true);                  // canna
+        iPoly({{56, 40}, {94, 22}, {94, 76}, {56, 58}}, true);  // campana
+        iRect(24, 32, 5, 12, true);
+        iRect(34, 32, 5, 12, true);
+        iRect(44, 32, 5, 12, true);
+    } else {  // altro: nota musicale
+        iEllipse(38, 76, 16, 12, true);
+        iRect(50, 18, 6, 58, true);
+        iPoly({{56, 18}, {80, 30}, {80, 42}, {56, 32}}, true);
+    }
+    fl_line_style(0);
+    fl_pop_matrix();
+}
+
+SourceBadge::SourceBadge(int x, int y, int w, int h) : Fl_Button(x, y, w, h) {
+    box(FL_FLAT_BOX);
+    clear_visible_focus();
+}
+
+void SourceBadge::set(const std::string& source, const std::string& label) {
+    if (source == source_ && label == label_) return;
+    source_ = source;
+    label_ = label;
+    const auto* t = findSourceType(source);
+    tooltip(nullptr);
+    copy_tooltip(((label.empty() ? std::string("Senza etichetta") : label) + (t ? std::string(" - ") + t->name : std::string()) +
+                  "\nClic: modifica etichetta e tipo di sorgente").c_str());
+    redraw();
+}
+
+void SourceBadge::draw() {
+    const bool on = value() != 0;
+    fl_rectf(x(), y(), w(), h(), on ? fl_rgb_color(70, 70, 76) : fl_rgb_color(44, 44, 48));
+    const int is = h() - 4;
+    const bool hasIcon = !source_.empty();
+    if (hasIcon) drawSourceIcon(source_, x() + 2, y() + 2, is, is, fl_rgb_color(240, 130, 30));
+    fl_font(FL_HELVETICA, 11);
+    fl_color(label_.empty() ? fl_rgb_color(120, 120, 120) : fl_rgb_color(225, 225, 225));
+    const int tx = x() + (hasIcon ? is + 5 : 4);
+    fl_push_clip(tx, y(), x() + w() - tx - 2, h());
+    fl_draw(label_.empty() ? "+ etichetta" : label_.c_str(), tx, y(), x() + w() - tx - 2, h(), FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
+    fl_pop_clip();
+}
+
+SourceIconButton::SourceIconButton(int x, int y, int w, int h, const char* sourceId, const char* name)
+    : Fl_Button(x, y, w, h), id_(sourceId) {
+    tooltip(name);
+    clear_visible_focus();
+}
+
+void SourceIconButton::draw() {
+    const bool on = value() != 0;
+    fl_rectf(x(), y(), w(), h(), on ? fl_rgb_color(80, 62, 40) : fl_rgb_color(40, 40, 44));
+    fl_color(fl_rgb_color(60, 60, 66));
+    fl_rect(x(), y(), w(), h());
+    const int is = std::min(w() - 8, h() - 20);
+    drawSourceIcon(id_, x() + (w() - is) / 2, y() + 3, is, is, fl_rgb_color(240, 130, 30));
+    fl_font(FL_HELVETICA, 10);
+    fl_color(fl_rgb_color(210, 210, 210));
+    fl_draw(label() ? label() : (tooltip() ? tooltip() : ""), x() + 1, y() + h() - 16, w() - 2, 14, FL_ALIGN_CENTER | FL_ALIGN_CLIP);
+}
+
+// ---------------------------------------------------------------------------
+// Mappa del palco
+// ---------------------------------------------------------------------------
+StageMap::StageMap(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) {}
+
+void StageMap::setTokens(std::vector<Token> tokens) {
+    const bool dragging = drag_ >= 0 && drag_ < static_cast<int>(tokens_.size());
+    const Token* cur = dragging ? &tokens_[static_cast<size_t>(drag_)] : nullptr;
+    // L'ultimo token preso resta in cima (disegnato per ultimo); durante il
+    // trascinamento conta la posizione sotto il mouse, non quella del modello.
+    auto top = std::find_if(tokens.begin(), tokens.end(), [&](const Token& t) { return hasTop_ && t.id == topId_; });
+    const bool found = top != tokens.end();
+    if (found) {
+        if (cur) {
+            top->x = cur->x;
+            top->y = cur->y;
+        }
+        std::rotate(top, top + 1, tokens.end());
+    }
+    tokens_ = std::move(tokens);
+    if (dragging) drag_ = found ? static_cast<int>(tokens_.size()) - 1 : -1;
+    redraw();
+}
+
+void StageMap::tokenRect(const Token& t, int& tx, int& ty) const {
+    const int iw = std::max(1, w() - kTokenW), ih = std::max(1, h() - kTokenH - 22);
+    tx = x() + static_cast<int>(std::lround(t.x * iw));
+    ty = y() + 22 + static_cast<int>(std::lround(t.y * ih));
+}
+
+int StageMap::hit(int ex, int ey) const {
+    for (int i = static_cast<int>(tokens_.size()) - 1; i >= 0; --i) {  // sopra = disegnato per ultimo
+        int tx, ty;
+        tokenRect(tokens_[static_cast<size_t>(i)], tx, ty);
+        if (ex >= tx && ex < tx + kTokenW && ey >= ty && ey < ty + kTokenH) return i;
+    }
+    return -1;
+}
+
+void StageMap::draw() {
+    // Palco: pavimento scuro, fondo in alto, pubblico in basso.
+    fl_rectf(x(), y(), w(), h(), fl_rgb_color(24, 24, 27));
+    fl_color(fl_rgb_color(34, 34, 38));
+    for (int gx = x() + 40; gx < x() + w(); gx += 40) fl_line(gx, y() + 22, gx, y() + h() - 22);
+    for (int gy = y() + 22 + 40; gy < y() + h() - 22; gy += 40) fl_line(x(), gy, x() + w(), gy);
+    fl_rectf(x(), y(), w(), 20, fl_rgb_color(40, 40, 44));
+    fl_rectf(x(), y() + h() - 20, w(), 20, fl_rgb_color(60, 42, 24));
+    fl_font(FL_HELVETICA_BOLD, 12);
+    fl_color(fl_rgb_color(150, 150, 150));
+    fl_draw("FONDO PALCO", x(), y(), w(), 20, FL_ALIGN_CENTER);
+    fl_color(fl_rgb_color(240, 170, 100));
+    fl_draw("PUBBLICO / FRONTE PALCO", x(), y() + h() - 20, w(), 20, FL_ALIGN_CENTER);
+    if (tokens_.empty()) {
+        fl_font(FL_HELVETICA, 15);
+        fl_color(fl_rgb_color(130, 130, 130));
+        fl_draw("Scegli una sorgente a sinistra e premi \"Sul palco\" o un'icona della libreria,\n"
+                "poi trascinala nella posizione reale.",
+                x(), y(), w(), h(), FL_ALIGN_CENTER);
+        return;
+    }
+    fl_push_clip(x(), y(), w(), h());
+    for (const auto& t : tokens_) {
+        int tx, ty;
+        tokenRect(t, tx, ty);
+        const Fl_Color bg = t.selected ? fl_rgb_color(70, 52, 30) : fl_rgb_color(42, 42, 46);
+        fl_rectf(tx, ty, kTokenW, kTokenH, bg);
+        fl_color(t.selected ? fl_rgb_color(240, 130, 30) : t.mute ? fl_rgb_color(200, 40, 40) : fl_rgb_color(70, 70, 76));
+        fl_rect(tx, ty, kTokenW, kTokenH);
+        if (t.mute) fl_rect(tx + 1, ty + 1, kTokenW - 2, kTokenH - 2);
+        const Fl_Color ic = !t.audible ? fl_rgb_color(110, 110, 110) : fl_rgb_color(240, 130, 30);
+        drawSourceIcon(t.source.empty() ? "other" : t.source, tx + 6, ty + 4, 44, 44, ic);
+        // Livello: barra verticale a destra dell'icona (-60..0 dBFS).
+        const int bx = tx + kTokenW - 16, by = ty + 6, bh = 52;
+        fl_rectf(bx, by, 8, bh, fl_rgb_color(14, 14, 16));
+        const float lv = std::clamp((t.levelDb + 60.0f) / 60.0f, 0.0f, 1.0f);
+        const int fillH = static_cast<int>(lv * bh);
+        const Fl_Color lc = t.levelDb > -3.0f ? fl_rgb_color(230, 40, 40)
+                            : t.levelDb > -12.0f ? fl_rgb_color(240, 200, 40) : fl_rgb_color(60, 200, 80);
+        if (fillH > 0) fl_rectf(bx, by + bh - fillH, 8, fillH, lc);
+        // Fader: posizione come tacca accanto alla barra.
+        // Volume del fader (numero sopra, unità sotto) tra l'icona e la barra.
+        fl_font(FL_COURIER_BOLD, 11);
+        fl_color(t.mute ? fl_rgb_color(230, 60, 60) : fl_rgb_color(220, 220, 220));
+        fl_draw(t.mute ? "MUTE" : t.dbText.c_str(), tx + 50, ty + 6, bx - tx - 52, 14, FL_ALIGN_RIGHT | FL_ALIGN_CLIP);
+        if (!t.mute) {
+            fl_font(FL_HELVETICA, 9);
+            fl_color(fl_rgb_color(150, 150, 150));
+            fl_draw("dB", tx + 50, ty + 19, bx - tx - 52, 11, FL_ALIGN_RIGHT);
+        }
+        if (t.solo) {
+            fl_font(FL_HELVETICA_BOLD, 11);
+            fl_rectf(bx - 18, ty + 34, 16, 14, fl_rgb_color(240, 200, 40));
+            fl_color(FL_BLACK);
+            fl_draw("S", bx - 18, ty + 34, 16, 14, FL_ALIGN_CENTER);
+        }
+        fl_font(FL_HELVETICA_BOLD, 12);
+        fl_color(fl_rgb_color(235, 235, 235));
+        fl_draw(t.name.c_str(), tx + 3, ty + 52, kTokenW - 6, 18, FL_ALIGN_CENTER | FL_ALIGN_CLIP);
+        fl_font(FL_HELVETICA, 11);
+        fl_color(fl_rgb_color(170, 200, 230));
+        fl_draw(t.label.c_str(), tx + 3, ty + 70, kTokenW - 6, 22, FL_ALIGN_CENTER | FL_ALIGN_CLIP | FL_ALIGN_WRAP);
+    }
+    fl_pop_clip();
+}
+
+int StageMap::handle(int event) {
+    switch (event) {
+    case FL_PUSH: {
+        const int i = hit(Fl::event_x(), Fl::event_y());
+        if (i < 0) return 1;
+        const size_t id = tokens_[static_cast<size_t>(i)].id;
+        if (Fl::event_button() == FL_RIGHT_MOUSE) {
+            if (onRemove) onRemove(id);
+            return 1;
+        }
+        // Il token preso va in cima.
+        std::rotate(tokens_.begin() + i, tokens_.begin() + i + 1, tokens_.end());
+        drag_ = static_cast<int>(tokens_.size()) - 1;
+        topId_ = id;
+        hasTop_ = true;
+        int tx, ty;
+        tokenRect(tokens_.back(), tx, ty);
+        dragDx_ = Fl::event_x() - tx;
+        dragDy_ = Fl::event_y() - ty;
+        pushX_ = Fl::event_x();
+        pushY_ = Fl::event_y();
+        moved_ = false;
+        if (onSelect) onSelect(id);
+        redraw();
+        return 1;
+    }
+    case FL_DRAG: {
+        if (drag_ < 0) return 1;
+        if (std::abs(Fl::event_x() - pushX_) + std::abs(Fl::event_y() - pushY_) > 4) moved_ = true;
+        if (!moved_) return 1;
+        auto& t = tokens_[static_cast<size_t>(drag_)];
+        const int iw = std::max(1, w() - kTokenW), ih = std::max(1, h() - kTokenH - 22);
+        t.x = std::clamp(static_cast<float>(Fl::event_x() - dragDx_ - x()) / iw, 0.0f, 1.0f);
+        t.y = std::clamp(static_cast<float>(Fl::event_y() - dragDy_ - y() - 22) / ih, 0.0f, 1.0f);
+        redraw();
+        return 1;
+    }
+    case FL_RELEASE: {
+        if (drag_ < 0) return 1;
+        const auto t = tokens_[static_cast<size_t>(drag_)];
+        drag_ = -1;
+        if (moved_) {
+            if (onMove) onMove(t.id, t.x, t.y);
+        } else if (onClick) {
+            // Coordinate dello schermo del bordo destro del token: il mini menu gli si affianca.
+            int tx, ty;
+            tokenRect(t, tx, ty);
+            onClick(t.id, tx + kTokenW + Fl::event_x_root() - Fl::event_x(), ty + Fl::event_y_root() - Fl::event_y());
+        }
+        return 1;
+    }
+    default:
+        return Fl_Widget::handle(event);
+    }
+}
+
 } // namespace zl8::gui

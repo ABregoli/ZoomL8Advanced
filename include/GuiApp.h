@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -35,6 +36,69 @@ namespace zl8::gui {
 
 // Palette ispirata al pannello dello Zoom L-8 (CustomWidgets.cpp).
 void applyL8Theme();
+
+// Libreria di icone delle sorgenti (sourceTypes()): disegno vettoriale nel
+// riquadro x,y,w,h, quindi nitido a ogni dimensione. Id sconosciuto = "other".
+void drawSourceIcon(const std::string& id, int x, int y, int w, int h, Fl_Color color);
+
+// Etichetta di un canale nelle strisce: icona della sorgente + descrizione.
+// Clic = callback (modifica). Testo e icona sono copiati.
+class SourceBadge : public Fl_Button {
+public:
+    SourceBadge(int x, int y, int w, int h);
+    void set(const std::string& source, const std::string& label);
+    void draw() override;
+
+private:
+    std::string source_, label_;
+};
+
+// Pulsante della libreria: icona grande e nome del tipo di sorgente.
+class SourceIconButton : public Fl_Button {
+public:
+    SourceIconButton(int x, int y, int w, int h, const char* sourceId, const char* name);
+    void draw() override;
+    const char* sourceId() const { return id_; }
+
+private:
+    const char* id_;
+};
+
+// Mappa del palco: le sorgenti posizionate (coordinate 0..1), ciascuna con
+// icona, nome, etichetta, livello e stato del fader. Trascinamento = sposta,
+// clic = onClick (mini mixer), clic destro = onRemove.
+class StageMap : public Fl_Widget {
+public:
+    struct Token {
+        size_t id = 0;           // indice globale della striscia
+        float x = 0.5f, y = 0.5f;
+        std::string source, name, label, dbText;
+        float levelDb = -90.0f;  // livello di ingresso (picco con decadimento)
+        float faderDb = 0.0f;
+        bool mute = false, solo = false, audible = true, selected = false;
+    };
+    StageMap(int x, int y, int w, int h);
+    void setTokens(std::vector<Token> tokens);
+    void draw() override;
+    int handle(int event) override;
+
+    std::function<void(size_t id, float x, float y)> onMove;
+    std::function<void(size_t id, int screenX, int screenY)> onClick;  // angolo alto-destro del token (schermo)
+    std::function<void(size_t id)> onRemove;
+    std::function<void(size_t id)> onSelect;
+
+    static constexpr int kTokenW = 104, kTokenH = 96;
+
+private:
+    int hit(int ex, int ey) const;  // indice in tokens_ o -1
+    void tokenRect(const Token& t, int& tx, int& ty) const;
+    std::vector<Token> tokens_;
+    int drag_ = -1;                 // indice del token trascinato (sempre l'ultimo)
+    size_t topId_ = 0;              // ultimo token preso: resta disegnato sopra
+    bool hasTop_ = false;
+    int dragDx_ = 0, dragDy_ = 0, pushX_ = 0, pushY_ = 0;
+    bool moved_ = false;
+};
 
 // Fila di meter verticali a LED (picco con decadimento e peak hold, RMS,
 // indicatore di clip). Versione base della Fase 2; la grafica definitiva in
@@ -239,7 +303,7 @@ private:
 
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
-    Mixer, Spectrum, Monitor, Equalizer, BackingTrack, Recording,
+    Mixer, Stage, Spectrum, Monitor, Equalizer, BackingTrack, Recording,
     SongProfiles, Scenes, Setlist, Live, Settings, Count
 };
 
@@ -308,7 +372,18 @@ private:
     SceneData captureScene(const std::string& name) const;
     void applyProfile(const SongProfile& p);
     void applyScene(size_t index);
-    void applyMixerState(const std::string& mixerJson);
+    void applyMixerState(const std::string& mixerJson, bool keepStage = false);
+    // Schermata STAGE: etichette, libreria di sorgenti e mappa del palco.
+    Fl_Group* buildStage(int x, int y, int w, int h);
+    void refreshStageList();
+    void updateStage();
+    void editChannelLabel(size_t g);
+    void placeOnStage(size_t g);
+    void showStagePopup(size_t g, int screenX, int screenY);
+    void refreshStagePopup();
+    void syncStripUi(size_t g);  // controlli MIXER e mini mixer dopo una modifica del modello
+    size_t stageSelected() const;
+    static bool stageSelectedValid(const MainWindow* self);
     void applySettingsFromConfig();
     bool openProfile(const std::string& name);
     bool saveProfile(bool quiet);
@@ -387,6 +462,7 @@ private:
     Fl_Scroll* mixerArea_ = nullptr;    // contiene le strisce (ricostruite)
     struct StripUi {
         Fl_Input* name = nullptr;
+        SourceBadge* badge = nullptr;
         PanKnob* pan = nullptr;
         LitButton* mute = nullptr;
         LitButton* solo = nullptr;
@@ -397,6 +473,24 @@ private:
         size_t global = 0;  // indice globale della striscia (MixerModel::strip)
     };
     std::vector<StripUi> strips_;
+    // STAGE
+    Fl_Hold_Browser* stList_ = nullptr;
+    StageMap* stMap_ = nullptr;
+    std::vector<size_t> stRows_;            // riga della lista -> striscia
+    std::vector<SourceIconButton*> stIcons_;
+    std::vector<float> stLevel_;            // livello per striscia (dB, con decadimento)
+    struct MeterValue { float peak = 0, rms = 0; bool clip = false; };
+    std::vector<MeterValue> stMeter_;       // ultima lettura per striscia (mini mixer)
+    Fl_Window* stPop_ = nullptr;
+    size_t stPopG_ = 0;
+    Fl_Box* stPopTitle_ = nullptr;
+    std::string stPopTitleText_, stPopDbText_;
+    L8Fader* stPopFader_ = nullptr;
+    LevelMeterBank* stPopMeter_ = nullptr;
+    PanKnob* stPopPan_ = nullptr;
+    LitButton* stPopMute_ = nullptr;
+    LitButton* stPopSolo_ = nullptr;
+    Fl_Box* stPopDb_ = nullptr;
     struct StripCtx {
         MainWindow* win;
         size_t index;

@@ -2739,6 +2739,64 @@ static void testUpdatesAndNotes() {
     CHECK(zl8::noteName(0.0f).empty() && zl8::noteName(50000.0f).empty());
 }
 
+// Etichette, tipo di sorgente e posizione sulla mappa del palco.
+static void testChannelLabelsAndStage() {
+    CHECK(zl8::sourceTypes().size() >= 10);
+    CHECK(zl8::findSourceType("vox") != nullptr);
+    CHECK(zl8::findSourceType("kick") != nullptr);
+    CHECK(zl8::findSourceType("inesistente") == nullptr);
+    CHECK(zl8::findSourceType("") == nullptr);
+    for (const auto& t : zl8::sourceTypes()) {
+        CHECK(zl8::findSourceType(t.id) == &t);
+        CHECK(t.name && *t.name);
+    }
+
+    std::vector<std::string> names;
+    for (unsigned i = 0; i < 12; ++i) names.push_back(zl8::ZoomL8Device::inputChannelName(i, true));
+    zl8::MixerModel m;
+    m.setChannels(names, true);
+    m.channel(2).label = "Voce Marco - SM58";
+    m.channel(2).source = "vox";
+    m.channel(2).stageX = 0.5f;
+    m.channel(2).stageY = 0.8f;
+    m.channel(3).source = "kick";          // tipo senza etichetta e non posizionato
+    const size_t vg = m.size();            // primo canale virtuale (BASE L)
+    m.strip(vg).label = "Base";
+    m.strip(vg).source = "computer";
+    m.strip(vg).stageX = 0.1f;
+    m.strip(vg).stageY = 0.2f;
+
+    const std::string js = m.toJson();
+    zl8::MixerModel back;
+    back.setChannels(names, false);
+    std::string err;
+    CHECK(back.fromJson(js, err));
+    CHECK(back.channel(2).label == "Voce Marco - SM58" && back.channel(2).source == "vox");
+    CHECK(std::fabs(back.channel(2).stageX - 0.5f) < 1e-5f && std::fabs(back.channel(2).stageY - 0.8f) < 1e-5f);
+    CHECK(back.channel(3).source == "kick" && back.channel(3).label.empty());
+    CHECK(back.channel(3).stageX < 0.0f && back.channel(3).stageY < 0.0f);
+    CHECK(back.strip(vg).label == "Base" && back.strip(vg).source == "computer");
+    CHECK(std::fabs(back.strip(vg).stageX - 0.1f) < 1e-5f);
+    // I campi vuoti non vengono scritti.
+    CHECK(js.find("\"label\":\"\"") == std::string::npos);
+
+    // Tipo sconosciuto rifiutato, coordinate fuori 0..1 = non posizionato.
+    CHECK(back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,"channels":[)"
+                        R"({"source":"astronave","label":"X","stage":{"x":1.5,"y":0.2}},)"
+                        R"({"source":"bass","stage":{"x":0.3,"y":-0.1}},)"
+                        R"({"stage":"rotto"}]})", err));
+    CHECK(back.channel(0).source.empty() && back.channel(0).label == "X");
+    CHECK(back.channel(0).stageX < 0.0f && back.channel(0).stageY < 0.0f);
+    CHECK(back.channel(1).source == "bass" && back.channel(1).stageX < 0.0f);
+    CHECK(back.channel(2).stageX < 0.0f);
+
+    // Un mixer.json precedente (senza i nuovi campi) resta valido.
+    zl8::MixerModel old;
+    old.setChannels(names, true);
+    CHECK(old.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,"channels":[{"name":"CH1","faderDb":-3}]})", err));
+    CHECK(old.channel(0).label.empty() && old.channel(0).source.empty() && old.channel(0).stageX < 0.0f);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
         zl8::AppConfig cfg;
@@ -2763,6 +2821,7 @@ int main(int argc, char** argv) {
     testDemoEngine();
     testGainsAndPan();
     testMixerModel();
+    testChannelLabelsAndStage();
     testTripleBuffer();
     testEngineMixing();
     testSpectrumCore();

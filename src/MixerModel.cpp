@@ -779,14 +779,74 @@ bool MixerModel::monitorFromJson(size_t b, std::string_view text, std::string& e
     return true;
 }
 
+namespace {
+json stripToJson(const ChannelStrip& c) {
+    json j = {{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}};
+    if (!c.label.empty()) j["label"] = c.label;
+    if (!c.source.empty()) j["source"] = c.source;
+    if (c.stageX >= 0.0f && c.stageY >= 0.0f) j["stage"] = {{"x", c.stageX}, {"y", c.stageY}};
+    return j;
+}
+
+// Campi assenti: si conserva il valore attuale (file di versioni precedenti).
+void stripFromJson(const json& c, ChannelStrip& d) {
+    d.name = c.value("name", d.name);
+    d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
+    d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
+    d.mute = c.value("mute", d.mute);
+    d.solo = c.value("solo", d.solo);
+    d.label = c.value("label", d.label);
+    if (auto s = c.value("source", d.source); s.empty() || findSourceType(s)) d.source = s;
+    if (auto st = c.find("stage"); st != c.end()) {
+        if (st->is_object()) {
+            const float x = st->value("x", -1.0f), y = st->value("y", -1.0f);
+            const bool ok = x >= 0.0f && x <= 1.0f && y >= 0.0f && y <= 1.0f;
+            d.stageX = ok ? x : -1.0f;
+            d.stageY = ok ? y : -1.0f;
+        } else {
+            d.stageX = d.stageY = -1.0f;
+        }
+    }
+}
+} // namespace
+
+const std::vector<SourceType>& sourceTypes() {
+    static const std::vector<SourceType> types = {
+        {"vox", "Microfono voce", "Voce"},
+        {"vox_wireless", "Radiomicrofono", "Radiomic"},
+        {"inst_mic", "Microfono strumento", "Mic strum."},
+        {"condenser", "Microfono a condensatore", "Condens."},
+        {"kick", "Cassa", "Cassa"},
+        {"snare", "Rullante", "Rullante"},
+        {"tom", "Tom", "Tom"},
+        {"hihat", "Hi-hat / piatti", "Hi-hat"},
+        {"overhead", "Overhead", "Overhead"},
+        {"guitar_el", "Chitarra elettrica", "Chit. el."},
+        {"guitar_ac", "Chitarra acustica", "Chit. ac."},
+        {"bass", "Basso", "Basso"},
+        {"keys", "Tastiera", "Tastiera"},
+        {"di", "DI box", "DI box"},
+        {"computer", "Computer / basi", "Computer"},
+        {"wind", "Fiati", "Fiati"},
+        {"other", "Altro", "Altro"},
+    };
+    return types;
+}
+
+const SourceType* findSourceType(const std::string& id) {
+    for (const auto& t : sourceTypes())
+        if (id == t.id) return &t;
+    return nullptr;
+}
+
 std::string MixerModel::toJson() const {
     json chans = json::array();
     for (const auto* list : {&channels_, &hidden_})
         for (const auto& c : *list)
-            chans.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
+            chans.push_back(stripToJson(c));
     json virt = json::array();
     for (const auto& c : virtual_)
-        virt.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
+        virt.push_back(stripToJson(c));
     json mons = json::array();
     for (const auto& m : monitors_) mons.push_back(busToJson(m));
     json j = {{"format", "ZoomL8Advanced.Mixer"},
@@ -841,11 +901,7 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
                 const auto& c = (*it)[i];
                 if (!c.is_object()) continue;
                 auto& d = i < chans.size() ? chans[i] : hidden[i - chans.size()];
-                d.name = c.value("name", d.name);
-                d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
-                d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
-                d.mute = c.value("mute", d.mute);
-                d.solo = c.value("solo", d.solo);
+                stripFromJson(c, d);
             }
         }
         if (auto it = j.find("virtual"); it != j.end() && it->is_array()) {
@@ -853,11 +909,7 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
                 const auto& c = (*it)[i];
                 if (!c.is_object()) continue;
                 auto& d = virt[i];
-                d.name = c.value("name", d.name);
-                d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
-                d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
-                d.mute = c.value("mute", d.mute);
-                d.solo = c.value("solo", d.solo);
+                stripFromJson(c, d);
             }
         }
         if (auto it = j.find("master"); it != j.end() && it->is_object()) {

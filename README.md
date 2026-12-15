@@ -170,6 +170,27 @@ del canale 7 su USB. I canali MASTER L/R in ingresso partono in MUTE: se li
 riattivi, il Master del software rientra in sé stesso (anello audio).
 Lo stato del mixer viene salvato in `config/mixer.json` alla chiusura.
 
+### Etichette e mappa del palco (STAGE)
+
+Ogni canale può avere un'**etichetta** (a cosa è collegato, es. "Voce Marco -
+SM58") e un **tipo di sorgente** (microfono voce, cassa, chitarra, DI box...).
+Nel MIXER il riquadro sotto il nome mostra icona ed etichetta: cliccalo per
+modificarli.
+
+La schermata **STAGE** è la pianta del palco (in alto il fondo, in basso il
+pubblico):
+
+- scegli un canale nella lista e clicca un'icona della **LIBRERIA**: il canale
+  prende quel tipo e compare sulla mappa;
+- **trascina** le sorgenti dove si trovano davvero sul palco;
+- ogni sorgente mostra il **livello** d'ingresso e il volume del fader;
+- **clic** su una sorgente: mini mixer con fader, meter, pan, SOLO, MUTE ed
+  etichetta (le modifiche valgono anche nel MIXER);
+- **clic destro**: toglie la sorgente dalla mappa.
+
+Etichette, tipi e posizioni sono salvati in `config/mixer.json` e nei profili;
+cambiare scena non li modifica.
+
 ### Monitor ed EQ
 
 **MONITOR 1-4**: scegli il monitor in alto; ogni striscia è la mandata di un

@@ -397,6 +397,19 @@ CMake aggiornato, istruzioni, test e documentazione.
   dimensioni azzerate e mezzo campione in coda, ricerca e recupero di una
   sessione interrotta, file non WAV rifiutato.
 
+- **Etichette dei canali e mappa del palco (STAGE)** (v0.11.0): ogni
+  striscia ha `label` ("collegato a", es. "Voce Marco - SM58"), `source`
+  (tipo dalla libreria `sourceTypes()`, 17 voci) e `stage` (x/y 0..1), salvati
+  in `mixer.json`, nei profili e nelle scene (le scene conservano etichette e
+  posizioni correnti: sono dati del palco, non del brano). Nel MIXER un
+  riquadro sotto il nome mostra icona ed etichetta (clic = modifica). La
+  schermata STAGE ha lista dei canali, libreria di icone vettoriali disegnate
+  con FLTK (nessuna immagine esterna) e mappa: trascina per spostare, clic =
+  mini mixer non modale (fader, meter, pan, solo, mute, etichetta), clic
+  destro = togli. Ogni sorgente mostra il livello d'ingresso (-60..0 dBFS)
+  e il volume del fader. Test: andata e ritorno JSON, tipo sconosciuto
+  rifiutato, coordinate fuori 0..1, file vecchi senza i nuovi campi.
+
 ### Fase 11 – Test e ottimizzazione
 - Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità
   Windows/Linux, documentazione finale.
