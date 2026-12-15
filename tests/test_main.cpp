@@ -1625,9 +1625,9 @@ static void testRecordingFormats() {
             auto d = readWav(files[t], ch, rate, bits);
             CHECK(ch == 1 && rate == 48000 && bits == zl8::sampleFormatBits(fmt));
             CHECK(d.size() == 40u * 256u);
-            float err = 0;
-            for (size_t n = 0; n < d.size(); ++n) err = std::max(err, std::fabs(d[n] - recSig(src, n)));
-            CHECK(err <= tol);
+            float maxErr = 0;
+            for (size_t n = 0; n < d.size(); ++n) maxErr = std::max(maxErr, std::fabs(d[n] - recSig(src, n)));
+            CHECK(maxErr <= tol);
         }
         // Master: ingresso 3 a 0 dB con pan al centro, sullo stesso campione.
         auto mst = readWav(files[2], ch, rate, bits);
