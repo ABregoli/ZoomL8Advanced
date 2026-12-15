@@ -3,6 +3,7 @@ out/
 .vs/
 CMakeSettings.json
 CMakeUserPresets.json
+ZoomL8Local.cmake
 config/user.json
 Recordings/*
 !Recordings/.gitkeep

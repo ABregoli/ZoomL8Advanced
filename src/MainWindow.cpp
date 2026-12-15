@@ -26,6 +26,9 @@
 #define ZL8_GIT_BRANCH ""
 #define ZL8_GIT_DIRTY 0
 #endif
+#ifndef ZL8_GIT_REPOSITORY  // zl8_gitinfo.h di una versione precedente
+#define ZL8_GIT_REPOSITORY ""
+#endif
 #ifndef ZL8_SOURCE_DIR
 #define ZL8_SOURCE_DIR ""
 #endif
@@ -3840,7 +3843,7 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
                     (build_.commit.empty() ? std::string("  (commit sconosciuto: sorgenti senza git)")
                                            : "  -  " + (build_.branch.empty() ? std::string("?") : build_.branch) + ", commit " +
                                                  build_.commit.substr(0, 7) + (build_.localChanges ? " + modifiche locali" : "")) +
-                    "\nRepository: " + cfg_.updates.repository;
+                    "\nRepository: " + (updRepo().empty() ? std::string("sconosciuto (imposta updates.repository)") : updRepo());
     updBuild_->label(updBuildText_.c_str());
     updCheck_ = new Fl_Button(x, y + 54, 150, 32, "Verifica ora");
     updCheck_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startUpdateCheck(false); }, this);
@@ -3851,7 +3854,7 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
     updOpen_->callback([](Fl_Widget*, void* d) {
         auto* s = static_cast<MainWindow*>(d);
         const std::string url = s->updHaveInfo_ && !s->updInfo_.pageUrl.empty() ? s->updInfo_.pageUrl
-                                                                                : "https://github.com/" + s->cfg_.updates.repository;
+                                                                                : "https://github.com/" + s->updRepo();
         char msg[256] = "";
         if (!fl_open_uri(url.c_str(), msg, sizeof msg)) s->setStatus("Impossibile aprire il browser: " + std::string(msg));
     }, this);
@@ -3877,7 +3880,14 @@ void MainWindow::startUpdateCheck(bool quiet) {
     updDone_ = false;
     updStatusText_ = "Verifica in corso...";
     refreshUpdatePanel();
-    const std::string repo = cfg_.updates.repository;
+    const std::string repo = updRepo();
+    if (repo.empty()) {
+        updJob_ = UpdJob::None;
+        updDone_ = false;
+        updStatusText_ = "Repository GitHub sconosciuto: sorgenti senza git, imposta updates.repository";
+        refreshUpdatePanel();
+        return;
+    }
     const BuildInfo b = build_;
     updThread_ = std::thread([this, repo, b] {
         updInfo_ = checkForUpdates(repo, b);
@@ -4113,6 +4123,10 @@ void MainWindow::recoverInterruptedSessions() {
     setStatus(report.empty() ? "Recupero registrazioni non riuscito" : "Registrazioni interrotte recuperate");
     fl_message_title("Registrazioni recuperate");
     fl_message("%s", msg.c_str());
+}
+
+std::string MainWindow::updRepo() const {
+    return cfg_.updates.repository.empty() ? std::string(ZL8_GIT_REPOSITORY) : cfg_.updates.repository;
 }
 
 } // namespace zl8::gui

@@ -5,6 +5,7 @@
 set(sha "")
 set(branch "")
 set(dirty 0)
+set(repo "")
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${SRC}/.git")
     execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SRC}" rev-parse HEAD
@@ -13,6 +14,13 @@ if(GIT_FOUND AND EXISTS "${SRC}/.git")
                     OUTPUT_VARIABLE branch OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
     execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SRC}" status --porcelain --untracked-files=no
                     OUTPUT_VARIABLE changes OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    # Repository GitHub "proprietario/nome" letto dal remote origin: nessun nome
+    # scritto nel codice, la verifica degli aggiornamenti segue il clone.
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SRC}" remote get-url origin
+                    OUTPUT_VARIABLE url OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(url MATCHES "github\\.com[:/]+([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$")
+        string(REGEX REPLACE "\\.git$" "" repo "${CMAKE_MATCH_1}")
+    endif()
     if(NOT "${changes}" STREQUAL "")
         set(dirty 1)
     endif()
@@ -22,6 +30,7 @@ set(content "// Generato da cmake/GitInfo.cmake: non modificare.
 #define ZL8_GIT_COMMIT \"${sha}\"
 #define ZL8_GIT_BRANCH \"${branch}\"
 #define ZL8_GIT_DIRTY ${dirty}
+#define ZL8_GIT_REPOSITORY \"${repo}\"
 ")
 set(old "")
 if(EXISTS "${OUT}")

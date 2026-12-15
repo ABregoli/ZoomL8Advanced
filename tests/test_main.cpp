@@ -2704,7 +2704,9 @@ static void testUpdatesAndNotes() {
     auto r = zl8::loadConfig(tmp.path / "c.json", back);
     CHECK(r.ok && back.updates.repository == "qualcuno/altro-repo" && !back.updates.checkAtStartup);
     cfg.updates.repository = "https://evil/x y";
-    CHECK(!zl8::sanitizeConfig(cfg).empty() && cfg.updates.repository == "ABregoli/ZoomL8Advanced");
+    CHECK(!zl8::sanitizeConfig(cfg).empty() && cfg.updates.repository.empty());
+    cfg.updates.repository.clear();
+    CHECK(zl8::sanitizeConfig(cfg).empty());  // vuoto = automatico
 
     // Nome della nota per la lettura dello spettro col mouse.
     CHECK(zl8::noteName(440.0f) == "A4");

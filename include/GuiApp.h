@@ -341,6 +341,8 @@ private:
     void showDevicePopup(const std::string& title, const std::string& text, Fl_Color color);
     // Chiusura come un'app normale: conferma, salvataggio di registrazione e profilo.
     void requestClose();
+    // Repository per gli aggiornamenti: configurato o quello da cui è stato compilato.
+    std::string updRepo() const;
     // All'avvio: ripara le sessioni rimaste aperte da un crash e lo segnala.
     void recoverInterruptedSessions();
     static void timerCb(void* self);

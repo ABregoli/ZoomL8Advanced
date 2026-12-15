@@ -73,13 +73,15 @@ contiene `FLTKConfig.cmake` (albero di build o installazione):
 cmake -S . -B build/mia -DZL8_FLTK_DIR="C:/percorso/fltk"
 ```
 
-Su Windows, se `C:/AB_Project/ABLib/fltk-1.4.2_VS2022_X64/fltk-1.4.2_VS2022_X64/FLTKConfig.cmake`
-esiste, viene usata in automatico (per tornare alla FLTK scaricata:
-`-DZL8_FLTK_DIR=""`). Il preset **windows-msvc-fltk-ab** ("Windows x64 (Visual Studio 2022) con
-FLTK di ABLib") punta già a
-`C:/AB_Project/ABLib/fltk-1.4.2_VS2022_X64/fltk-1.4.2_VS2022_X64`, con cartella
-di build `build/windows-fltk-ab` (build preset `windows-fltk-ab-release` /
-`windows-fltk-ab-debug`). Requisiti: FLTK 1.4.x statica, x64, runtime `/MD`
+Per non scrivere percorsi personali nel repository, il percorso si può
+mettere in `ZoomL8Local.cmake` (ignorato da git; modello in
+`ZoomL8Local.cmake.example`):
+
+```cmake
+set(ZL8_FLTK_DIR "C:/percorso/della/tua/fltk" CACHE PATH "")
+```
+
+oppure nella variabile d'ambiente `ZL8_FLTK_DIR`. Requisiti: FLTK 1.4.x statica, x64, runtime `/MD`
 (`FLTK_MSVC_RUNTIME_DLL=ON`), compilata in Debug e Release; RelWithDebInfo e
 MinSizeRel usano le librerie Release. Se la FLTK viene ricompilata con header
 diversi, ricompilare da zero anche ZoomL8Advanced.

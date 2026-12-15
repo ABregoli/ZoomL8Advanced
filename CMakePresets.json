@@ -14,15 +14,6 @@
       }
     },
     {
-      "name": "windows-msvc-fltk-ab",
-      "inherits": "windows-msvc",
-      "displayName": "Windows x64 (Visual Studio 2022) con FLTK di ABLib",
-      "binaryDir": "${sourceDir}/build/windows-fltk-ab",
-      "cacheVariables": {
-        "ZL8_FLTK_DIR": "C:/AB_Project/ABLib/fltk-1.4.2_VS2022_X64/fltk-1.4.2_VS2022_X64"
-      }
-    },
-    {
       "name": "linux-release",
       "displayName": "Linux x64 Release (Ninja)",
       "generator": "Ninja",
@@ -49,16 +40,6 @@
       "configuration": "Debug"
     },
     {
-      "name": "windows-fltk-ab-release",
-      "configurePreset": "windows-msvc-fltk-ab",
-      "configuration": "Release"
-    },
-    {
-      "name": "windows-fltk-ab-debug",
-      "configurePreset": "windows-msvc-fltk-ab",
-      "configuration": "Debug"
-    },
-    {
       "name": "linux-release",
       "configurePreset": "linux-release"
     }
@@ -67,11 +48,6 @@
     {
       "name": "windows-release",
       "configurePreset": "windows-msvc",
-      "configuration": "Release"
-    },
-    {
-      "name": "windows-fltk-ab-release",
-      "configurePreset": "windows-msvc-fltk-ab",
       "configuration": "Release"
     },
     {

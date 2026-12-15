@@ -118,7 +118,7 @@ struct LiveSettings {
 // Verifica degli aggiornamenti su GitHub.
 struct UpdateSettings {
     bool checkAtStartup = true;
-    std::string repository = "ABregoli/ZoomL8Advanced";  // proprietario/nome
+    std::string repository;  // "proprietario/nome"; vuoto = quello da cui è stato compilato (git origin)
 };
 
 struct AppConfig {

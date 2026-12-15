@@ -37,10 +37,11 @@ set(FETCHCONTENT_QUIET OFF)
 #    installazione con FLTKConfig.cmake), es. la propria versione personalizzata.
 #    Deve essere 1.4.x, statica, con lo stesso runtime (/MD) e la stessa
 #    architettura del progetto; con Visual Studio servono Debug e/o Release.
-# Su Windows, se esiste, si usa in automatico la FLTK di ABLib.
-set(_zl8_fltk_ab "C:/AB_Project/ABLib/fltk-1.4.2_VS2022_X64/fltk-1.4.2_VS2022_X64")
-if(WIN32 AND NOT DEFINED ZL8_FLTK_DIR AND EXISTS "${_zl8_fltk_ab}/FLTKConfig.cmake")
-    set(ZL8_FLTK_DIR "${_zl8_fltk_ab}" CACHE PATH "FLTK esterna già compilata (vuoto = scarica FLTK 1.4.5)")
+# Impostazioni personali (percorsi della propria macchina) in ZoomL8Local.cmake,
+# ignorato da git; in alternativa la variabile d'ambiente ZL8_FLTK_DIR.
+include(${CMAKE_CURRENT_SOURCE_DIR}/ZoomL8Local.cmake OPTIONAL)
+if(NOT DEFINED ZL8_FLTK_DIR AND DEFINED ENV{ZL8_FLTK_DIR})
+    set(ZL8_FLTK_DIR "$ENV{ZL8_FLTK_DIR}" CACHE PATH "FLTK esterna già compilata (vuoto = scarica FLTK 1.4.5)")
 endif()
 set(ZL8_FLTK_DIR "" CACHE PATH "FLTK esterna già compilata (vuoto = scarica FLTK 1.4.5)")
 if(ZL8_FLTK_DIR)

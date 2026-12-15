@@ -49,7 +49,7 @@
   },
   "updates": {
     "checkAtStartup": true,
-    "repository": "ABregoli/ZoomL8Advanced"
+    "repository": ""
   },
   "live": {
     "transitionMs": 100,

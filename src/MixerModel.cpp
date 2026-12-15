@@ -116,14 +116,15 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg) {
     }
     {
         // "proprietario/nome": lettere, cifre, '-', '_', '.' e una sola '/'.
+        // Vuoto = automatico (repository da cui è stato compilato).
         const auto& r = cfg.updates.repository;
         const auto slash = r.find('/');
         bool ok = slash != std::string::npos && slash > 0 && slash + 1 < r.size() && r.find('/', slash + 1) == std::string::npos;
         for (char c : r)
             ok = ok && (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.' || c == '/');
-        if (!ok) {
-            fixes.push_back("updates.repository non valido, uso ABregoli/ZoomL8Advanced");
-            cfg.updates.repository = "ABregoli/ZoomL8Advanced";
+        if (!r.empty() && !ok) {
+            fixes.push_back("updates.repository non valido, uso quello da cui è stato compilato");
+            cfg.updates.repository.clear();
         }
     }
     auto& lv = cfg.live;
