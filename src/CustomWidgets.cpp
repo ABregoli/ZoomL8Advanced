@@ -470,4 +470,215 @@ void SpectrumView::draw() {
     fl_pop_clip();
 }
 
+
+// ---------------------------------------------------------------------------
+// EqGraph (Fase 5)
+// ---------------------------------------------------------------------------
+namespace {
+constexpr float kEqRangeDb = 24.0f;
+}
+
+EqGraph::EqGraph(int x, int y, int w, int h) : SpectrumView(x, y, w, h) {
+    setShowHold(false);
+}
+
+void EqGraph::setEq(const EqSettings& eq, double sampleRate) {
+    eq_ = eq;
+    sampleRate_ = sampleRate > 0 ? sampleRate : 48000;
+    dirty_ = true;
+    redraw();
+}
+
+float EqGraph::curveDbToY(float db) const {
+    const float t = (std::clamp(db, -kEqRangeDb, kEqRangeDb) + kEqRangeDb) / (2.0f * kEqRangeDb);
+    return plotY() + plotH() * (1.0f - t);
+}
+
+void EqGraph::drawOverlay() {
+    const int px = plotX(), py = plotY(), pw = plotW(), ph = plotH();
+    if (dirty_ || curveW_ != pw) {
+        curve_.resize(static_cast<size_t>(pw));
+        for (int i = 0; i < pw; ++i)
+            curve_[static_cast<size_t>(i)] = static_cast<float>(eqResponseDb(eq_, xToHz(px + i + 0.5f), sampleRate_));
+        curveW_ = pw;
+        dirty_ = false;
+    }
+    fl_push_clip(px, py, pw, ph);
+    // Scala dell'EQ: linee a ±6/12/18 dB, 0 dB evidenziato.
+    fl_font(FL_HELVETICA, 10);
+    for (int d = -18; d <= 18; d += 6) {
+        const int gy = static_cast<int>(curveDbToY(static_cast<float>(d)));
+        fl_color(d == 0 ? fl_rgb_color(90, 90, 96) : fl_rgb_color(48, 50, 56));
+        fl_line(px, gy, px + pw, gy);
+        char b[8];
+        std::snprintf(b, sizeof b, "%+d", d);
+        fl_color(fl_rgb_color(120, 170, 230));
+        fl_draw(b, px + 4, gy - 7, 28, 14, FL_ALIGN_LEFT); // scala EQ (blu) a sinistra nel grafico
+    }
+    // Curva di risposta complessiva.
+    fl_color(eq_.bypass ? fl_rgb_color(110, 110, 115) : fl_rgb_color(90, 190, 255));
+    fl_line_style(FL_SOLID, 2);
+    fl_begin_line();
+    for (int i = 0; i < pw; ++i) fl_vertex(px + i, curveDbToY(curve_[static_cast<size_t>(i)]));
+    fl_end_line();
+    fl_line_style(0);
+    // Bande: cerchio pieno se accese; notch in rosso.
+    for (unsigned i = 0; i < kEqBands; ++i) {
+        const auto& b = eq_.bands[i];
+        const bool pass = b.type == EqType::HighPass || b.type == EqType::LowPass;
+        const int bx = static_cast<int>(hzToX(b.freq));
+        const int by = static_cast<int>(curveDbToY(pass ? 0.0f : b.gainDb));
+        const Fl_Color col = b.type == EqType::Notch ? fl_rgb_color(240, 70, 60) : fl_rgb_color(90, 190, 255);
+        fl_color(b.enabled ? col : fl_rgb_color(80, 80, 86));
+        if (b.enabled) fl_pie(bx - 6, by - 6, 12, 12, 0, 360);
+        else fl_arc(bx - 5, by - 5, 10, 10, 0, 360);
+        if (b.enabled) {
+            char t[8];
+            std::snprintf(t, sizeof t, "%u", i + 1);
+            fl_color(FL_WHITE);
+            fl_draw(t, bx - 10, by - 22, 20, 14, FL_ALIGN_CENTER);
+        }
+    }
+    fl_pop_clip();
+}
+
+// ---------------------------------------------------------------------------
+// RoutingMatrix (Fase 5)
+// ---------------------------------------------------------------------------
+RoutingMatrix::RoutingMatrix(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) {
+    box(FL_FLAT_BOX);
+    color(fl_rgb_color(24, 25, 27));
+}
+
+int RoutingMatrix::rowH() const {
+    const int n = model_ ? static_cast<int>(model_->size()) : 0;
+    return n ? std::clamp((h() - kHeadH) / n, kMinRowH, 34) : 30;
+}
+
+MonitorSend* RoutingMatrix::sendAt(int row, int col) const {
+    if (!model_ || row < 0 || col < 0 || col >= static_cast<int>(kMonitorBuses)) return nullptr;
+    auto& sends = model_->monitor(static_cast<size_t>(col)).sends;
+    return static_cast<size_t>(row) < sends.size() ? &sends[static_cast<size_t>(row)] : nullptr;
+}
+
+bool RoutingMatrix::cellAt(int mx, int my, int& row, int& col) const {
+    if (!model_) return false;
+    const int cw = (w() - kNameW) / static_cast<int>(kMonitorBuses);
+    if (mx < x() + kNameW || my < y() + kHeadH || cw <= 0) return false;
+    col = (mx - x() - kNameW) / cw;
+    row = (my - y() - kHeadH) / rowH();
+    return col >= 0 && col < static_cast<int>(kMonitorBuses) && row >= 0 && row < static_cast<int>(model_->size());
+}
+
+void RoutingMatrix::draw() {
+    draw_box();
+    if (!model_) return;
+    fl_push_clip(x(), y(), w(), h());
+    const int n = static_cast<int>(model_->size());
+    const int cw = (w() - kNameW) / static_cast<int>(kMonitorBuses), rh = rowH();
+    fl_font(FL_HELVETICA_BOLD, 13);
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        const int cx = x() + kNameW + static_cast<int>(b) * cw;
+        fl_rectf(cx + 1, y() + 1, cw - 2, kHeadH - 2,
+                 static_cast<int>(b) == highlight_ ? fl_rgb_color(230, 120, 30) : fl_rgb_color(44, 45, 50));
+        fl_color(static_cast<int>(b) == highlight_ ? fl_rgb_color(20, 20, 20) : fl_rgb_color(230, 230, 230));
+        fl_draw(model_->monitor(b).name.c_str(), cx, y(), cw, kHeadH, FL_ALIGN_CENTER | FL_ALIGN_CLIP);
+    }
+    for (int r = 0; r < n; ++r) {
+        const int ry = y() + kHeadH + r * rh;
+        fl_rectf(x(), ry, kNameW - 2, rh - 1, r % 2 ? fl_rgb_color(34, 35, 38) : fl_rgb_color(40, 41, 45));
+        fl_color(fl_rgb_color(225, 225, 225));
+        fl_font(FL_HELVETICA_BOLD, 12);
+        fl_draw(model_->channel(static_cast<size_t>(r)).name.c_str(), x() + 6, ry, kNameW - 10, rh, FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+        for (unsigned b = 0; b < kMonitorBuses; ++b) {
+            const auto& bus = model_->monitor(b);
+            if (static_cast<size_t>(r) >= bus.sends.size()) continue;
+            const auto& sd = bus.sends[static_cast<size_t>(r)];
+            const int cx = x() + kNameW + static_cast<int>(b) * cw;
+            Fl_Color bg = fl_rgb_color(28, 29, 32);
+            std::string text = "-";
+            if (sd.mute) {
+                bg = fl_rgb_color(150, 30, 30);
+                text = "MUTE";
+            } else if (sd.levelDb > kFaderMinDb) {
+                // Più chiaro con il livello più alto.
+                const float t = std::clamp((sd.levelDb + 40.0f) / 50.0f, 0.0f, 1.0f);
+                bg = fl_color_average(fl_rgb_color(230, 120, 30), fl_rgb_color(45, 40, 36), 0.25f + 0.75f * t);
+                char buf[16];
+                std::snprintf(buf, sizeof buf, "%+.1f", sd.levelDb);
+                text = buf;
+            }
+            fl_rectf(cx + 1, ry, cw - 2, rh - 1, bg);
+            if (sd.solo) {
+                fl_color(fl_rgb_color(240, 200, 40));
+                fl_rect(cx + 2, ry + 1, cw - 4, rh - 3);
+            }
+            fl_color(sd.mute || sd.levelDb > kFaderMinDb ? fl_rgb_color(15, 15, 15) : fl_rgb_color(110, 110, 110));
+            if (sd.mute) fl_color(FL_WHITE);
+            fl_font(FL_COURIER_BOLD, 13);
+            fl_draw(text.c_str(), cx, ry, cw, rh, FL_ALIGN_CENTER);
+        }
+    }
+    fl_pop_clip();
+}
+
+int RoutingMatrix::handle(int event) {
+    int row = 0, col = 0;
+    switch (event) {
+    case FL_PUSH: {
+        if (!cellAt(Fl::event_x(), Fl::event_y(), row, col)) return 1;
+        auto* sp = sendAt(row, col);
+        if (!sp) return 1;
+        auto& sd = *sp;
+        if (Fl::event_button() == FL_RIGHT_MOUSE) {
+            sd.mute = !sd.mute;
+        } else if (Fl::event_clicks()) {
+            Fl::event_clicks(0);
+            sd.levelDb = sd.levelDb > kFaderMinDb ? kFaderMinDb : 0.0f;
+        } else {
+            dragRow_ = row;
+            dragCol_ = col;
+            dragY_ = Fl::event_y();
+            dragPos_ = faderDbToPos(sd.levelDb);
+            return 1;
+        }
+        redraw();
+        do_callback();
+        return 1;
+    }
+    case FL_DRAG: {
+        auto* sp = sendAt(dragRow_, dragCol_);
+        if (!sp) return 1;
+        const float scale = (Fl::event_state() & FL_SHIFT) ? 0.0008f : 0.004f;
+        const float pos = std::clamp(dragPos_ + (dragY_ - Fl::event_y()) * scale, 0.0f, 1.0f);
+        auto& sd = *sp;
+        const float db = faderPosToDb(pos);
+        sd.levelDb = db <= kFaderMinDb + 0.5f ? kFaderMinDb : std::round(db * 2.0f) / 2.0f; // passi di 0,5 dB
+        redraw();
+        do_callback();
+        return 1;
+    }
+    case FL_RELEASE:
+        dragRow_ = dragCol_ = -1;
+        return 1;
+    case FL_MOUSEWHEEL: {
+        if (!cellAt(Fl::event_x(), Fl::event_y(), row, col)) return 0;
+        auto* sp = sendAt(row, col);
+        if (!sp) return 0;
+        auto& sd = *sp;
+        if (sd.levelDb <= kFaderMinDb) sd.levelDb = Fl::event_dy() < 0 ? -40.0f : kFaderMinDb;
+        else sd.levelDb = std::clamp(sd.levelDb - static_cast<float>(Fl::event_dy()), -60.0f, kFaderMaxDb);
+        if (sd.levelDb < -59.5f) sd.levelDb = kFaderMinDb;
+        redraw();
+        do_callback();
+        return 1;
+    }
+    case FL_ENTER:
+    case FL_LEAVE:
+        return 1;
+    default:
+        return Fl_Widget::handle(event);
+    }
+}
+
 } // namespace zl8::gui

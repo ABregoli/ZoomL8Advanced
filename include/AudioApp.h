@@ -9,6 +9,8 @@
 // Le classi delle fasi successive verranno dichiarate qui quando implementate.
 #pragma once
 
+#include <nlohmann/json_fwd.hpp>
+
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -363,10 +365,116 @@ struct MixerSnapshot {
     int outRight = -1;
 };
 
+// ===========================================================================
+// FASE 5 - EQ parametrico e bus monitor (DSPProcessor.cpp, MixerModel.cpp)
+// ===========================================================================
+inline constexpr unsigned kMonitorBuses = 4;
+
+enum class EqType : uint8_t { HighPass, LowShelf, Peak, HighShelf, LowPass, Notch };
+const char* eqTypeName(EqType t);
+
+struct EqBand {
+    EqType type = EqType::Peak;
+    bool enabled = false;
+    float freq = 1000.0f;   // Hz, 20..20000
+    float gainDb = 0.0f;    // -24..+24 (Notch: attenuazione, -60..0; HPF/LPF: ignorato)
+    float q = 1.0f;         // 0,1..40
+};
+
+// Disposizione fissa delle bande di ogni uscita monitor.
+inline constexpr unsigned kEqPeaks = 8;
+inline constexpr unsigned kEqNotches = 8;
+inline constexpr unsigned kEqBandHpf = 0;
+inline constexpr unsigned kEqBandLowShelf = 1;
+inline constexpr unsigned kEqBandFirstPeak = 2;
+inline constexpr unsigned kEqBandHighShelf = kEqBandFirstPeak + kEqPeaks;   // 10
+inline constexpr unsigned kEqBandLpf = kEqBandHighShelf + 1;                 // 11
+inline constexpr unsigned kEqBandFirstNotch = kEqBandLpf + 1;                // 12
+inline constexpr unsigned kEqBands = kEqBandFirstNotch + kEqNotches;         // 20
+
+struct EqSettings {
+    bool bypass = false;
+    std::array<EqBand, kEqBands> bands{};
+    // HPF, low shelf, 8 peak (63 Hz..8 kHz), high shelf, LPF, 8 notch: tutti spenti.
+    static EqSettings defaults();
+};
+// Riporta tipo e valori nei limiti (il tipo di ogni posizione è fisso).
+void sanitizeEq(EqSettings& eq);
+
+// Coefficienti biquad normalizzati (a0 = 1), formule RBJ "Audio EQ Cookbook".
+struct BiquadCoeffs {
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+};
+BiquadCoeffs designBiquad(EqType type, double freq, double gainDb, double q, double sampleRate);
+// Risposta in ampiezza (dB) di un biquad e dell'intero EQ (bande attive).
+double biquadMagnitudeDb(const BiquadCoeffs& c, double hz, double sampleRate);
+double eqResponseDb(const EqSettings& eq, double hz, double sampleRate);
+
+// EQ stereo per il thread audio: nessuna allocazione. Le variazioni dei
+// parametri vengono inseguite in ~30 ms (frequenza e Q in scala logaritmica,
+// coefficienti ricalcolati ogni 32 campioni); l'accensione, lo spegnimento e
+// il cambio di tipo di una banda avvengono con una dissolvenza: niente click.
+class EqProcessor {
+public:
+    void prepare(double sampleRate);
+    void setTarget(const EqSettings& eq) noexcept;
+    void process(float* left, float* right, unsigned frames) noexcept; // right può essere nullptr
+    bool idle() const noexcept;   // nessuna banda attiva
+
+private:
+    struct Band {
+        EqBand target;
+        EqType type = EqType::Peak;
+        double freq = 1000, gain = 0, q = 1;
+        float mix = 0, mixTarget = 0;
+        bool converged = true;
+        BiquadCoeffs c;
+        double z[2][2]{};
+    };
+    void update(Band& b) noexcept;
+    std::array<Band, kEqBands> bands_{};
+    double sampleRate_ = 48000;
+    double smooth_ = 0.05;
+};
+
+struct MonitorSend {
+    float levelDb = kFaderMinDb;   // -inf = ingresso non mandato a questo monitor
+    float pan = 0.0f;
+    bool mute = false;
+    bool solo = false;
+};
+
+struct MonitorBus {
+    std::string name;
+    float faderDb = 0.0f;
+    bool mute = false;
+    bool mono = false;             // mono: pan ignorato, stesso segnale su L e R
+    int outLeft = -1;              // uscita fisica; -1 = nessuna
+    int outRight = -1;
+    std::vector<MonitorSend> sends; // uno per ingresso
+    std::vector<MonitorSend> hiddenSends; // mandate di canali non presenti sul dispositivo attuale
+    EqSettings eq = EqSettings::defaults();
+};
+
+// Parametri effettivi dei bus monitor per il motore (POD).
+struct MonitorSnapshot {
+    struct Bus {
+        float gainL[kMixerMaxChannels]{};  // mandata x pan x fader del bus x mute/solo
+        float gainR[kMixerMaxChannels]{};
+        int outLeft = -1;
+        int outRight = -1;
+        bool mono = false;
+        EqSettings eq;
+    };
+    unsigned channels = 0;
+    Bus bus[kMonitorBuses];
+};
+
 // Modello del mixer (thread GUI). Non conosce FLTK né RtAudio.
 class MixerModel {
 public:
-    static constexpr int kFormatVersion = 1;
+    // v2 (Fase 5): aggiunti i bus monitor. I file v1 restano leggibili.
+    static constexpr int kFormatVersion = 2;
 
     // Adatta il numero di canali; mantiene le impostazioni dei canali
     // esistenti e usa 'names' per quelli nuovi. Per lo L-8 i canali MASTER L/R
@@ -385,6 +493,19 @@ public:
 
     MixerSnapshot snapshot() const;
 
+    // Fase 5: bus monitor, indipendenti dal Master e dai fader dei canali
+    // (mandate pre-fader: né il Master né i fader/mute del MIXER li cambiano).
+    MonitorBus& monitor(size_t b) { return monitors_.at(b); }
+    const MonitorBus& monitor(size_t b) const { return monitors_.at(b); }
+    bool monitorAnySolo(size_t b) const;
+    MonitorSnapshot monitorSnapshot() const;
+    // Avviso se il bus rimanda allo L-8 un ingresso che già contiene la sua
+    // uscita (USB1-2 -> CH7, USB3-4 -> CH8, MASTER): anello audio. Vuoto = ok.
+    std::string monitorLoopWarning(size_t b) const;
+    // Preset di un singolo bus (mandate, fader, EQ, uscite).
+    std::string monitorToJson(size_t b) const;
+    bool monitorFromJson(size_t b, std::string_view text, std::string& error);
+
     std::string toJson() const;
     // Applica un JSON salvato ai canali esistenti (abbinati per posizione; i
     // canali in più nel file vengono ignorati). In caso di errore il modello
@@ -401,11 +522,17 @@ private:
     // riscritti nel file, tornano in uso con un dispositivo più grande.
     std::vector<ChannelStrip> hidden_;
     MasterStrip master_;
+    std::array<MonitorBus, kMonitorBuses> monitors_ = defaultMonitors();
+    bool zoomL8_ = false;
+    static std::array<MonitorBus, kMonitorBuses> defaultMonitors();
+    static nlohmann::json busToJson(const MonitorBus& m);
+    static void busFromJson(const nlohmann::json& j, MonitorBus& m);
     struct OutFit {
         int parked = -2;  // uscita voluta ma non disponibile (-2 = nessuna)
         int applied = -2; // valore impostato dall'ultimo fitOutputs
     };
     OutFit fitL_, fitR_;
+    std::array<OutFit, kMonitorBuses * 2> fitMon_{};
 };
 
 // ===========================================================================
@@ -413,7 +540,6 @@ private:
 // ===========================================================================
 // Sorgenti analizzabili: gli ingressi (0..31) e, dalla Fase 5, i quattro bus
 // monitor (kMonitorSourceBase + n, somma mono L+R).
-inline constexpr unsigned kMonitorBuses = 4;
 inline constexpr unsigned kMonitorSourceBase = kMixerMaxChannels;
 inline constexpr unsigned kAnalyzerSources = kMixerMaxChannels + kMonitorBuses;
 inline constexpr float kSpectrumFloorDb = -140.0f;
@@ -555,6 +681,10 @@ public:
     // Fase 3: pubblica nuovi parametri del mixer (thread GUI). Il motore li
     // applica all'inizio del buffer successivo con rampe di 10 ms.
     void setMixer(const MixerSnapshot& snapshot);
+
+    // Fase 5: parametri dei 4 bus monitor (stesso meccanismo di setMixer).
+    void setMonitors(const MonitorSnapshot& snapshot);
+    MeterReading readMonitorMeter(unsigned bus, unsigned side);  // dopo EQ e fader
 
     // Fase 4: analizzatore di spettro (ingressi e bus monitor). Il thread di
     // analisi parte con start() e si ferma con stop().

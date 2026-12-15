@@ -11,6 +11,9 @@
 // Fase 4: FFT con finestra di Hann (livello e frequenza di sinusoidi note),
 //         frequenze dominanti, analizzatore (media, peak hold, attivazione,
 //         cambio FFT, thread), analisi degli ingressi nel motore.
+// Fase 5: filtri biquad (risposta in frequenza), EQ con parametri inseguiti
+//         senza click, bus monitor (indipendenza dal Master, solo/mute/mono,
+//         avviso di anello, JSON v2 e v1, preset), mixing e EQ nel motore.
 #include "AudioApp.h"
 
 #include <algorithm>
@@ -988,6 +991,320 @@ static void testEngineAnalyzer() {
     CHECK(!e.analyzer().threadRunning());
 }
 
+// --- Fase 5: EQ e bus monitor --------------------------------------------------
+static double rmsOf(const float* x, size_t n) {
+    double a = 0;
+    for (size_t i = 0; i < n; ++i) a += static_cast<double>(x[i]) * x[i];
+    return std::sqrt(a / static_cast<double>(n));
+}
+
+static void testBiquadDesign() {
+    using zl8::EqType;
+    const double sr = 48000;
+    auto mag = [&](EqType t, double f, double g, double q, double hz) {
+        return zl8::biquadMagnitudeDb(zl8::designBiquad(t, f, g, q, sr), hz, sr);
+    };
+    CHECK(std::fabs(mag(EqType::Peak, 1000, 6, 1, 1000) - 6.0) < 0.01);
+    CHECK(std::fabs(mag(EqType::Peak, 1000, 6, 1, 30)) < 0.1);
+    CHECK(std::fabs(mag(EqType::Peak, 1000, 6, 1, 18000)) < 0.2);
+    CHECK(std::fabs(mag(EqType::Peak, 1000, -9, 2, 1000) + 9.0) < 0.01);
+    CHECK(std::fabs(mag(EqType::Notch, 2500, -30, 20, 2500) + 30.0) < 0.01);
+    CHECK(std::fabs(mag(EqType::Notch, 2500, +6, 20, 2500)) < 0.01);       // notch non amplifica mai
+    CHECK(std::fabs(mag(EqType::Notch, 2500, -30, 20, 1500)) < 0.5);       // stretto
+    CHECK(std::fabs(mag(EqType::HighPass, 100, 0, 0.7071, 100) + 3.01) < 0.05);
+    CHECK(mag(EqType::HighPass, 100, 0, 0.7071, 25) < -22.0);              // 12 dB/ottava
+    CHECK(std::fabs(mag(EqType::HighPass, 100, 0, 0.7071, 2000)) < 0.05);
+    CHECK(std::fabs(mag(EqType::LowPass, 5000, 0, 0.7071, 5000) + 3.01) < 0.05);
+    CHECK(mag(EqType::LowPass, 5000, 0, 0.7071, 20000) < -20.0);
+    CHECK(std::fabs(mag(EqType::LowPass, 5000, 0, 0.7071, 200)) < 0.05);
+    CHECK(std::fabs(mag(EqType::LowShelf, 200, 6, 0.7071, 20) - 6.0) < 0.3);
+    CHECK(std::fabs(mag(EqType::LowShelf, 200, 6, 0.7071, 8000)) < 0.1);
+    CHECK(std::fabs(mag(EqType::HighShelf, 4000, -8, 0.7071, 19000) + 8.0) < 0.5);
+    CHECK(std::fabs(mag(EqType::HighShelf, 4000, -8, 0.7071, 100)) < 0.1);
+
+    // Impostazioni predefinite e correzione dei valori.
+    auto eq = zl8::EqSettings::defaults();
+    CHECK(eq.bands[zl8::kEqBandHpf].type == EqType::HighPass);
+    CHECK(eq.bands[zl8::kEqBandLpf].type == EqType::LowPass);
+    CHECK(eq.bands[zl8::kEqBandFirstNotch].type == EqType::Notch);
+    CHECK(eq.bands[zl8::kEqBandFirstPeak + 4].freq == 1000.0f);
+    CHECK(std::fabs(zl8::eqResponseDb(eq, 1000, sr)) < 1e-9); // tutto spento = piatto
+    eq.bands[3].type = EqType::LowPass;
+    eq.bands[3].freq = 1e9f;
+    eq.bands[3].q = 0.0f;
+    eq.bands[12].gainDb = 10.0f;
+    eq.bands[4].gainDb = std::nanf("");
+    zl8::sanitizeEq(eq);
+    CHECK(eq.bands[3].type == EqType::Peak && eq.bands[3].freq == 20000.0f && eq.bands[3].q == 0.1f);
+    CHECK(eq.bands[12].gainDb == 0.0f && eq.bands[4].gainDb == 0.0f);
+    // Risposta complessiva = somma delle bande attive; bypass = piatto.
+    eq = zl8::EqSettings::defaults();
+    eq.bands[zl8::kEqBandFirstPeak + 4].enabled = true;
+    eq.bands[zl8::kEqBandFirstPeak + 4].gainDb = 6.0f;
+    eq.bands[zl8::kEqBandFirstNotch].enabled = true;
+    eq.bands[zl8::kEqBandFirstNotch].freq = 1000.0f;
+    eq.bands[zl8::kEqBandFirstNotch].gainDb = -10.0f;
+    CHECK(std::fabs(zl8::eqResponseDb(eq, 1000, sr) + 4.0) < 0.01);
+    eq.bypass = true;
+    CHECK(zl8::eqResponseDb(eq, 1000, sr) == 0.0);
+}
+
+static void testEqProcessor() {
+    const unsigned sr = 48000, n = sr; // 1 s
+    auto eq = zl8::EqSettings::defaults();
+    auto& pk = eq.bands[zl8::kEqBandFirstPeak + 4];
+    pk.enabled = true;
+    pk.gainDb = 6.0f;
+    pk.q = 1.0f;
+    zl8::EqProcessor p;
+    p.prepare(sr);
+    CHECK(p.idle());
+    p.setTarget(eq);
+    CHECK(!p.idle());
+    auto x = sineBlock(n, 1000.0, 0.25, sr);
+    auto l = x, r = x;
+    p.process(l.data(), r.data(), n);
+    // Dopo la dissolvenza: +6 dB su L e R.
+    const double g = 20.0 * std::log10(rmsOf(l.data() + sr / 2, sr / 2) / rmsOf(x.data() + sr / 2, sr / 2));
+    CHECK(std::fabs(g - 6.0) < 0.05);
+    CHECK(std::fabs(rmsOf(r.data() + sr / 2, sr / 2) - rmsOf(l.data() + sr / 2, sr / 2)) < 1e-6);
+
+    // HPF a 1 kHz su una sinusoide a 100 Hz: forte attenuazione (mono, right = nullptr).
+    auto hp = zl8::EqSettings::defaults();
+    hp.bands[zl8::kEqBandHpf].enabled = true;
+    hp.bands[zl8::kEqBandHpf].freq = 1000.0f;
+    zl8::EqProcessor p2;
+    p2.prepare(sr);
+    p2.setTarget(hp);
+    auto lo = sineBlock(n, 100.0, 0.5, sr);
+    const double before = rmsOf(lo.data() + sr / 2, sr / 2);
+    p2.process(lo.data(), nullptr, n);
+    CHECK(20.0 * std::log10(rmsOf(lo.data() + sr / 2, sr / 2) / before) < -35.0);
+
+    // Niente click: accensione di +12 dB, salto di frequenza e spegnimento
+    // durante una sinusoide. La variazione fra due campioni resta piccola.
+    zl8::EqProcessor p3;
+    p3.prepare(sr);
+    auto sig = sineBlock(n, 440.0, 0.25, sr);
+    auto e3 = zl8::EqSettings::defaults();
+    auto& b3 = e3.bands[zl8::kEqBandFirstPeak + 2];
+    float maxStep = 0, maxAbs = 0;
+    bool finite = true;
+    for (unsigned off = 0; off < n; off += 256) {
+        if (off == 4096) { b3.enabled = true; b3.gainDb = 12.0f; b3.freq = 440.0f; p3.setTarget(e3); }
+        if (off == 16384) { b3.freq = 3000.0f; b3.q = 8.0f; p3.setTarget(e3); }
+        if (off == 32768) { b3.enabled = false; p3.setTarget(e3); }
+        p3.process(sig.data() + off, nullptr, 256);
+    }
+    for (unsigned i = 1; i < n; ++i) {
+        finite = finite && std::isfinite(sig[i]);
+        maxStep = std::max(maxStep, std::fabs(sig[i] - sig[i - 1]));
+        maxAbs = std::max(maxAbs, std::fabs(sig[i]));
+    }
+    CHECK(finite);
+    // Sinusoide a 440 Hz, ampiezza fino a 1 (+12 dB): passo massimo ~0,058.
+    CHECK(maxStep < 0.09f);
+    CHECK(maxAbs < 1.1f);
+    CHECK(p3.idle());
+}
+
+static void testMonitorModel() {
+    zl8::MixerModel m;
+    std::vector<std::string> names = {"MASTER L", "MASTER R", "CH1", "CH2", "CH3", "CH4", "CH5", "CH6",
+                                      "CH7 L", "CH7 R", "CH8 L", "CH8 R"};
+    m.setChannels(names, true);
+    CHECK(m.monitor(0).name == "MONITOR 1" && m.monitor(3).name == "MONITOR 4");
+    CHECK(m.monitor(2).sends.size() == 12 && m.monitor(2).sends[5].levelDb == zl8::kFaderMinDb);
+    CHECK(m.monitor(0).outLeft == -1 && m.monitor(0).outRight == -1);
+    auto snap = m.monitorSnapshot();
+    CHECK(snap.channels == 12 && snap.bus[0].gainL[2] == 0.0f);
+
+    m.monitor(0).sends[2].levelDb = 0.0f;           // CH1 a 0 dB, centro
+    m.monitor(1).sends[2].levelDb = -6.0206f;       // CH1 a -6 dB nel monitor 2, mono
+    m.monitor(1).mono = true;
+    snap = m.monitorSnapshot();
+    CHECK(std::fabs(snap.bus[0].gainL[2] - 0.70711f) < 1e-4f && std::fabs(snap.bus[0].gainR[2] - 0.70711f) < 1e-4f);
+    CHECK(std::fabs(snap.bus[1].gainL[2] - 0.5f) < 1e-4f && snap.bus[1].gainR[2] == 0.0f && snap.bus[1].mono);
+
+    // Indipendenza dal Master e dal MIXER (mandate pre-fader).
+    m.master().faderDb = -40.0f;
+    m.master().mute = true;
+    m.channel(2).faderDb = zl8::kFaderMinDb;
+    m.channel(2).mute = true;
+    m.channel(3).solo = true;
+    auto snap2 = m.monitorSnapshot();
+    CHECK(std::memcmp(snap.bus, snap2.bus, sizeof snap.bus) == 0);
+
+    // Fader del bus, mute, solo nel bus.
+    m.monitor(0).faderDb = -6.0206f;
+    snap = m.monitorSnapshot();
+    CHECK(std::fabs(snap.bus[0].gainL[2] - 0.35355f) < 1e-4f);
+    m.monitor(0).sends[4].levelDb = 0.0f;
+    m.monitor(0).sends[4].solo = true;
+    CHECK(m.monitorAnySolo(0) && !m.monitorAnySolo(1));
+    snap = m.monitorSnapshot();
+    CHECK(snap.bus[0].gainL[2] == 0.0f && snap.bus[0].gainL[4] > 0.3f);
+    m.monitor(0).sends[4].mute = true;
+    snap = m.monitorSnapshot();
+    CHECK(snap.bus[0].gainL[4] == 0.0f);
+    m.monitor(0).mute = true;
+    snap = m.monitorSnapshot();
+    for (unsigned c = 0; c < 12; ++c) CHECK(snap.bus[0].gainL[c] == 0.0f && snap.bus[0].gainR[c] == 0.0f);
+
+    // Avviso di anello (solo con lo L-8).
+    zl8::MixerModel w;
+    w.setChannels(names, true);
+    w.monitor(0).outLeft = 0;
+    w.monitor(0).outRight = 1;
+    w.monitor(0).sends[2].levelDb = 0.0f;
+    CHECK(w.monitorLoopWarning(0).empty());
+    w.monitor(0).sends[8].levelDb = -10.0f;       // CH7 L contiene USB 1-2
+    CHECK(!w.monitorLoopWarning(0).empty());
+    w.monitor(0).outLeft = 2;                      // USB 3-4 -> CH8: CH7 ok
+    w.monitor(0).outRight = 3;
+    CHECK(w.monitorLoopWarning(0).empty());
+    w.monitor(0).sends[0].levelDb = 0.0f;          // MASTER L: anello su qualunque uscita
+    CHECK(!w.monitorLoopWarning(0).empty());
+    w.monitor(0).sends[0].mute = true;
+    CHECK(w.monitorLoopWarning(0).empty());
+    zl8::MixerModel generic;
+    generic.setChannels(names, false);
+    generic.monitor(0).outLeft = 0;
+    generic.monitor(0).sends[8].levelDb = 0.0f;
+    CHECK(generic.monitorLoopWarning(0).empty());
+
+    // JSON: monitor ed EQ fanno il giro completo.
+    zl8::MixerModel a;
+    a.setChannels(names, true);
+    a.monitor(2).name = "Batteria";
+    a.monitor(2).faderDb = -3.0f;
+    a.monitor(2).outLeft = 2;
+    a.monitor(2).outRight = 3;
+    a.monitor(2).sends[6].levelDb = -12.0f;
+    a.monitor(2).sends[6].pan = 0.5f;
+    a.monitor(2).eq.bands[zl8::kEqBandHpf].enabled = true;
+    a.monitor(2).eq.bands[zl8::kEqBandHpf].freq = 120.0f;
+    a.monitor(2).eq.bands[zl8::kEqBandFirstNotch + 1].enabled = true;
+    a.monitor(2).eq.bands[zl8::kEqBandFirstNotch + 1].freq = 2480.0f;
+    a.monitor(2).eq.bypass = true;
+    zl8::MixerModel b;
+    b.setChannels(names, true);
+    std::string err;
+    CHECK(b.fromJson(a.toJson(), err));
+    CHECK(b.monitor(2).name == "Batteria" && b.monitor(2).faderDb == -3.0f && b.monitor(2).outRight == 3);
+    CHECK(b.monitor(2).sends[6].levelDb == -12.0f && b.monitor(2).sends[6].pan == 0.5f);
+    CHECK(b.monitor(2).eq.bands[zl8::kEqBandHpf].enabled && b.monitor(2).eq.bands[zl8::kEqBandHpf].freq == 120.0f);
+    CHECK(b.monitor(2).eq.bands[zl8::kEqBandFirstNotch + 1].freq == 2480.0f && b.monitor(2).eq.bypass);
+    CHECK(b.monitor(0).name == "MONITOR 1");
+
+    // File della Fase 3 (v1, senza monitor): accettato, monitor invariati.
+    zl8::MixerModel c;
+    c.setChannels(names, true);
+    CHECK(c.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,"channels":[{"faderDb":-5}]})", err));
+    CHECK(c.channel(0).faderDb == -5.0f && c.monitor(1).name == "MONITOR 2");
+    // Tipo errato nei monitor: rifiutato, modello invariato.
+    CHECK(!c.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":2,"channels":[{"faderDb":-20}],"monitors":[{"faderDb":"forte"}]})", err));
+    CHECK(c.channel(0).faderDb == -5.0f);
+
+    // Preset di un singolo bus.
+    const std::string preset = a.monitorToJson(2);
+    zl8::MixerModel d;
+    d.setChannels(names, true);
+    CHECK(d.monitorFromJson(0, preset, err));
+    CHECK(d.monitor(0).name == "Batteria" && d.monitor(0).sends[6].levelDb == -12.0f);
+    CHECK(d.monitor(2).name == "MONITOR 3");
+    CHECK(!d.monitorFromJson(1, a.toJson(), err)); // file del mixer, non un preset
+    CHECK(!d.monitorFromJson(1, R"({"format":"ZoomL8Advanced.MonitorPreset","version":1,"bus":{"name":"X","faderDb":"x"}})", err));
+    CHECK(d.monitor(1).name == "MONITOR 2"); // preset rifiutato: bus invariato
+
+    // Mandate di canali che il dispositivo non ha: conservate e ripristinate.
+    {
+        zl8::MixerModel big;
+        big.setChannels(std::vector<std::string>(14, "x"), false);
+        big.monitor(3).sends[13].levelDb = -7.0f;
+        zl8::MixerModel smallM;
+        smallM.setChannels(names, false);
+        CHECK(smallM.fromJson(big.toJson(), err) && smallM.monitor(3).sends.size() == 12);
+        zl8::MixerModel again;
+        again.setChannels(std::vector<std::string>(14, "y"), false);
+        CHECK(again.fromJson(smallM.toJson(), err) && again.monitor(3).sends[13].levelDb == -7.0f);
+        // Un preset salvato con 13 canali non cancella la mandata nascosta del 14°.
+        zl8::MixerModel p13;
+        p13.setChannels(std::vector<std::string>(13, "z"), false);
+        CHECK(smallM.monitorFromJson(3, p13.monitorToJson(3), err));
+        smallM.setChannels(std::vector<std::string>(14, "y"), false);
+        CHECK(smallM.monitor(3).sends[13].levelDb == -7.0f);
+    }
+
+    // Uscite salvate per un dispositivo con più uscite.
+    d.monitor(0).outLeft = 7;
+    d.fitOutputs(4);
+    CHECK(d.monitor(0).outLeft == -1);
+    d.fitOutputs(8); // dispositivo di nuovo con 8 uscite: torna la scelta
+    CHECK(d.monitor(0).outLeft == 7);
+}
+
+static void testEngineMonitors() {
+    zl8::MixerModel m;
+    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = true; // Master muto
+    m.monitor(0).sends[2].levelDb = 0.0f;   // ch 2 -> monitor 1 su uscite 3-4
+    m.monitor(0).outLeft = 2;
+    m.monitor(0).outRight = 3;
+    m.monitor(1).sends[5].levelDb = 0.0f;   // ch 5 -> monitor 2 mono su uscita 2
+    m.monitor(1).mono = true;
+    m.monitor(1).outLeft = 1;
+    OfflineRig rig(0);
+    rig.e.setMixer(m.snapshot());
+    rig.e.setMonitors(m.monitorSnapshot());
+    rig.e.analyzer().setEnabled(zl8::kMonitorSourceBase, true);
+    auto sig = [](unsigned c, size_t) { return c == 2 ? 0.5f : c == 5 ? 0.25f : 0.0f; };
+    rig.run(10, sig);
+    CHECK(std::fabs(rig.out[0 * 256 + 100]) < 1e-6f);                 // Master muto
+    CHECK(std::fabs(rig.out[2 * 256 + 100] - 0.35355f) < 1e-4f);      // monitor 1 L
+    CHECK(std::fabs(rig.out[3 * 256 + 100] - 0.35355f) < 1e-4f);      // monitor 1 R
+    CHECK(std::fabs(rig.out[1 * 256 + 100] - 0.25f) < 1e-4f);         // monitor 2 mono
+    auto mm = rig.e.readMonitorMeter(0, 1);
+    CHECK(std::fabs(mm.peak - 0.35355f) < 1e-3f);
+    CHECK(std::fabs(rig.e.readMonitorMeter(1, 1).peak - 0.25f) < 1e-3f); // mono: anche R
+    CHECK(rig.e.readMonitorMeter(2, 0).peak == 0.0f);
+
+    // Il Master cambia (riattivato, fader e mute): i monitor no.
+    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = false;
+    m.master().faderDb = -20.0f;
+    rig.e.setMixer(m.snapshot());
+    rig.run(10, sig);
+    CHECK(std::fabs(rig.out[2 * 256 + 100] - 0.35355f) < 1e-4f);
+    CHECK(std::fabs(rig.out[0 * 256 + 100]) > 1e-3f);
+
+    // Fader del bus con rampa: nessun salto.
+    m.monitor(0).faderDb = zl8::kFaderMinDb;
+    rig.e.setMonitors(m.monitorSnapshot());
+    rig.run(1, sig);
+    float maxStep = 0;
+    for (unsigned i = 1; i < 256; ++i) maxStep = std::max(maxStep, std::fabs(rig.out[2 * 256 + i] - rig.out[2 * 256 + i - 1]));
+    CHECK(maxStep < 0.01f);
+    rig.run(4, sig);
+    CHECK(std::fabs(rig.out[2 * 256 + 200]) < 1e-6f);
+
+    // EQ del bus attivo nel motore: notch profondo su una sinusoide.
+    m.monitor(0).faderDb = 0.0f;
+    auto& nb = m.monitor(0).eq.bands[zl8::kEqBandFirstNotch];
+    nb.enabled = true;
+    nb.freq = 1000.0f;
+    nb.gainDb = -40.0f;
+    nb.q = 4.0f;
+    rig.e.setMonitors(m.monitorSnapshot());
+    const double w = 6.283185307179586 * 1000.0 / 48000.0;
+    rig.run(100, [&](unsigned c, size_t n) { return c == 2 ? 0.5f * static_cast<float>(std::sin(w * n)) : 0.0f; });
+    CHECK(rmsOf(&rig.out[2 * 256], 256) < 0.35355 * 0.0316); // < -30 dB
+
+    // Analisi del bus monitor.
+    rig.e.analyzer().analyzeNow();
+    zl8::SpectrumFrame f;
+    CHECK(rig.e.analyzer().read(zl8::kMonitorSourceBase, f));
+}
+
 static void testNoAllocationInProcess() {
     OfflineRig rig(0);
     rig.e.setTestTone(0, 440.0f, -12.0f);
@@ -997,6 +1314,14 @@ static void testNoAllocationInProcess() {
         mm.setChannels(std::vector<std::string>(12, "ch"), false);
         mm.channel(3).faderDb = -6.0f;
         rig.e.setMixer(mm.snapshot());
+        for (size_t b = 0; b < zl8::kMonitorBuses; ++b) {
+            mm.monitor(b).sends[3].levelDb = -3.0f;
+            mm.monitor(b).outLeft = static_cast<int>(b % 4);
+            for (auto& band : mm.monitor(b).eq.bands) band.enabled = true;
+        }
+        mm.monitor(1).mono = true;
+        rig.e.setMonitors(mm.monitorSnapshot());
+        rig.e.analyzer().setEnabled(zl8::kMonitorSourceBase + 1, true);
     }
     rig.run(2, [](unsigned, size_t) { return 0.1f; }); // riscaldamento
     g_allocs = 0;
@@ -1035,6 +1360,10 @@ int main(int argc, char** argv) {
     testSpectrumCore();
     testSpectrumAnalyzer();
     testEngineAnalyzer();
+    testBiquadDesign();
+    testEqProcessor();
+    testMonitorModel();
+    testEngineMonitors();
     testNoAllocationInProcess();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
