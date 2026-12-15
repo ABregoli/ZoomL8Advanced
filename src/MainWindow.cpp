@@ -55,6 +55,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 namespace zl8::gui {
@@ -190,6 +191,11 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
         pendingMixerJson_ = ss.str();
     }
     Fl::add_timeout(kTimerSec, timerCb, this);
+    // Pulsante X della finestra (e Alt+F4): chiusura con conferma. La riduzione a
+    // icona resta quella del sistema operativo e non ferma audio né registrazione.
+    callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->requestClose(); }, this);
+    // Recupero delle registrazioni interrotte, a finestra già visibile.
+    Fl::add_timeout(0.8, [](void* d) { static_cast<MainWindow*>(d)->recoverInterruptedSessions(); }, this);
 }
 
 MainWindow::~MainWindow() {
@@ -4045,6 +4051,68 @@ void MainWindow::updateDevicePopup() {
         lostHideAt_ = {};
         if (lostWin_) lostWin_->hide();
     }
+}
+
+
+void MainWindow::requestClose() {
+    // Esc non chiude l'applicazione (sul palco sarebbe un incidente).
+    if (Fl::event() == FL_SHORTCUT && Fl::event_key() == FL_Escape) return;
+    fl_message_title("Chiudi ZOOM L-8 ADVANCED");
+    if (recording_) {
+        const auto st = engine_.recorder().status();
+        const std::string dur = hms(st.sampleRate ? static_cast<double>(st.frames) / st.sampleRate : 0.0);
+        const int c = fl_choice("Registrazione in corso (%s) in\n%s\n\n"
+                                "Fermare la registrazione, salvarla e chiudere il programma?",
+                                "Annulla", "Salva e chiudi", nullptr, dur.c_str(), recSessionDir_.string().c_str());
+        if (c != 1) return;
+        stopRecording("Chiusura del programma:");
+    } else if (haveProfile_ && dirty_ && !cur_.locked && !cfg_.live.autosave) {
+        const int c = fl_choice("Il profilo \"%s\" ha modifiche non salvate.\n\nSalvarle prima di chiudere?", "Annulla",
+                                "Salva e chiudi", "Chiudi senza salvare", cur_.name.c_str());
+        if (c == 0) return;
+        if (c == 1 && !saveProfile(true)) {
+            fl_message_title("Chiudi ZOOM L-8 ADVANCED");
+            if (fl_choice("Il profilo non è stato salvato. Chiudere comunque?", "Annulla", "Chiudi", nullptr) != 1) return;
+        }
+        if (c == 2) dirty_ = false;  // niente salvataggio automatico nel distruttore
+    } else {
+        if (fl_choice("Chiudere ZOOM L-8 ADVANCED?", "Annulla", "Chiudi", nullptr) != 1) return;
+    }
+    // Fl::run() termina quando non resta nessuna finestra aperta.
+    while (Fl_Window* w = Fl::first_window()) w->hide();
+}
+
+void MainWindow::recoverInterruptedSessions() {
+    std::error_code ec;
+    if (recRoot_.empty() || !std::filesystem::is_directory(recRoot_, ec)) return;
+    std::string report, errors;
+    for (const auto& dir : findInterruptedSessions(recRoot_)) {
+        if (recording_ && dir == recSessionDir_) continue;
+        uint64_t frames = 0;
+        std::string err;
+        unsigned rate = 0;
+        {
+            std::ifstream in(dir / "InfoSessione.json", std::ios::binary);
+            const auto j = nlohmann::json::parse(in, nullptr, false);
+            if (j.is_object()) rate = j.value("sampleRate", 0u);
+        }
+        if (recoverSession(dir, frames, err)) {
+            report += "\n- " + dir.filename().string() + "  (" + hms(rate ? static_cast<double>(frames) / rate : 0.0) + ")";
+            if (!err.empty()) errors += "\n- " + dir.filename().string() + ": " + err;
+        } else {
+            errors += "\n- " + dir.filename().string() + ": " + err;
+        }
+    }
+    if (report.empty() && errors.empty()) return;
+    std::string msg;
+    if (!report.empty())
+        msg = "Il programma era stato chiuso durante una registrazione.\n"
+              "Recuperato l'audio scritto fino all'ultimo backup (al massimo 2 s persi):" + report;
+    if (!errors.empty()) msg += (msg.empty() ? "" : "\n\n") + std::string("Problemi nel recupero:") + errors;
+    msg += "\n\nCartella: " + recRoot_.string();
+    setStatus(report.empty() ? "Recupero registrazioni non riuscito" : "Registrazioni interrotte recuperate");
+    fl_message_title("Registrazioni recuperate");
+    fl_message("%s", msg.c_str());
 }
 
 } // namespace zl8::gui

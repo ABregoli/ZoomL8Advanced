@@ -107,6 +107,7 @@ int main(int argc, char** argv) {
     // 2. Motore audio (indipendente dalla GUI) e interfaccia grafica.
     zl8::AudioEngine engine;
     zl8::gui::applyL8Theme();
+    fl_close = "OK";  // pulsante dei messaggi informativi (default inglese "Close")
     Fl::visual(FL_DOUBLE | FL_INDEX);
     auto* win = new zl8::gui::MainWindow(cfg, paths, engine);
     // FLTK interpreta le sue opzioni standard (es. -display, -geometry).

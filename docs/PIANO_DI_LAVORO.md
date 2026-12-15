@@ -383,6 +383,19 @@ CMake aggiornato, istruzioni, test e documentazione.
 - Test: confronto di versioni, risposte dell'API (avanti, identico, indietro,
   errori), esecuzione di programmi con argomenti con spazi e virgolette,
   programma inesistente, configurazione `updates`, nomi delle note.
+- **Chiusura come un'app normale**: riduzione a icona e ridimensionamento del
+  sistema operativo; la X chiede conferma, con registrazione in corso
+  "Salva e chiudi" (file e `InfoSessione.json` completati), con profilo
+  modificato senza autosalvataggio "Salva / Chiudi senza salvare"; Esc ignorato.
+- **Backup continuo della registrazione**: ogni 2 s il thread di scrittura
+  aggiorna le dimensioni RIFF/data dei WAV e svuota i buffer (`fflush`).
+  All'avvio `findInterruptedSessions` cerca le sessioni con `stopped` vuoto,
+  `recoverSession` ripara i WAV (`repairWav`: dimensione dai byte presenti,
+  arrotondata al campione intero) e segna la sessione come recuperata.
+  Limite: `fflush` protegge da crash del programma, non da un blackout.
+- Test: WAV leggibile a registrazione in corso, riparazione di un file con
+  dimensioni azzerate e mezzo campione in coda, ricerca e recupero di una
+  sessione interrotta, file non WAV rifiutato.
 
 ### Fase 11 – Test e ottimizzazione
 - Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità

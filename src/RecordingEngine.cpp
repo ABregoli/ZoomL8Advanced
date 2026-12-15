@@ -119,8 +119,14 @@ struct Recorder::Impl {
         bool open = false;
         unsigned channels = 1;
         uint64_t dataBytes = 0;
+        uint64_t headerBytes = 0;  // intestazione scritta da drwav (dati subito dopo)
         fs::path path;
     };
+    // Backup continuo: ogni kSyncSec le intestazioni vengono aggiornate e i dati
+    // passati al sistema operativo, così un crash del programma lascia WAV validi.
+    static constexpr double kSyncSec = 2.0;
+    std::chrono::steady_clock::time_point lastSync{};
+    void syncHeaders();
     // Limite dei WAV classici (dimensioni a 32 bit), con margine per l'intestazione.
     static constexpr uint64_t kWavLimit = 0xFFFFFFFFull - (1u << 20);
 
@@ -194,6 +200,7 @@ bool Recorder::start(const fs::path& audioDir, const std::vector<RecordSource>& 
     m.written = 0;
     m.writeFailed = false;
     m.bytes = 0;
+    m.lastSync = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lk(m.errMutex);
         m.error.clear();
@@ -233,6 +240,7 @@ bool Recorder::start(const fs::path& audioDir, const std::vector<RecordSource>& 
             return false;
         }
         t.open = true;
+        t.headerBytes = static_cast<uint64_t>(std::max(0L, std::ftell(static_cast<FILE*>(t.wav.pUserData))));
     }
 
     const size_t nCh = m.channels.size();
@@ -358,9 +366,36 @@ void Recorder::Impl::writerLoop() {
         if (!drain()) {
             // Errore di scrittura: la cattura si ferma, i file restano validi fin qui.
             state.store(3, std::memory_order_release);
+        } else if (std::chrono::steady_clock::now() - lastSync >= std::chrono::duration<double>(kSyncSec)) {
+            syncHeaders();
         }
         std::lock_guard<std::mutex> lk(wakeMutex);
         if (stopWriter) break;
+    }
+}
+
+void Recorder::Impl::syncHeaders() {
+    lastSync = std::chrono::steady_clock::now();
+    auto le32 = [](uint64_t v, unsigned char* b) {
+        const uint32_t x = static_cast<uint32_t>(std::min<uint64_t>(v, 0xFFFFFFFFull));
+        b[0] = static_cast<unsigned char>(x);
+        b[1] = static_cast<unsigned char>(x >> 8);
+        b[2] = static_cast<unsigned char>(x >> 16);
+        b[3] = static_cast<unsigned char>(x >> 24);
+    };
+    for (auto& t : tracks) {
+        if (!t.open || t.headerBytes < 44) continue;
+        auto* f = static_cast<FILE*>(t.wav.pUserData);
+        if (!f) continue;
+        // Dimensioni RIFF e "data" provvisorie; drwav le riscrive alla chiusura.
+        unsigned char riff[4], data[4];
+        le32(t.headerBytes - 8 + t.dataBytes, riff);
+        le32(t.dataBytes, data);
+        std::fflush(f);
+        if (std::fseek(f, 4, SEEK_SET) == 0) std::fwrite(riff, 1, 4, f);
+        if (std::fseek(f, static_cast<long>(t.headerBytes - 4), SEEK_SET) == 0) std::fwrite(data, 1, 4, f);
+        std::fseek(f, 0, SEEK_END);  // drwav continua a scrivere in coda
+        std::fflush(f);
     }
 }
 
@@ -492,6 +527,137 @@ bool createSessionFolders(const fs::path& root, const std::string& name, fs::pat
     }
     error = "troppe sessioni con il nome " + base;
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// Recupero delle registrazioni interrotte
+// ---------------------------------------------------------------------------
+bool repairWav(const fs::path& file, uint64_t& frames, std::string& error) {
+    frames = 0;
+    std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+    if (!f) {
+        error = "impossibile aprire " + file.string();
+        return false;
+    }
+    f.seekg(0, std::ios::end);
+    const uint64_t size = static_cast<uint64_t>(f.tellg());
+    auto rd32 = [&](uint64_t pos) {
+        unsigned char b[4] = {};
+        f.seekg(static_cast<std::streamoff>(pos));
+        f.read(reinterpret_cast<char*>(b), 4);
+        return static_cast<uint32_t>(b[0]) | static_cast<uint32_t>(b[1]) << 8 | static_cast<uint32_t>(b[2]) << 16 |
+               static_cast<uint32_t>(b[3]) << 24;
+    };
+    auto wr32 = [&](uint64_t pos, uint64_t v) {
+        const uint32_t x = static_cast<uint32_t>(std::min<uint64_t>(v, 0xFFFFFFFFull));
+        const unsigned char b[4] = {static_cast<unsigned char>(x), static_cast<unsigned char>(x >> 8),
+                                    static_cast<unsigned char>(x >> 16), static_cast<unsigned char>(x >> 24)};
+        f.seekp(static_cast<std::streamoff>(pos));
+        f.write(reinterpret_cast<const char*>(b), 4);
+    };
+    char id[4] = {};
+    f.seekg(0);
+    f.read(id, 4);
+    if (size < 44 || std::memcmp(id, "RIFF", 4) != 0) {
+        error = file.filename().string() + ": non è un WAV RIFF";
+        return false;
+    }
+    // Cerca "fmt " (blocco dei campioni) e "data".
+    uint64_t pos = 12, dataPos = 0;
+    unsigned blockAlign = 0;
+    while (pos + 8 <= size) {
+        f.seekg(static_cast<std::streamoff>(pos));
+        f.read(id, 4);
+        const uint32_t len = rd32(pos + 4);
+        if (std::memcmp(id, "fmt ", 4) == 0 && pos + 8 + 14 <= size) {
+            unsigned char b[2] = {};
+            f.seekg(static_cast<std::streamoff>(pos + 8 + 12));
+            f.read(reinterpret_cast<char*>(b), 2);
+            blockAlign = b[0] | (b[1] << 8);
+        }
+        if (std::memcmp(id, "data", 4) == 0) {
+            dataPos = pos + 8;
+            break;
+        }
+        pos += 8 + len + (len & 1);
+    }
+    if (!dataPos || !blockAlign) {
+        error = file.filename().string() + ": intestazione WAV incompleta";
+        return false;
+    }
+    uint64_t dataBytes = size - dataPos;
+    dataBytes -= dataBytes % blockAlign;  // l'ultimo campione scritto a metà non conta
+    wr32(dataPos - 4, dataBytes);
+    wr32(4, dataPos - 8 + dataBytes);
+    f.flush();
+    if (!f) {
+        error = "impossibile scrivere " + file.string();
+        return false;
+    }
+    frames = dataBytes / blockAlign;
+    return true;
+}
+
+std::vector<fs::path> findInterruptedSessions(const fs::path& root) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec)) continue;
+        std::ifstream in(it->path() / "InfoSessione.json", std::ios::binary);
+        if (!in) continue;
+        const auto j = json::parse(in, nullptr, false);
+        if (j.is_object() && j.value("format", std::string()) == "ZoomL8Advanced.Session" &&
+            j.value("stopped", std::string()).empty() && !j.value("recovered", false))
+            out.push_back(it->path());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+bool recoverSession(const fs::path& dir, uint64_t& frames, std::string& error) {
+    frames = 0;
+    const auto infoFile = dir / "InfoSessione.json";
+    json j;
+    {
+        std::ifstream in(infoFile, std::ios::binary);
+        j = json::parse(in, nullptr, false);
+    }
+    if (!j.is_object()) {
+        error = "InfoSessione.json non leggibile";
+        return false;
+    }
+    bool any = false, first = true;
+    std::string errs;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir / "Audio", ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() != ".wav") continue;
+        uint64_t n = 0;
+        std::string e;
+        if (repairWav(it->path(), n, e)) {
+            any = true;
+            frames = first ? n : std::min(frames, n);  // tracce sincronizzate: la più corta
+            first = false;
+        } else {
+            errs += (errs.empty() ? "" : "; ") + e;
+        }
+    }
+    j["stopped"] = "interrotta (recuperata il " + localTimeIso() + ")";
+    j["recovered"] = true;
+    j["frames"] = frames;
+    const unsigned rate = j.value("sampleRate", 0u);
+    j["durationSec"] = rate ? static_cast<double>(frames) / rate : 0.0;
+    std::ofstream out(infoFile, std::ios::binary | std::ios::trunc);
+    out << j.dump(2, ' ', false, json::error_handler_t::replace) << "\n";
+    if (!out) {
+        error = "impossibile aggiornare InfoSessione.json";
+        return false;
+    }
+    if (!any) {
+        error = errs.empty() ? "nessun file audio da recuperare" : errs;
+        return false;
+    }
+    if (!errs.empty()) error = errs;
+    return true;
 }
 
 std::string sessionInfoToJson(const SessionInfo& info) {

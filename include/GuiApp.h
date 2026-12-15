@@ -339,6 +339,10 @@ private:
     // Avviso a comparsa quando il dispositivo audio si spegne o si scollega.
     void updateDevicePopup();
     void showDevicePopup(const std::string& title, const std::string& text, Fl_Color color);
+    // Chiusura come un'app normale: conferma, salvataggio di registrazione e profilo.
+    void requestClose();
+    // All'avvio: ripara le sessioni rimaste aperte da un crash e lo segnala.
+    void recoverInterruptedSessions();
     static void timerCb(void* self);
 
     AppConfig& cfg_;

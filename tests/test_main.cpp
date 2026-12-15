@@ -2577,6 +2577,85 @@ static void testSongSwitch() {
 }
 
 // --- Aggiornamenti e lettura dello spettro ---------------------------------
+// Backup continuo: durante la registrazione il WAV è sempre leggibile; dopo un
+// crash le intestazioni vengono riparate e la sessione segnata come recuperata.
+static void testRecordingCrashSafety() {
+    TempDir tmp("crash");
+    OfflineRig rig(0);
+    setupRecMixer(rig);
+    auto& rec = rig.e.recorder();
+    std::string err;
+    const std::vector<zl8::RecordSource> one{{zl8::TapKind::Input, 1, 1, "In2"}};
+    CHECK(rec.start(tmp.path / "Audio", one, 48000, zl8::SampleFormat::Pcm24, err));
+    rig.run(20, recSig);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2300));
+    rig.run(1, recSig);  // sveglia lo scrittore: sincronizza le intestazioni
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto live = rec.files()[0];
+    unsigned ch = 0, rate = 0, bits = 0;
+    auto d = readWav(live, ch, rate, bits);  // registrazione ancora in corso
+    CHECK(ch == 1 && rate == 48000 && bits == 24);
+    CHECK(d.size() >= 20u * 256u);
+    float maxErr = 0;
+    for (size_t n = 0; n < d.size(); ++n) maxErr = std::max(maxErr, std::fabs(d[n] - recSig(1, n)));
+    CHECK(maxErr < 1e-6f);
+    rec.stop();
+
+    // File "crashato": dimensioni a zero come appena creato.
+    const auto broken = tmp.path / "rotto.wav";
+    fs::copy_file(live, broken);
+    {
+        std::fstream f(broken, std::ios::in | std::ios::out | std::ios::binary);
+        const char zero[4] = {};
+        f.seekp(4);
+        f.write(zero, 4);
+        f.seekp(40);  // drwav senza chunk extra: "data" a 36
+        f.write(zero, 4);
+        // Mezzo campione in coda (scrittura interrotta).
+        f.seekp(0, std::ios::end);
+        f.write("\x01", 1);
+    }
+    uint64_t frames = 0;
+    CHECK(zl8::repairWav(broken, frames, err));
+    CHECK(frames == 21u * 256u);
+    d = readWav(broken, ch, rate, bits);
+    CHECK(d.size() == 21u * 256u);
+    CHECK(!d.empty() && std::fabs(d.back() - recSig(1, d.size() - 1)) < 1e-6f);
+    std::ofstream(tmp.path / "testo.wav") << "non sono un wav, davvero no, decisamente non lo sono per niente";
+    CHECK(!zl8::repairWav(tmp.path / "testo.wav", frames, err) && !err.empty());
+
+    // Sessione interrotta: trovata, recuperata, poi non più proposta.
+    const auto root = tmp.path / "Recordings";
+    const auto sess = root / "Concerto";
+    fs::create_directories(sess / "Audio");
+    fs::create_directories(root / "Finita");
+    fs::copy_file(broken, sess / "Audio" / "01_In2.wav");
+    {
+        std::fstream f(sess / "Audio" / "01_In2.wav", std::ios::in | std::ios::out | std::ios::binary);
+        const char zero[4] = {};
+        f.seekp(40);
+        f.write(zero, 4);
+    }
+    std::ofstream(sess / "InfoSessione.json")
+        << R"({"format":"ZoomL8Advanced.Session","stopped":"","sampleRate":48000})";
+    std::ofstream(root / "Finita" / "InfoSessione.json")
+        << R"({"format":"ZoomL8Advanced.Session","stopped":"2026-01-01T00:00:00","sampleRate":48000})";
+    auto found = zl8::findInterruptedSessions(root);
+    CHECK(found.size() == 1 && found[0].filename() == "Concerto");
+    CHECK(zl8::recoverSession(sess, frames, err));
+    CHECK(frames == 21u * 256u);
+    {
+        std::ifstream in(sess / "InfoSessione.json");
+        const auto j = nlohmann::json::parse(in, nullptr, false);
+        CHECK(j.value("recovered", false));
+        CHECK(j.value("frames", 0u) == 21u * 256u);
+        CHECK(j.value("stopped", std::string()).find("interrotta") == 0);
+        CHECK(std::fabs(j.value("durationSec", 0.0) - 21.0 * 256.0 / 48000.0) < 1e-9);
+    }
+    CHECK(zl8::findInterruptedSessions(root).empty());
+    CHECK(zl8::findInterruptedSessions(tmp.path / "nessuna").empty());
+}
+
 static void testUpdatesAndNotes() {
     CHECK(zl8::compareVersions("0.10.0", "0.9.5") > 0);
     CHECK(zl8::compareVersions("v1.2", "1.2.0") == 0);
@@ -2690,6 +2769,7 @@ int main(int argc, char** argv) {
     testSceneTransitions();
     testSongSwitch();
     testUpdatesAndNotes();
+    testRecordingCrashSafety();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;

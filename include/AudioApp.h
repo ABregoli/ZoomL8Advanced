@@ -959,6 +959,15 @@ struct SessionInfo {
     std::string device;
 };
 std::string sessionInfoToJson(const SessionInfo& info);
+
+// Recupero dopo un crash. Durante la registrazione le intestazioni dei WAV
+// vengono aggiornate ogni 2 s; se il programma si chiude di colpo, all'avvio
+// le sessioni con InfoSessione.json senza "stopped" vengono riparate:
+// dimensioni RIFF/data ricalcolate dalla lunghezza reale dei file.
+bool repairWav(const std::filesystem::path& file, uint64_t& frames, std::string& error);
+std::vector<std::filesystem::path> findInterruptedSessions(const std::filesystem::path& recordingsRoot);
+// Ripara i WAV della sessione e completa InfoSessione.json ("recovered": true).
+bool recoverSession(const std::filesystem::path& sessionDir, uint64_t& frames, std::string& error);
 bool writeSessionInfo(const std::filesystem::path& sessionDir, const SessionInfo& info, std::string& error);
 std::string localTimeIso();
 

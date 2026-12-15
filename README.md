@@ -128,6 +128,24 @@ sessione è una cartella `Recordings/Nome/` con `Audio/`, `Preset/`,
 spazio libero e autonomia stimata; se il disco non tiene il passo i campioni
 persi vengono contati e mostrati (le tracce restano allineate).
 
+**Backup continuo:** ogni 2 secondi le intestazioni dei WAV vengono
+aggiornate e i dati passati al sistema operativo, quindi i file restano
+leggibili anche durante la registrazione. Se il programma si chiude di colpo
+(crash, processo terminato), al riavvio le sessioni rimaste aperte vengono
+riparate e un messaggio elenca cosa è stato recuperato (al massimo gli ultimi
+2 secondi persi; `InfoSessione.json` riporta `"recovered": true`). Un
+blackout del PC può far perdere anche ciò che il sistema operativo non aveva
+ancora scritto su disco.
+
+### Chiusura e riduzione a icona
+
+La finestra si riduce a icona, si ingrandisce e si chiude come ogni
+applicazione: ridotta a icona, audio e registrazione continuano. La X (o
+Alt+F4) chiede conferma; con una registrazione in corso propone **Salva e
+chiudi**, che ferma e completa i file prima di uscire; con un profilo
+modificato e il salvataggio automatico spento chiede se salvarlo. Esc non
+chiude più il programma.
+
 ### Basi e click (BACKING TRACK)
 
 **BASE STEREO**: un file WAV, AIFF, FLAC, MP3 o OGG (mono o stereo).
