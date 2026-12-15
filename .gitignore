@@ -18,6 +18,7 @@ CTestTestfile.cmake
 DartConfiguration.tcl
 Testing/
 _deps/
+/zl8_audiofile_impl.c
 *.vcxproj
 *.vcxproj.filters
 *.vcxproj.user
