@@ -73,6 +73,19 @@ void SpectrumCore::compute(const float* in, float* outPower) noexcept {
     outPower[nb - 1] *= 0.25f;
 }
 
+std::string noteName(float hz) {
+    if (!(hz >= 8.0f && hz <= 30000.0f)) return {};
+    static const char* names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    const double midi = 69.0 + 12.0 * std::log2(static_cast<double>(hz) / 440.0);
+    const long n = std::lround(midi);
+    const int cents = static_cast<int>(std::lround((midi - static_cast<double>(n)) * 100.0));
+    const int pc = static_cast<int>(((n % 12) + 12) % 12);
+    const long octave = n / 12 - 1 - (n < 0 && n % 12 ? 1 : 0);
+    std::string out = std::string(names[pc]) + std::to_string(octave);
+    if (cents != 0) out += (cents > 0 ? " +" : " ") + std::to_string(cents) + " cent";
+    return out;
+}
+
 std::vector<SpectrumPeak> findSpectrumPeaks(const float* db, unsigned bins, unsigned fftSize,
                                             unsigned sampleRate, unsigned maxPeaks, float minDb) {
     std::vector<SpectrumPeak> found;

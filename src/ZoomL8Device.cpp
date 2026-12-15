@@ -164,3 +164,334 @@ std::string ZoomL8Device::outputChannelName(unsigned index, bool zoomL8) {
 }
 
 } // namespace zl8
+
+// ===========================================================================
+// Aggiornamenti da GitHub
+// ===========================================================================
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#include <nlohmann/json.hpp>
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+
+namespace zl8 {
+
+#if defined(_WIN32)
+namespace {
+std::wstring widen(const std::string& s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+// Quoting di un argomento per CommandLineToArgvW / CRT.
+std::wstring quoteArg(const std::wstring& a) {
+    if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos) return a;
+    std::wstring out = L"\"";
+    size_t backslashes = 0;
+    for (wchar_t c : a) {
+        if (c == L'\\') {
+            ++backslashes;
+        } else if (c == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out += c;
+            backslashes = 0;
+        } else {
+            out.append(backslashes, L'\\');
+            out += c;
+            backslashes = 0;
+        }
+    }
+    out.append(backslashes * 2, L'\\');
+    out += L'"';
+    return out;
+}
+} // namespace
+
+bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error) {
+    output.clear();
+    exitCode = -1;
+    if (args.empty()) {
+        error = "nessun comando";
+        return false;
+    }
+    std::wstring cmd;
+    for (const auto& a : args) cmd += (cmd.empty() ? L"" : L" ") + quoteArg(widen(a));
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) {
+        error = "CreatePipe non riuscita";
+        return false;
+    }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nullptr;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(L'\0');
+    const BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(wr);
+    if (!ok) {
+        CloseHandle(rd);
+        error = "impossibile avviare " + args[0] + " (non installato o non nel PATH)";
+        return false;
+    }
+    char chunk[4096];
+    DWORD n = 0;
+    while (ReadFile(rd, chunk, sizeof chunk, &n, nullptr) && n > 0) output.append(chunk, n);
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    exitCode = static_cast<int>(code);
+    return true;
+}
+#else
+bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error) {
+    output.clear();
+    exitCode = -1;
+    if (args.empty()) {
+        error = "nessun comando";
+        return false;
+    }
+    int fd[2];
+    int failPipe[2];  // segnala un execvp fallito
+    if (pipe(fd) != 0 || pipe(failPipe) != 0) {
+        error = std::string("pipe: ") + std::strerror(errno);
+        return false;
+    }
+    fcntl(failPipe[1], F_SETFD, FD_CLOEXEC);
+    std::vector<char*> argv;
+    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    const pid_t pid = fork();
+    if (pid < 0) {
+        error = std::string("fork: ") + std::strerror(errno);
+        return false;
+    }
+    if (pid == 0) {
+        close(fd[0]);
+        close(failPipe[0]);
+        dup2(fd[1], STDOUT_FILENO);
+        dup2(fd[1], STDERR_FILENO);
+        const int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) dup2(devnull, STDIN_FILENO);
+        execvp(argv[0], argv.data());
+        const char c = 1;
+        (void)!write(failPipe[1], &c, 1);
+        _exit(127);
+    }
+    close(fd[1]);
+    close(failPipe[1]);
+    char chunk[4096];
+    ssize_t n;
+    while ((n = read(fd[0], chunk, sizeof chunk)) > 0 || (n < 0 && errno == EINTR))
+        if (n > 0) output.append(chunk, static_cast<size_t>(n));
+    close(fd[0]);
+    char c = 0;
+    const bool execFailed = read(failPipe[0], &c, 1) == 1;
+    close(failPipe[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (execFailed) {
+        error = "impossibile avviare " + args[0] + " (non installato o non nel PATH)";
+        return false;
+    }
+    exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return true;
+}
+#endif
+
+bool httpGet(const std::string& url, std::string& body, int& httpStatus, std::string& error) {
+    body.clear();
+    httpStatus = 0;
+    std::string out;
+    int code = -1;
+    // L'API di GitHub richiede uno User-Agent; il codice HTTP arriva in coda.
+    const std::vector<std::string> args = {"curl", "-sS", "-L", "--max-time", "20",
+                                           "-H", "Accept: application/vnd.github+json",
+                                           "-H", "User-Agent: ZoomL8Advanced-update-check",
+                                           "-w", "\n%{http_code}", url};
+    if (!runProgram(args, out, code, error)) return false;
+    if (code != 0) {
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+        const auto nl = out.rfind('\n');
+        error = "rete non raggiungibile (curl: " + (nl == std::string::npos ? out : out.substr(0, nl)) + ")";
+        return false;
+    }
+    const auto nl = out.rfind('\n');
+    if (nl == std::string::npos) {
+        error = "risposta non valida";
+        return false;
+    }
+    httpStatus = std::atoi(out.c_str() + nl + 1);
+    body = out.substr(0, nl);
+    return true;
+}
+
+int compareVersions(const std::string& a, const std::string& b) {
+    auto parts = [](const std::string& s) {
+        std::vector<long> v;
+        size_t i = (!s.empty() && (s[0] == 'v' || s[0] == 'V')) ? 1 : 0;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+            long n = 0;
+            while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) n = n * 10 + (s[i++] - '0');
+            v.push_back(n);
+            if (i < s.size() && s[i] == '.') ++i;
+            else break;
+        }
+        return v;
+    };
+    auto x = parts(a), y = parts(b);
+    const size_t n = std::max(x.size(), y.size());
+    x.resize(n, 0);
+    y.resize(n, 0);
+    for (size_t i = 0; i < n; ++i)
+        if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+}
+
+bool parseCompareResponse(std::string_view text, UpdateInfo& out, std::string& error) {
+    const auto j = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
+    if (j.is_discarded() || !j.is_object() || !j.contains("status")) {
+        error = "risposta di GitHub non riconosciuta";
+        return false;
+    }
+    const std::string status = j.value("status", std::string());
+    out.aheadBy = j.value("ahead_by", 0);
+    out.commits.clear();
+    if (auto it = j.find("commits"); it != j.end() && it->is_array()) {
+        for (const auto& c : *it) {
+            if (!c.is_object() || !c.contains("commit")) continue;
+            std::string msg = c["commit"].value("message", std::string());
+            msg = msg.substr(0, msg.find('\n'));
+            out.commits.insert(out.commits.begin(), msg);  // GitHub: dal più vecchio
+        }
+    }
+    out.pageUrl = j.value("html_url", out.pageUrl);
+    // "ahead": il branch ha commit nuovi; "diverged": nuovi commit e anche
+    // commit locali non pubblicati; "identical"/"behind": niente di nuovo.
+    out.available = (status == "ahead" || status == "diverged") && out.aheadBy > 0;
+    return true;
+}
+
+bool parseReleaseResponse(std::string_view text, std::string& tag, std::string& url, std::string& error) {
+    const auto j = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
+    if (j.is_discarded() || !j.is_object() || !j.contains("tag_name")) {
+        error = "risposta di GitHub non riconosciuta";
+        return false;
+    }
+    tag = j.value("tag_name", std::string());
+    url = j.value("html_url", std::string());
+    return true;
+}
+
+UpdateInfo checkForUpdates(const std::string& repository, const BuildInfo& build) {
+    UpdateInfo info;
+    const std::string api = "https://api.github.com/repos/" + repository;
+    info.pageUrl = "https://github.com/" + repository;
+    std::string body, err;
+    int status = 0;
+    bool compared = false;
+    if (!build.commit.empty()) {
+        std::vector<std::string> branches;
+        if (!build.branch.empty() && build.branch != "HEAD") branches.push_back(build.branch);
+        if (build.branch != "main") branches.push_back("main");  // branch unito e cancellato
+        for (const auto& br : branches) {
+            if (compared) break;
+            if (!httpGet(api + "/compare/" + build.commit + "..." + br, body, status, err)) {
+                info.error = err;
+                info.summary = "Verifica non riuscita: " + err;
+                return info;
+            }
+            if (status == 200) {
+                if (!parseCompareResponse(body, info, err)) {
+                    info.error = err;
+                    break;
+                }
+                info.checked = true;
+                info.comparedWith = br;
+                compared = true;
+                break;
+            }
+            if (status == 403 || status == 429) {
+                info.error = "limite di richieste dell'API di GitHub raggiunto: riprova più tardi";
+                info.summary = "Verifica non riuscita: " + info.error;
+                return info;
+            }
+            if (status == 404) info.notPublished = true;  // commit o branch assenti: prova il successivo
+        }
+        if (compared) info.notPublished = false;
+    }
+    // Ultima release (se esiste: 404 = nessuna release pubblicata).
+    if (httpGet(api + "/releases/latest", body, status, err)) {
+        if (status == 200) {
+            std::string url;
+            if (parseReleaseResponse(body, info.latestRelease, url, err)) {
+                info.checked = true;
+                if (compareVersions(info.latestRelease, build.version) > 0) {
+                    info.newerRelease = true;
+                    info.available = true;
+                    if (!url.empty() && info.aheadBy == 0) info.pageUrl = url;
+                }
+            }
+        } else if (status == 404) {
+            info.checked = info.checked || compared;
+        }
+    } else if (!compared) {
+        info.error = err;
+    }
+
+    std::ostringstream s;
+    if (compared && !build.branch.empty() && build.branch != "HEAD" && info.comparedWith != build.branch)
+        s << "Il branch " << build.branch << " non è su GitHub: confronto con " << info.comparedWith << ". ";
+    if (!info.checked) {
+        s << "Verifica non riuscita: " << (info.error.empty() ? "GitHub non ha risposto" : info.error);
+    } else if (info.available) {
+        if (info.aheadBy > 0)
+            s << info.aheadBy << (info.aheadBy == 1 ? " modifica nuova" : " modifiche nuove") << " su GitHub (branch "
+              << info.comparedWith << ")";
+        if (info.newerRelease) s << (info.aheadBy > 0 ? "; " : "") << "nuova versione " << info.latestRelease;
+    } else if (info.notPublished) {
+        s << "La versione compilata contiene commit non presenti su GitHub: nessun confronto possibile.";
+    } else {
+        s << "Il programma è aggiornato";
+        if (!info.comparedWith.empty()) s << " (branch " << info.comparedWith << ")";
+        s << ".";
+    }
+    if (build.localChanges && info.checked) s << "  Nota: i sorgenti compilati avevano modifiche locali.";
+    info.summary = s.str();
+    return info;
+}
+
+bool pullSources(const std::string& sourceDir, std::string& output, std::string& error) {
+    if (sourceDir.empty()) {
+        error = "cartella dei sorgenti sconosciuta";
+        return false;
+    }
+    int code = -1;
+    if (!runProgram({"git", "-C", sourceDir, "pull", "--ff-only"}, output, code, error)) return false;
+    if (code != 0) {
+        error = "git pull non riuscito (modifiche locali o storia diversa): " + output;
+        return false;
+    }
+    return true;
+}
+
+} // namespace zl8

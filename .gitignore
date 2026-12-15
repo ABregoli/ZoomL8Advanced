@@ -3,6 +3,7 @@ out/
 .vs/
 CMakeSettings.json
 CMakeUserPresets.json
+ZoomL8Local.cmake
 config/user.json
 Recordings/*
 !Recordings/.gitkeep
@@ -30,3 +31,4 @@ MinSizeRel/
 zl8_diag_report.json
 config/mixer.json
 config/*.tmp
+generated/

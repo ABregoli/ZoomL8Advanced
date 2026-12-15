@@ -11,8 +11,11 @@
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
+#include <FL/fl_ask.H>
 
 #include <cstring>
+#include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <vector>
@@ -105,12 +108,47 @@ int main(int argc, char** argv) {
     // 2. Motore audio (indipendente dalla GUI) e interfaccia grafica.
     zl8::AudioEngine engine;
     zl8::gui::applyL8Theme();
+    fl_close = "OK";  // pulsante dei messaggi informativi (default inglese "Close")
     Fl::visual(FL_DOUBLE | FL_INDEX);
     auto* win = new zl8::gui::MainWindow(cfg, paths, engine);
+    // La finestra deve stare nell'area di lavoro dello schermo (esclusa la barra
+    // delle applicazioni) con la sua barra del titolo: con 1920x1080 su uno
+    // schermo 1920x1080 la barra del titolo finiva fuori dallo schermo e non si
+    // poteva più spostare, ridurre a icona o ridimensionare la finestra.
+    bool startMaximized = false;
+    bool userGeometry = false;
+    for (char* a : fltkArgs)
+        if (a && (std::string(a) == "-geometry" || std::string(a) == "-g")) userGeometry = true;
+    if (!userGeometry) {
+        int sx = 0, sy = 0, sw = 0, sh = 0;
+        Fl::screen_work_area(sx, sy, sw, sh);
+        constexpr int kFrameW = 16, kFrameH = 48;  // bordi e barra del titolo (stima)
+        if (sw > 0 && sh > 0) {
+            const int maxW = std::max(640, sw - kFrameW), maxH = std::max(480, sh - kFrameH);
+            startMaximized = win->w() >= maxW || win->h() >= maxH;
+            const int ww = std::min(win->w(), maxW), wh = std::min(win->h(), maxH);
+            win->size_range(std::min(1024, ww), std::min(600, wh));
+            win->resize(sx + (sw - ww) / 2, sy + std::max(kFrameH - 8, (sh - wh) / 2), ww, wh);
+        }
+    }
     // FLTK interpreta le sue opzioni standard (es. -display, -geometry).
     win->show(static_cast<int>(fltkArgs.size()), fltkArgs.data());
+    // Dimensione di partenza pari allo schermo: finestra ingrandita (con barra
+    // del titolo, pulsanti riduci/ripristina/chiudi e bordi ridimensionabili).
+    if (startMaximized) win->maximize();
     win->startEngine(); // DEMO o hardware secondo la configurazione
-    const int rc = Fl::run();
+    // Ultima difesa: un errore imprevisto diventa un avviso invece di chiudere
+    // il programma di colpo (il motore viene fermato in ogni caso).
+    int rc = 0;
+    for (;;) {
+        try {
+            rc = Fl::run();
+            break;
+        } catch (const std::exception& e) {
+            fl_alert("Errore imprevisto: %s\n\nIl programma continua; se il problema si ripete, "
+                     "salva il profilo e riavvia.", e.what());
+        }
+    }
     delete win;   // ferma il timer della GUI prima del motore
     engine.stop();
     return rc;

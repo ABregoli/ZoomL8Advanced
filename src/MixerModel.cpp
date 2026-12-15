@@ -114,6 +114,19 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg) {
         fixes.push_back("click.offsetSec fuori range (0..10), uso 0");
         ck.offsetSec = 0.0f;
     }
+    {
+        // "proprietario/nome": lettere, cifre, '-', '_', '.' e una sola '/'.
+        // Vuoto = automatico (repository da cui è stato compilato).
+        const auto& r = cfg.updates.repository;
+        const auto slash = r.find('/');
+        bool ok = slash != std::string::npos && slash > 0 && slash + 1 < r.size() && r.find('/', slash + 1) == std::string::npos;
+        for (char c : r)
+            ok = ok && (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.' || c == '/');
+        if (!r.empty() && !ok) {
+            fixes.push_back("updates.repository non valido, uso quello da cui è stato compilato");
+            cfg.updates.repository.clear();
+        }
+    }
     auto& lv = cfg.live;
     if (lv.transitionMs != 50 && lv.transitionMs != 100 && lv.transitionMs != 250 && lv.transitionMs != 500) {
         fixes.push_back("live.transitionMs deve essere 50, 100, 250 o 500: uso 100");
@@ -218,6 +231,10 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         readField(*it, "followPlayer", cfg.click.followPlayer, r.warnings, "click");
         readField(*it, "offsetSec", cfg.click.offsetSec, r.warnings, "click");
     }
+    if (auto it = j.find("updates"); it != j.end() && it->is_object()) {
+        readField(*it, "checkAtStartup", cfg.updates.checkAtStartup, r.warnings, "updates");
+        readField(*it, "repository", cfg.updates.repository, r.warnings, "updates");
+    }
     if (auto it = j.find("live"); it != j.end() && it->is_object()) {
         readField(*it, "transitionMs", cfg.live.transitionMs, r.warnings, "live");
         readField(*it, "autosave", cfg.live.autosave, r.warnings, "live");
@@ -285,6 +302,7 @@ std::string configToJson(const AppConfig& cfg) {
           {"levelDb", cfg.click.levelDb},
           {"followPlayer", cfg.click.followPlayer},
           {"offsetSec", cfg.click.offsetSec}}},
+        {"updates", {{"checkAtStartup", cfg.updates.checkAtStartup}, {"repository", cfg.updates.repository}}},
         {"live",
          {{"transitionMs", cfg.live.transitionMs},
           {"autosave", cfg.live.autosave},

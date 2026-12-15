@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.10.0
+    VERSION 0.10.2
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -30,22 +30,46 @@ include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 
 # --- FLTK 1.4 (GUI) -----------------------------------------------------------
-# Scaricato e compilato insieme al progetto: stessa versione su Windows e Linux.
-set(FLTK_BUILD_TEST          OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_EXAMPLES      OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_FLUID         OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_FLTK_OPTIONS  OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_GL            OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
-# Niente documentazione di FLTK: se Doxygen è installato, FLTK creerebbe il
-# progetto "html" che in Visual Studio fallisce con "convert_doxyfile" (MSB8066).
-set(FLTK_BUILD_HTML_DOCS     OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_PDF_DOCS      OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_FLUID_DOCS    OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(fltk
-    GIT_REPOSITORY https://github.com/fltk/fltk.git
-    GIT_TAG        release-1.4.5
-    GIT_SHALLOW    TRUE)
+# Due possibilità:
+#  - ZL8_FLTK_DIR vuoto (predefinito): FLTK 1.4.5 scaricata e compilata insieme
+#    al progetto, stessa versione su Windows e Linux;
+#  - ZL8_FLTK_DIR = cartella di una FLTK già compilata (albero di build o
+#    installazione con FLTKConfig.cmake), es. la propria versione personalizzata.
+#    Deve essere 1.4.x, statica, con lo stesso runtime (/MD) e la stessa
+#    architettura del progetto; con Visual Studio servono Debug e/o Release.
+# Impostazioni personali (percorsi della propria macchina) in ZoomL8Local.cmake,
+# ignorato da git; in alternativa la variabile d'ambiente ZL8_FLTK_DIR.
+include(${CMAKE_CURRENT_SOURCE_DIR}/ZoomL8Local.cmake OPTIONAL)
+if(NOT DEFINED ZL8_FLTK_DIR AND DEFINED ENV{ZL8_FLTK_DIR})
+    set(ZL8_FLTK_DIR "$ENV{ZL8_FLTK_DIR}" CACHE PATH "FLTK esterna già compilata (vuoto = scarica FLTK 1.4.5)")
+endif()
+set(ZL8_FLTK_DIR "" CACHE PATH "FLTK esterna già compilata (vuoto = scarica FLTK 1.4.5)")
+if(ZL8_FLTK_DIR)
+    find_package(FLTK 1.4 CONFIG REQUIRED PATHS "${ZL8_FLTK_DIR}" NO_DEFAULT_PATH)
+    if(NOT TARGET fltk::fltk)
+        message(FATAL_ERROR "ZL8_FLTK_DIR=${ZL8_FLTK_DIR}: FLTKConfig.cmake trovato ma senza il target fltk::fltk")
+    endif()
+    # Le FLTK esterne hanno solo Debug e Release: le altre configurazioni usano Release.
+    set(CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release Debug)
+    set(CMAKE_MAP_IMPORTED_CONFIG_MINSIZEREL Release Debug)
+    message(STATUS "FLTK esterna ${FLTK_VERSION} da ${FLTK_DIR}")
+else()
+    set(FLTK_BUILD_TEST          OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_EXAMPLES      OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_FLUID         OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_FLTK_OPTIONS  OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_GL            OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
+    # Niente documentazione di FLTK: se Doxygen è installato, FLTK creerebbe il
+    # progetto "html" che in Visual Studio fallisce con "convert_doxyfile" (MSB8066).
+    set(FLTK_BUILD_HTML_DOCS     OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_PDF_DOCS      OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_FLUID_DOCS    OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(fltk
+        GIT_REPOSITORY https://github.com/fltk/fltk.git
+        GIT_TAG        release-1.4.5
+        GIT_SHALLOW    TRUE)
+endif()
 
 # --- nlohmann/json (configurazioni, profili, scene, scalette) ----------------
 FetchContent_Declare(nlohmann_json
@@ -53,21 +77,16 @@ FetchContent_Declare(nlohmann_json
     FIND_PACKAGE_ARGS 3.11 CONFIG)
 
 # --- RtAudio 6 (I/O audio) -----------------------------------------------------
-# Windows: ASIO + WASAPI. Linux: ALSA sempre; PulseAudio e JACK se i pacchetti di
-# sviluppo sono installati (PipeWire li fornisce entrambi tramite compatibilità).
-set(RTAUDIO_BUILD_STATIC_LIBS   ON  CACHE BOOL "" FORCE)
-set(RTAUDIO_BUILD_TESTING       OFF CACHE BOOL "" FORCE)
-set(RTAUDIO_STATIC_MSVCRT       OFF CACHE BOOL "" FORCE) # stesso runtime /MD di FLTK
-set(RTAUDIO_TARGETNAME_UNINSTALL "rtaudio_uninstall" CACHE STRING "" FORCE)
-if(WIN32)
-    set(RTAUDIO_API_ASIO   ON  CACHE BOOL "" FORCE)
-    set(RTAUDIO_API_WASAPI ON  CACHE BOOL "" FORCE)
-    set(RTAUDIO_API_DS     OFF CACHE BOOL "" FORCE)
-endif()
+# Si scaricano solo i sorgenti e si compila RtAudio come zl8_rtaudio (più sotto):
+# niente progetti extra nella soluzione (rtaudio_uninstall, Continuous,
+# Experimental, Nightly..., INSTALL). Windows: ASIO + WASAPI. Linux: ALSA
+# sempre; PulseAudio e JACK se i pacchetti di sviluppo sono installati
+# (PipeWire li fornisce entrambi tramite compatibilità).
 FetchContent_Declare(rtaudio
     GIT_REPOSITORY https://github.com/thestk/rtaudio.git
     GIT_TAG        6.0.1
-    GIT_SHALLOW    TRUE)
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- KissFFT (Fase 4, analizzatori; licenza BSD-3) ---------------------------
 # Si scaricano solo i sorgenti (SOURCE_SUBDIR inesistente = niente CMake di
@@ -94,7 +113,51 @@ FetchContent_Declare(stb
     GIT_TAG        21866938dc8288aec83f31bb02e655a0d3847cd7
     SOURCE_SUBDIR  zl8-no-cmake)
 
-FetchContent_MakeAvailable(fltk nlohmann_json rtaudio kissfft dr_libs stb)
+if(NOT ZL8_FLTK_DIR)
+    FetchContent_MakeAvailable(fltk)
+endif()
+FetchContent_MakeAvailable(nlohmann_json rtaudio kissfft dr_libs stb)
+
+find_package(Threads REQUIRED)
+
+add_library(zl8_rtaudio STATIC ${rtaudio_SOURCE_DIR}/RtAudio.cpp ${rtaudio_SOURCE_DIR}/RtAudio.h)
+target_include_directories(zl8_rtaudio SYSTEM PUBLIC ${rtaudio_SOURCE_DIR})
+if(WIN32)
+    target_sources(zl8_rtaudio PRIVATE
+        ${rtaudio_SOURCE_DIR}/include/asio.cpp
+        ${rtaudio_SOURCE_DIR}/include/asiodrivers.cpp
+        ${rtaudio_SOURCE_DIR}/include/asiolist.cpp
+        ${rtaudio_SOURCE_DIR}/include/iasiothiscallresolver.cpp)
+    target_include_directories(zl8_rtaudio PRIVATE ${rtaudio_SOURCE_DIR}/include)
+    target_compile_definitions(zl8_rtaudio PRIVATE __WINDOWS_ASIO__ __WINDOWS_WASAPI__)
+    if(MSVC)
+        target_compile_definitions(zl8_rtaudio PRIVATE _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(zl8_rtaudio PRIVATE /W0)  # codice di terze parti
+    endif()
+    target_link_libraries(zl8_rtaudio PRIVATE ksuser mfplat mfuuid wmcodecdspuuid winmm ole32)
+elseif(APPLE)
+    target_compile_definitions(zl8_rtaudio PRIVATE __MACOSX_CORE__)
+    target_link_libraries(zl8_rtaudio PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
+else()
+    find_package(ALSA REQUIRED)
+    find_package(PkgConfig QUIET)
+    target_compile_definitions(zl8_rtaudio PRIVATE __LINUX_ALSA__ HAVE_GETTIMEOFDAY)
+    target_link_libraries(zl8_rtaudio PRIVATE ALSA::ALSA)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(ZL8_PULSE QUIET IMPORTED_TARGET libpulse-simple)
+        pkg_check_modules(ZL8_JACK QUIET IMPORTED_TARGET jack)
+    endif()
+    if(ZL8_PULSE_FOUND)
+        target_compile_definitions(zl8_rtaudio PRIVATE __LINUX_PULSE__)
+        target_link_libraries(zl8_rtaudio PRIVATE PkgConfig::ZL8_PULSE)
+    endif()
+    if(ZL8_JACK_FOUND)
+        target_compile_definitions(zl8_rtaudio PRIVATE __UNIX_JACK__)
+        target_link_libraries(zl8_rtaudio PRIVATE PkgConfig::ZL8_JACK)
+    endif()
+    target_compile_options(zl8_rtaudio PRIVATE -w)
+endif()
+target_link_libraries(zl8_rtaudio PRIVATE Threads::Threads)
 
 add_library(zl8_kissfft STATIC
     ${kissfft_SOURCE_DIR}/kiss_fft.c
@@ -129,7 +192,6 @@ else()
     set_source_files_properties(${stb_SOURCE_DIR}/stb_vorbis.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
-find_package(Threads REQUIRED)
 
 # --- Opzioni comuni di compilazione ------------------------------------------
 add_library(zl8_options INTERFACE)
@@ -149,7 +211,7 @@ add_library(zl8_core STATIC
     src/RecordingEngine.cpp
     src/ZoomL8Device.cpp)
 target_link_libraries(zl8_core PUBLIC zl8_options nlohmann_json::nlohmann_json
-                               PRIVATE rtaudio zl8_kissfft zl8_audiofile Threads::Threads)
+                               PRIVATE zl8_rtaudio zl8_kissfft zl8_audiofile Threads::Threads)
 target_compile_definitions(zl8_core PUBLIC
     ZL8_VERSION_STRING="${PROJECT_VERSION}")
 
@@ -159,6 +221,21 @@ add_executable(ZoomL8Advanced
     src/MainWindow.cpp
     src/CustomWidgets.cpp)
 target_link_libraries(ZoomL8Advanced PRIVATE zl8_core fltk::fltk)
+
+# Commit e branch compilati (verifica degli aggiornamenti da GitHub).
+set(ZL8_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+# Subito alla configurazione (il file esiste prima della prima compilazione),
+# poi a ogni compilazione con il target zl8_gitinfo.
+execute_process(COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${ZL8_GENERATED_DIR}/zl8_gitinfo.h
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/GitInfo.cmake)
+add_custom_target(zl8_gitinfo
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${ZL8_GENERATED_DIR}/zl8_gitinfo.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/GitInfo.cmake
+    BYPRODUCTS ${ZL8_GENERATED_DIR}/zl8_gitinfo.h
+    COMMENT "Commit dei sorgenti per la verifica degli aggiornamenti")
+add_dependencies(ZoomL8Advanced zl8_gitinfo)
+target_include_directories(ZoomL8Advanced PRIVATE ${ZL8_GENERATED_DIR})
+target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Copia config/ e le cartelle dati accanto all'eseguibile.
 add_custom_command(TARGET ZoomL8Advanced POST_BUILD
@@ -191,3 +268,23 @@ if(ZL8_BUILD_TESTS)
     add_test(NAME default_config_valid
              COMMAND zl8_tests --check-config ${CMAKE_CURRENT_SOURCE_DIR}/config/default.json)
 endif()
+
+# --- Soluzione di Visual Studio ordinata -------------------------------------
+# Progetto di avvio = l'applicazione; librerie di terze parti e strumenti in
+# cartelle separate (ALL_BUILD, ZERO_CHECK, RUN_TESTS vanno in CMakePredefinedTargets).
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ZoomL8Advanced)
+foreach(t zl8_rtaudio zl8_kissfft zl8_audiofile fltk fltk_forms fltk_images fltk_jpeg fltk_png fltk_z uninstall)
+    if(TARGET ${t})
+        get_target_property(_aliased ${t} ALIASED_TARGET)
+        get_target_property(_imported ${t} IMPORTED)
+        if(NOT _aliased AND NOT _imported)
+            set_target_properties(${t} PROPERTIES FOLDER "Dipendenze")
+        endif()
+    endif()
+endforeach()
+foreach(t zl8_gitinfo zl8_diag zl8_tests)
+    if(TARGET ${t})
+        set_target_properties(${t} PROPERTIES FOLDER "Strumenti")
+    endif()
+endforeach()

@@ -458,6 +458,7 @@ void SpectrumView::draw() {
         drawOverlay();
     }
 
+    drawProbe();
     fl_font(FL_HELVETICA_BOLD, compact_ ? 11 : 13);
     if (!title_.empty()) {
         fl_color(fl_rgb_color(230, 230, 230));
@@ -532,11 +533,117 @@ int EqGraph::bandAt(int mx, int my) const {
     return best;
 }
 
+bool SpectrumView::probeAt(int mx, int my) const {
+    return mx >= plotX() && mx < plotX() + plotW() && my >= plotY() && my < plotY() + plotH();
+}
+
+int SpectrumView::handle(int event) {
+    switch (event) {
+    case FL_ENTER:
+        return 1;
+    case FL_MOVE:
+    case FL_DRAG: {
+        const int mx = Fl::event_x(), my = Fl::event_y();
+        const bool in = probeAt(mx, my);
+        if (in != (probeX_ >= 0) || (in && (mx != probeX_ || my != probeY_))) {
+            probeX_ = in ? mx : -1;
+            probeY_ = in ? my : -1;
+            redraw();
+        }
+        return 1;
+    }
+    case FL_LEAVE:
+        if (probeX_ >= 0) {
+            probeX_ = probeY_ = -1;
+            redraw();
+        }
+        return 1;
+    case FL_PUSH:
+        if (Fl::event_button() == FL_RIGHT_MOUSE) pinHz_ = 0;
+        else if (probeAt(Fl::event_x(), Fl::event_y())) pinHz_ = xToHz(static_cast<float>(Fl::event_x()));
+        redraw();
+        return 1;
+    default:
+        return Fl_Widget::handle(event);
+    }
+}
+
+// Linee e riquadro della lettura col mouse (sopra lo spettro).
+void SpectrumView::drawProbe() {
+    const int px = plotX(), py = plotY(), pw = plotW(), ph = plotH();
+    auto valueAt = [&](const std::vector<float>& db, float hz, float& out) {
+        if (!hasFrame_ || frame_.fftSize == 0 || db.empty()) return false;
+        const float binHz = static_cast<float>(frame_.sampleRate) / frame_.fftSize;
+        const float b = hz / binHz;
+        const int last = static_cast<int>(db.size()) - 1;
+        if (b < 0 || b > static_cast<float>(last)) return false;
+        const int k = std::clamp(static_cast<int>(b), 0, std::max(0, last - 1));
+        const float t = std::clamp(b - static_cast<float>(k), 0.0f, 1.0f);
+        out = last > 0 ? db[static_cast<size_t>(k)] + (db[static_cast<size_t>(k + 1)] - db[static_cast<size_t>(k)]) * t
+                       : db[0];
+        return true;
+    };
+    auto label = [&](float hz, bool withLevels) {
+        char b[160];
+        std::string t = hzText(hz);
+        const std::string note = noteName(hz);
+        if (!note.empty()) t += "  " + note;
+        float avg = 0, hold = 0;
+        if (withLevels && valueAt(frame_.avgDb, hz, avg)) {
+            std::snprintf(b, sizeof b, "   %.1f dB", avg);
+            t += b;
+            if (showHold_ && frame_.holdDb.size() == frame_.avgDb.size() && valueAt(frame_.holdDb, hz, hold)) {
+                std::snprintf(b, sizeof b, "  (picco %.1f)", hold);
+                t += b;
+            }
+        }
+        return t;
+    };
+    fl_push_clip(px, py, pw, ph);
+    if (pinHz_ > 0) {
+        const int gx = static_cast<int>(hzToX(pinHz_));
+        fl_color(fl_rgb_color(90, 200, 230));
+        fl_line_style(FL_DASH, 1);
+        fl_line(gx, py, gx, py + ph);
+        fl_line_style(0);
+        fl_font(FL_HELVETICA_BOLD, compact_ ? 9 : 12);
+        const std::string t = label(pinHz_, !compact_);
+        const int tw = static_cast<int>(fl_width(t.c_str())) + 8;
+        const int tx = gx + 4 + tw > px + pw ? gx - 4 - tw : gx + 4;
+        fl_draw(t.c_str(), tx, py + ph - (compact_ ? 14 : 34), tw, 14, FL_ALIGN_LEFT);
+    }
+    if (probeX_ >= 0) {
+        const float hz = xToHz(static_cast<float>(probeX_));
+        fl_color(fl_rgb_color(200, 200, 205));
+        fl_line(probeX_, py, probeX_, py + ph);
+        float avg = 0;
+        if (valueAt(frame_.avgDb, hz, avg)) {
+            const int gy = static_cast<int>(dbToY(avg));
+            fl_color(fl_rgb_color(255, 255, 255));
+            fl_rectf(probeX_ - 3, gy - 3, 7, 7);
+        }
+        // Riquadro con frequenza, nota e livelli, dalla parte libera del grafico.
+        fl_font(FL_HELVETICA_BOLD, compact_ ? 10 : 13);
+        const std::string t = label(hz, true);
+        const int tw = static_cast<int>(fl_width(t.c_str())) + 12, th = compact_ ? 14 : 20;
+        int tx = probeX_ + 8;
+        if (tx + tw > px + pw) tx = probeX_ - 8 - tw;
+        const int ty = std::clamp(probeY_ - th - 6, py + 2, py + ph - th - 2);
+        fl_color(fl_rgb_color(30, 32, 36));
+        fl_rectf(tx, ty, tw, th);
+        fl_color(fl_rgb_color(200, 200, 205));
+        fl_rect(tx, ty, tw, th);
+        fl_color(fl_rgb_color(255, 255, 255));
+        fl_draw(t.c_str(), tx + 6, ty, tw - 6, th, FL_ALIGN_LEFT);
+    }
+    fl_pop_clip();
+}
+
 int EqGraph::handle(int event) {
     switch (event) {
     case FL_PUSH: {
         drag_ = bandAt(Fl::event_x(), Fl::event_y());
-        if (drag_ < 0) return 1;
+        if (drag_ < 0) return SpectrumView::handle(event);  // fuori dalle bande: segnaposto
         edited_ = drag_;
         auto& b = eq_.bands[static_cast<size_t>(drag_)];
         if (Fl::event_clicks()) { // doppio clic: ON/OFF
@@ -550,7 +657,8 @@ int EqGraph::handle(int event) {
         return 1;
     }
     case FL_DRAG: {
-        if (drag_ < 0) return 1;
+        if (drag_ < 0) return SpectrumView::handle(event);
+        probeX_ = -1;
         auto& b = eq_.bands[static_cast<size_t>(drag_)];
         b.freq = std::clamp(xToHz(static_cast<float>(Fl::event_x())), kSpectrumMinHz, kSpectrumMaxHz);
         if (b.type != EqType::HighPass && b.type != EqType::LowPass)
@@ -580,9 +688,6 @@ int EqGraph::handle(int event) {
         do_callback();
         return 1;
     }
-    case FL_ENTER:
-    case FL_LEAVE:
-        return 1;
     default:
         return SpectrumView::handle(event);
     }

@@ -29,6 +29,7 @@ class Fl_Light_Button;
 class Fl_Scroll;
 class Fl_Tabs;
 class Fl_Value_Input;
+class Fl_Window;
 
 namespace zl8::gui {
 
@@ -119,6 +120,9 @@ public:
     void setCompact(bool c) { compact_ = c; redraw(); }
     void setRange(float minDb, float maxDb) { minDb_ = minDb; maxDb_ = maxDb; redraw(); }
     void draw() override;
+    // Lettura col mouse: frequenza (e nota), livello medio e di picco sotto il
+    // puntatore, con linea verticale. Clic = segnaposto fisso; clic destro lo toglie.
+    int handle(int event) override;
 
     // Conversioni nell'area del grafico (anche per le classi derivate).
     int plotX() const { return x() + (compact_ ? 2 : 34); }
@@ -132,6 +136,10 @@ public:
 
 protected:
     virtual void drawOverlay() {}
+    void drawProbe();
+    bool probeAt(int mx, int my) const;     // dentro l'area del grafico
+    int probeX_ = -1, probeY_ = -1;         // puntatore (-1 = fuori)
+    float pinHz_ = 0;                       // segnaposto (0 = nessuno)
     SpectrumFrame frame_;
     bool hasFrame_ = false;
     float minDb_ = -120.0f, maxDb_ = 0.0f;
@@ -322,6 +330,21 @@ private:
     void updateLiveScreen();
     void liveAction(int action);
     int handle(int event) override;
+    // Aggiornamenti da GitHub (in SETTINGS).
+    void buildUpdatePanel(int x, int y, int w, int h);
+    void startUpdateCheck(bool quiet);
+    void startPull();
+    void updateUpdates();
+    void refreshUpdatePanel();
+    // Avviso a comparsa quando il dispositivo audio si spegne o si scollega.
+    void updateDevicePopup();
+    void showDevicePopup(const std::string& title, const std::string& text, Fl_Color color);
+    // Chiusura come un'app normale: conferma, salvataggio di registrazione e profilo.
+    void requestClose();
+    // Repository per gli aggiornamenti: configurato o quello da cui è stato compilato.
+    std::string updRepo() const;
+    // All'avvio: ripara le sessioni rimaste aperte da un crash e lo segnala.
+    void recoverInterruptedSessions();
     static void timerCb(void* self);
 
     AppConfig& cfg_;
@@ -598,6 +621,37 @@ private:
     LitButton* lvPlay_ = nullptr;
     std::array<std::string, 7> lvText_{};
     LevelMeterBank* lvMeters_ = nullptr;
+
+    // Aggiornamenti (un lavoro alla volta in un thread: verifica o git pull)
+    BuildInfo build_;
+    std::thread updThread_;
+    std::atomic<bool> updDone_{false};
+    enum class UpdJob { None, Check, QuietCheck, Pull } updJob_ = UpdJob::None;
+    UpdateInfo updInfo_;               // scritto dal thread, letto dopo updDone_
+    bool updHaveInfo_ = false;
+    bool updPullOk_ = false;
+    std::string updPullText_;
+    std::string updStatusText_;
+    std::chrono::steady_clock::time_point startedAt_ = std::chrono::steady_clock::now();
+    bool updStartupDone_ = false;
+    Fl_Box* updBuild_ = nullptr;
+    std::string updBuildText_;
+    Fl_Box* updResult_ = nullptr;
+    std::string updResultText_;
+    Fl_Button* updCheck_ = nullptr;
+    Fl_Button* updPull_ = nullptr;
+    Fl_Button* updOpen_ = nullptr;
+    Fl_Check_Button* updAuto_ = nullptr;
+
+    // Avviso di dispositivo perso
+    Fl_Window* lostWin_ = nullptr;
+    Fl_Box* lostTitle_ = nullptr;
+    Fl_Box* lostText_ = nullptr;
+    std::string lostTitleText_, lostBodyText_;
+    uint64_t seenLosses_ = 0;
+    bool lostWaiting_ = false;          // perso e non ancora riconnesso
+    bool lostRecStopped_ = false;       // registrazione fermata dalla perdita
+    std::chrono::steady_clock::time_point lostHideAt_{};
 };
 
 } // namespace zl8::gui

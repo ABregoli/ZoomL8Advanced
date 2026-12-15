@@ -63,6 +63,40 @@ cmake --build --preset windows-release   # oppure: linux-release
 ctest --preset windows-release           # oppure: linux-release
 ```
 
+### FLTK esterna (già compilata)
+
+Di norma FLTK 1.4.5 viene scaricata e compilata con il progetto. Per usare una
+FLTK propria già compilata basta impostare `ZL8_FLTK_DIR` sulla cartella che
+contiene `FLTKConfig.cmake` (albero di build o installazione):
+
+```bash
+cmake -S . -B build/mia -DZL8_FLTK_DIR="C:/percorso/fltk"
+```
+
+Per non scrivere percorsi personali nel repository, il percorso si può
+mettere in `ZoomL8Local.cmake` (ignorato da git; modello in
+`ZoomL8Local.cmake.example`):
+
+```cmake
+set(ZL8_FLTK_DIR "C:/percorso/della/tua/fltk" CACHE PATH "")
+```
+
+oppure nella variabile d'ambiente `ZL8_FLTK_DIR`. Requisiti: FLTK 1.4.x statica, x64, runtime `/MD`
+(`FLTK_MSVC_RUNTIME_DLL=ON`), compilata in Debug e Release; RelWithDebInfo e
+MinSizeRel usano le librerie Release. Se la FLTK viene ricompilata con header
+diversi, ricompilare da zero anche ZoomL8Advanced.
+
+### Soluzione di Visual Studio
+
+La soluzione generata contiene solo ciò che serve: **ZoomL8Advanced**
+(progetto di avvio) e **zl8_core**; in *Dipendenze* le librerie di terze parti
+compilate dai sorgenti (`zl8_rtaudio`, `zl8_kissfft`, `zl8_audiofile` e, solo
+senza FLTK esterna, i progetti `fltk*`); in *Strumenti* `zl8_tests`,
+`zl8_diag` e `zl8_gitinfo`; in *CMakePredefinedTargets* ALL_BUILD,
+ZERO_CHECK e RUN_TESTS di CMake. RtAudio non usa più il suo CMake, quindi
+spariscono `rtaudio_uninstall`, `Continuous`, `Experimental`, `Nightly`,
+`NightlyMemoryCheck` e `INSTALL`.
+
 ## Avvio
 
 ```
@@ -128,6 +162,27 @@ sessione è una cartella `Recordings/Nome/` con `Audio/`, `Preset/`,
 spazio libero e autonomia stimata; se il disco non tiene il passo i campioni
 persi vengono contati e mostrati (le tracce restano allineate).
 
+**Backup continuo:** ogni 2 secondi le intestazioni dei WAV vengono
+aggiornate e i dati passati al sistema operativo, quindi i file restano
+leggibili anche durante la registrazione. Se il programma si chiude di colpo
+(crash, processo terminato), al riavvio le sessioni rimaste aperte vengono
+riparate e un messaggio elenca cosa è stato recuperato (al massimo gli ultimi
+2 secondi persi; `InfoSessione.json` riporta `"recovered": true`). Un
+blackout del PC può far perdere anche ciò che il sistema operativo non aveva
+ancora scritto su disco.
+
+### Chiusura e riduzione a icona
+
+La finestra ha la barra del titolo di sistema e si riduce a icona, si
+ingrandisce, si ridimensiona trascinando i bordi (minimo 1024x600) e si
+chiude come ogni applicazione. All'avvio viene adattata all'area utile dello
+schermo; se `ui.width`/`ui.height` occupano tutto lo schermo parte
+ingrandita. Tutte le schermate seguono la dimensione della finestra. Ridotta a icona, audio e registrazione continuano. La X (o
+Alt+F4) chiede conferma; con una registrazione in corso propone **Salva e
+chiudi**, che ferma e completa i file prima di uscire; con un profilo
+modificato e il salvataggio automatico spento chiede se salvarlo. Esc non
+chiude più il programma.
+
 ### Basi e click (BACKING TRACK)
 
 **BASE STEREO**: un file WAV, AIFF, FLAC, MP3 o OGG (mono o stereo).
@@ -187,10 +242,29 @@ pausa): niente click né interruzioni; mixer e monitor cambiano con rampe della
 stessa durata. Gli EQ passano gradualmente con il loro inseguimento interno
 (qualche decina di ms), non con la durata scelta.
 
+### Aggiornamenti
+
+In SETTINGS, riquadro **AGGIORNAMENTI**: **Verifica ora** confronta il commit
+con cui è stato compilato il programma con lo stesso branch su GitHub (se il
+branch non c'è più, con `main`) e la versione con l'ultima release, e mostra
+l'elenco delle novità. Con **Controlla all'avvio** la verifica parte da sola
+pochi secondi dopo l'apertura e avvisa nella barra di stato solo se c'è
+qualcosa di nuovo. **Scarica (git pull)** aggiorna i sorgenti nella cartella
+del progetto (solo avanzamento rapido: se ci sono modifiche locali che vanno
+in conflitto, git si ferma e il messaggio lo dice); poi bisogna **ricompilare e
+riavviare** il programma, che non può sostituirsi da solo mentre è in uso.
+Servono Internet, `git` e `curl` (incluso in Windows 10/11). Commit e branch
+vengono letti a ogni compilazione da `cmake/GitInfo.cmake`.
+
 ### Analizzatori (SPECTRUM)
 
 Ogni ingresso ha il suo analizzatore: **ON** attiva o spegne l'analisi del
 canale, **FRZ** congela il grafico, **HOLD** mostra la linea gialla dei picchi.
+Passando con il **mouse** sul grafico si leggono la frequenza sotto il
+puntatore, la nota musicale più vicina (con lo scarto in cent), il livello
+medio e quello di picco; un clic lascia un **segnaposto** tratteggiato su quella
+frequenza, il clic destro lo toglie. Lo stesso vale nel grafico di EQUALIZER
+(fuori dalle bande, che restano trascinabili).
 In alto si scelgono la dimensione della FFT (1024–8192 campioni), la media
 temporale e il tempo di tenuta dei picchi; **Vista** mostra tutti gli ingressi
 o uno solo a tutto schermo. Le FFT vengono calcolate su un thread separato:

@@ -1,0 +1,6 @@
+# Copia questo file come ZoomL8Local.cmake (ignorato da git) e indica i
+# percorsi della tua macchina. Viene letto da CMakeLists.txt a ogni configurazione.
+
+# FLTK 1.4.x già compilata (cartella con FLTKConfig.cmake). Vuoto o assente =
+# FLTK 1.4.5 scaricata e compilata con il progetto.
+# set(ZL8_FLTK_DIR "C:/percorso/della/tua/fltk" CACHE PATH "")

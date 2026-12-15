@@ -18,6 +18,20 @@
 // SCENES (scene del brano con transizioni) e SETLIST (scalette, NEXT/PREV,
 // precaricamento del brano successivo nello slot non attivo del motore).
 #include "GuiApp.h"
+#if __has_include("zl8_gitinfo.h")
+#include "zl8_gitinfo.h"  // generato da cmake/GitInfo.cmake a ogni compilazione
+#endif
+#ifndef ZL8_GIT_COMMIT  // progetto non ancora rigenerato da CMake: commit sconosciuto
+#define ZL8_GIT_COMMIT ""
+#define ZL8_GIT_BRANCH ""
+#define ZL8_GIT_DIRTY 0
+#endif
+#ifndef ZL8_GIT_REPOSITORY  // zl8_gitinfo.h di una versione precedente
+#define ZL8_GIT_REPOSITORY ""
+#endif
+#ifndef ZL8_SOURCE_DIR
+#define ZL8_SOURCE_DIR ""
+#endif
 
 #include <FL/Fl.H>
 #include <FL/fl_ask.H>
@@ -27,12 +41,14 @@
 #include <FL/Fl_Choice.H>
 #include <FL/Fl_Group.H>
 #include <FL/Fl_Hold_Browser.H>
+#include <FL/filename.H>
 #include <FL/Fl_Input.H>
 #include <FL/Fl_Light_Button.H>
 #include <FL/Fl_Native_File_Chooser.H>
 #include <FL/Fl_Scroll.H>
 #include <FL/Fl_Tabs.H>
 #include <FL/Fl_Value_Input.H>
+#include <FL/Fl_Window.H>
 #include <FL/fl_ask.H>
 
 #include <algorithm>
@@ -42,6 +58,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 namespace zl8::gui {
@@ -177,10 +194,17 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
         pendingMixerJson_ = ss.str();
     }
     Fl::add_timeout(kTimerSec, timerCb, this);
+    // Pulsante X della finestra (e Alt+F4): chiusura con conferma. La riduzione a
+    // icona resta quella del sistema operativo e non ferma audio né registrazione.
+    callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->requestClose(); }, this);
+    // Recupero delle registrazioni interrotte, a finestra già visibile.
+    Fl::add_timeout(0.8, [](void* d) { static_cast<MainWindow*>(d)->recoverInterruptedSessions(); }, this);
 }
 
 MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
+    if (updThread_.joinable()) updThread_.join();  // verifica o git pull in corso
+    delete lostWin_;
     // Profilo modificato: salvato in chiusura se l'autosalvataggio è attivo.
     if (haveProfile_ && dirty_ && cfg_.live.autosave && !cur_.locked) saveProfile(true);
     for (auto& ui : bt_) {
@@ -367,6 +391,10 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     inMeters_ = new LevelMeterBank(mx, y + 50, mw, inH);
     sectionTitle(mx, y + 60 + inH, mw - 150, "USCITE (dopo il limiter di protezione, tetto -0,3 dBFS)");
     outMeters_ = new LevelMeterBank(mx, y + 90 + inH, std::min(mw, 420), h - inH - 110);
+    {
+        const int ux = mx + std::min(mw, 420) + 20;
+        buildUpdatePanel(ux, y + 90 + inH, std::max(260, mx + mw - ux), h - inH - 110);
+    }
 
     // Sulla riga del titolo, allineato a destra: resta visibile anche a 1024 px.
     auto* resetClip = new Fl_Button(mx + mw - 140, y + 56 + inH, 140, 30, "Azzera CLIP");
@@ -795,6 +823,8 @@ void MainWindow::onTimer() {
     updateRecording();
     updateBacking();
     updateLive();
+    updateUpdates();
+    updateDevicePopup();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Live)]) updateLiveScreen();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
         eqGraph_->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
@@ -2210,7 +2240,7 @@ Fl_Group* MainWindow::buildBacking(int x, int y, int w, int h) {
     note->labelsize(12);
     note->labelcolor(fl_rgb_color(170, 170, 170));
     note->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g->resizable(nullptr);
+    g->resizable(g);  // ridimensionamento proporzionale con la finestra
     g->end();
     applyClickControls();
     refreshPlayerPanel(0);
@@ -3179,7 +3209,7 @@ Fl_Group* MainWindow::buildScenes(int x, int y, int w, int h) {
     note->labelsize(12);
     note->labelcolor(fl_rgb_color(170, 170, 170));
     note->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g->resizable(nullptr);
+    g->resizable(g);  // ridimensionamento proporzionale con la finestra
     g->end();
     refreshScenes();
     return g;
@@ -3433,7 +3463,7 @@ Fl_Group* MainWindow::buildSetlist(int x, int y, int w, int h) {
         }
     }, this);
     for (auto* b : {prev, next, load, play}) b->when(FL_WHEN_RELEASE);
-    g->resizable(nullptr);
+    g->resizable(g);  // ridimensionamento proporzionale con la finestra
     g->end();
     refreshSetlistFiles();
     refreshSetlist();
@@ -3652,7 +3682,7 @@ Fl_Group* MainWindow::buildLive(int x, int y, int w, int h) {
         names.push_back(std::to_string(b + 1) + "R");
     }
     lvMeters_->setChannels(names);
-    g->resizable(nullptr);
+    g->resizable(g);  // ridimensionamento proporzionale con la finestra
     g->end();
     return g;
 }
@@ -3794,6 +3824,309 @@ void MainWindow::updateLiveScreen() {
         lvPlay_->redraw();
     }
     lvMeters_->redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Aggiornamenti da GitHub (schermata SETTINGS)
+// ---------------------------------------------------------------------------
+void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
+    build_.version = ZL8_VERSION_STRING;
+    build_.commit = ZL8_GIT_COMMIT;
+    build_.branch = ZL8_GIT_BRANCH;
+    build_.localChanges = ZL8_GIT_DIRTY != 0;
+    build_.sourceDir = ZL8_SOURCE_DIR;
+    sectionTitle(x, y - 30, w, "AGGIORNAMENTI");
+    updBuild_ = new Fl_Box(x, y, w, 48);
+    updBuild_->labelsize(13);
+    updBuild_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
+    updBuildText_ = "Versione " + build_.version +
+                    (build_.commit.empty() ? std::string("  (commit sconosciuto: sorgenti senza git)")
+                                           : "  -  " + (build_.branch.empty() ? std::string("?") : build_.branch) + ", commit " +
+                                                 build_.commit.substr(0, 7) + (build_.localChanges ? " + modifiche locali" : "")) +
+                    "\nRepository: " + (updRepo().empty() ? std::string("sconosciuto (imposta updates.repository)") : updRepo());
+    updBuild_->label(updBuildText_.c_str());
+    updCheck_ = new Fl_Button(x, y + 54, 150, 32, "Verifica ora");
+    updCheck_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startUpdateCheck(false); }, this);
+    updPull_ = new Fl_Button(x + 156, y + 54, 170, 32, "Scarica (git pull)");
+    updPull_->tooltip("Scarica i nuovi sorgenti nella cartella del progetto; poi va ricompilato");
+    updPull_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startPull(); }, this);
+    updOpen_ = new Fl_Button(x + 332, y + 54, std::max(90, w - 332), 32, "Apri GitHub");
+    updOpen_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        const std::string url = s->updHaveInfo_ && !s->updInfo_.pageUrl.empty() ? s->updInfo_.pageUrl
+                                                                                : "https://github.com/" + s->updRepo();
+        char msg[256] = "";
+        if (!fl_open_uri(url.c_str(), msg, sizeof msg)) s->setStatus("Impossibile aprire il browser: " + std::string(msg));
+    }, this);
+    updAuto_ = new Fl_Check_Button(x, y + 92, w, 26, "Controlla all'avvio");
+    updAuto_->value(cfg_.updates.checkAtStartup);
+    updAuto_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        s->cfg_.updates.checkAtStartup = s->updAuto_->value() != 0;
+        std::string err;
+        if (!saveConfig(s->paths_.userConfig, s->cfg_, err)) s->setStatus("Impostazione non salvata: " + err);
+    }, this);
+    updResult_ = new Fl_Box(x, y + 122, w, std::max(40, h - 122));
+    updResult_->box(FL_FLAT_BOX);
+    updResult_->color(fl_rgb_color(30, 31, 34));
+    updResult_->labelsize(13);
+    updResult_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
+    refreshUpdatePanel();
+}
+
+void MainWindow::startUpdateCheck(bool quiet) {
+    if (updJob_ != UpdJob::None) return;
+    updJob_ = quiet ? UpdJob::QuietCheck : UpdJob::Check;
+    updDone_ = false;
+    updStatusText_ = "Verifica in corso...";
+    refreshUpdatePanel();
+    const std::string repo = updRepo();
+    if (repo.empty()) {
+        updJob_ = UpdJob::None;
+        updDone_ = false;
+        updStatusText_ = "Repository GitHub sconosciuto: sorgenti senza git, imposta updates.repository";
+        refreshUpdatePanel();
+        return;
+    }
+    const BuildInfo b = build_;
+    updThread_ = std::thread([this, repo, b] {
+        updInfo_ = checkForUpdates(repo, b);
+        updDone_ = true;
+    });
+}
+
+void MainWindow::startPull() {
+    if (updJob_ != UpdJob::None) return;
+    std::error_code ec;
+    if (build_.sourceDir.empty() || !std::filesystem::exists(std::filesystem::path(build_.sourceDir) / ".git", ec)) {
+        setStatus("La cartella dei sorgenti non è un repository git: scarica l'aggiornamento da GitHub");
+        return;
+    }
+    if (fl_choice("Scaricare i nuovi sorgenti con \"git pull\" in\n%s ?\n\n"
+                  "Il programma in uso non cambia: dopo bisogna ricompilare e riavviare.",
+                  "Annulla", "Scarica", nullptr, build_.sourceDir.c_str()) != 1)
+        return;
+    updJob_ = UpdJob::Pull;
+    updDone_ = false;
+    updStatusText_ = "Download dei sorgenti in corso...";
+    refreshUpdatePanel();
+    const std::string dir = build_.sourceDir;
+    updThread_ = std::thread([this, dir] {
+        std::string out, err;
+        updPullOk_ = pullSources(dir, out, err);
+        updPullText_ = updPullOk_ ? out : err;
+        updDone_ = true;
+    });
+}
+
+// Thread GUI, a ogni tick.
+void MainWindow::updateUpdates() {
+    if (!updStartupDone_ && cfg_.updates.checkAtStartup &&
+        std::chrono::steady_clock::now() - startedAt_ > std::chrono::seconds(3)) {
+        updStartupDone_ = true;
+        startUpdateCheck(true);
+    }
+    if (updJob_ == UpdJob::None || !updDone_.exchange(false)) return;
+    if (updThread_.joinable()) updThread_.join();
+    const auto job = updJob_;
+    updJob_ = UpdJob::None;
+    if (job == UpdJob::Pull) {
+        std::string t = updPullText_;
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
+        if (t.size() > 400) t = t.substr(0, 400) + "...";
+        updStatusText_ = updPullOk_ ? "Sorgenti aggiornati. Ricompila (Visual Studio: Compila > Compila soluzione, "
+                                      "oppure cmake --build) e riavvia il programma.\n\n" + t
+                                    : "Aggiornamento non riuscito: " + t;
+        setStatus(updPullOk_ ? "Sorgenti aggiornati: ricompila e riavvia" : "git pull non riuscito");
+    } else {
+        updHaveInfo_ = true;
+        updStatusText_.clear();
+        // All'avvio si avvisa solo se c'è qualcosa di nuovo.
+        if (job == UpdJob::Check || updInfo_.available)
+            setStatus(updInfo_.available ? "Aggiornamento disponibile: " + updInfo_.summary + " (vedi SETTINGS)" : updInfo_.summary);
+    }
+    refreshUpdatePanel();
+}
+
+void MainWindow::refreshUpdatePanel() {
+    if (!updResult_) return;
+    std::string t;
+    if (!updStatusText_.empty()) {
+        t = updStatusText_;
+    } else if (updHaveInfo_) {
+        const auto& u = updInfo_;
+        t = u.summary;
+        if (!u.latestRelease.empty() && !u.newerRelease) t += "\nUltima release pubblicata: " + u.latestRelease;
+        if (!u.commits.empty()) {
+            t += "\n\nNovità:";
+            for (size_t i = 0; i < u.commits.size() && i < 8; ++i) t += "\n- " + u.commits[i];
+            if (u.commits.size() > 8) t += "\n  (e altre " + std::to_string(u.commits.size() - 8) + ")";
+        }
+        if (u.available) t += "\n\n\"Scarica\" aggiorna i sorgenti (git pull); poi ricompila e riavvia.";
+    } else {
+        t = "Confronta la versione compilata con GitHub (serve Internet e curl,\n"
+            "incluso in Windows 10/11).";
+    }
+    updResultText_ = t;
+    updResult_->label(updResultText_.c_str());
+    const bool busy = updJob_ != UpdJob::None;
+    if (busy) updCheck_->deactivate();
+    else updCheck_->activate();
+    if (!busy && updHaveInfo_ && updInfo_.available && !build_.sourceDir.empty()) updPull_->activate();
+    else updPull_->deactivate();
+    if (auto* p = updResult_->parent()) p->redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Avviso a comparsa: dispositivo audio spento o scollegato
+// ---------------------------------------------------------------------------
+void MainWindow::showDevicePopup(const std::string& title, const std::string& text, Fl_Color color) {
+    if (!lostWin_) {
+        const int pw = 560, ph = 250;
+        Fl_Group::current(nullptr);  // finestra indipendente, non figlia di un gruppo aperto
+        lostWin_ = new Fl_Window(x() + (w() - pw) / 2, y() + (h() - ph) / 2, pw, ph, "Dispositivo audio");
+        lostWin_->color(fl_rgb_color(32, 33, 36));
+        lostTitle_ = new Fl_Box(20, 16, pw - 40, 40);
+        lostTitle_->labelfont(FL_HELVETICA_BOLD);
+        lostTitle_->labelsize(24);
+        lostTitle_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+        lostText_ = new Fl_Box(20, 62, pw - 40, ph - 62 - 56);
+        lostText_->labelsize(15);
+        lostText_->labelcolor(fl_rgb_color(230, 230, 230));
+        lostText_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+        auto* ok = new Fl_Button(pw - 140, ph - 48, 120, 34, "OK");
+        ok->labelfont(FL_HELVETICA_BOLD);
+        ok->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->lostWin_->hide(); }, this);
+        lostWin_->end();
+        lostWin_->set_non_modal();  // sopra la finestra principale, che resta utilizzabile
+    }
+    lostTitleText_ = title;
+    lostBodyText_ = text;
+    lostTitle_->label(lostTitleText_.c_str());
+    lostTitle_->labelcolor(color);
+    lostText_->label(lostBodyText_.c_str());
+    lostWin_->redraw();
+    if (!lostWin_->shown()) {
+        lostWin_->position(x() + (w() - lostWin_->w()) / 2, y() + (h() - lostWin_->h()) / 2);
+        lostWin_->show();
+    }
+}
+
+// Thread GUI, a ogni tick.
+void MainWindow::updateDevicePopup() {
+    const auto st = engine_.status();
+    if (st.deviceLosses > seenLosses_) {
+        seenLosses_ = st.deviceLosses;
+        lostWaiting_ = true;
+        lostHideAt_ = {};
+        std::string extra;
+        lostRecStopped_ = recording_;
+        if (recording_) {
+            // Senza callback la registrazione resterebbe ferma: si chiude, i file restano validi.
+            stopRecording("dispositivo audio perso");
+            extra = "\n\nLa registrazione è stata fermata: i file registrati fin qui sono salvi.";
+        }
+        const std::string dev = st.zoomL8 ? std::string("Lo Zoom L-8") : "Il dispositivo audio";
+        showDevicePopup(st.zoomL8 ? "ZOOM L-8 SCOLLEGATO" : "DISPOSITIVO AUDIO SCOLLEGATO",
+                        dev + " è stato spento o il cavo USB è stato staccato: l'audio del programma è fermo.\n\n"
+                              "Riaccendi o ricollega il mixer: il programma si ricollega da solo (un tentativo ogni 2 "
+                              "secondi), con le stesse impostazioni." + extra,
+                        fl_rgb_color(240, 90, 70));
+        setStatus("Dispositivo audio perso: in attesa che torni");
+        return;
+    }
+    if (lostWaiting_ && st.state == EngineState::Running) {
+        lostWaiting_ = false;
+        showDevicePopup(st.zoomL8 ? "ZOOM L-8 DI NUOVO COLLEGATO" : "DISPOSITIVO DI NUOVO COLLEGATO",
+                        std::string("L'audio è ripartito. Mixer, monitor e basi sono quelli di prima.") +
+                            (lostRecStopped_ ? "\nLa registrazione era stata fermata: avviane una nuova da RECORDING." : ""),
+                        fl_rgb_color(90, 210, 110));
+        lostHideAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        setStatus("Dispositivo audio riconnesso");
+        return;
+    }
+    if (lostWaiting_ && lostWin_ && lostWin_->shown() && st.state == EngineState::Reconnecting && !st.message.empty() &&
+        st.message.rfind("Riconnessione fallita: ", 0) == 0) {
+        // Motivo dell'attesa (es. "in attesa di ZOOM L-8") in fondo al testo.
+        const auto pos = lostBodyText_.find("\n\nStato: ");
+        const std::string body = (pos == std::string::npos ? lostBodyText_ : lostBodyText_.substr(0, pos)) + "\n\nStato: " +
+                                 st.message.substr(23);
+        if (body != lostBodyText_) {
+            lostBodyText_ = body;
+            lostText_->label(lostBodyText_.c_str());
+            lostWin_->redraw();
+        }
+    }
+    if (lostHideAt_ != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() >= lostHideAt_) {
+        lostHideAt_ = {};
+        if (lostWin_) lostWin_->hide();
+    }
+}
+
+
+void MainWindow::requestClose() {
+    // Esc non chiude l'applicazione (sul palco sarebbe un incidente).
+    if (Fl::event() == FL_SHORTCUT && Fl::event_key() == FL_Escape) return;
+    fl_message_title("Chiudi ZOOM L-8 ADVANCED");
+    if (recording_) {
+        const auto st = engine_.recorder().status();
+        const std::string dur = hms(st.sampleRate ? static_cast<double>(st.frames) / st.sampleRate : 0.0);
+        const int c = fl_choice("Registrazione in corso (%s) in\n%s\n\n"
+                                "Fermare la registrazione, salvarla e chiudere il programma?",
+                                "Annulla", "Salva e chiudi", nullptr, dur.c_str(), recSessionDir_.string().c_str());
+        if (c != 1) return;
+        stopRecording("Chiusura del programma:");
+    } else if (haveProfile_ && dirty_ && !cur_.locked && !cfg_.live.autosave) {
+        const int c = fl_choice("Il profilo \"%s\" ha modifiche non salvate.\n\nSalvarle prima di chiudere?", "Annulla",
+                                "Salva e chiudi", "Chiudi senza salvare", cur_.name.c_str());
+        if (c == 0) return;
+        if (c == 1 && !saveProfile(true)) {
+            fl_message_title("Chiudi ZOOM L-8 ADVANCED");
+            if (fl_choice("Il profilo non è stato salvato. Chiudere comunque?", "Annulla", "Chiudi", nullptr) != 1) return;
+        }
+        if (c == 2) dirty_ = false;  // niente salvataggio automatico nel distruttore
+    } else {
+        if (fl_choice("Chiudere ZOOM L-8 ADVANCED?", "Annulla", "Chiudi", nullptr) != 1) return;
+    }
+    // Fl::run() termina quando non resta nessuna finestra aperta.
+    while (Fl_Window* w = Fl::first_window()) w->hide();
+}
+
+void MainWindow::recoverInterruptedSessions() {
+    std::error_code ec;
+    if (recRoot_.empty() || !std::filesystem::is_directory(recRoot_, ec)) return;
+    std::string report, errors;
+    for (const auto& dir : findInterruptedSessions(recRoot_)) {
+        if (recording_ && dir == recSessionDir_) continue;
+        uint64_t frames = 0;
+        std::string err;
+        unsigned rate = 0;
+        {
+            std::ifstream in(dir / "InfoSessione.json", std::ios::binary);
+            const auto j = nlohmann::json::parse(in, nullptr, false);
+            if (j.is_object()) rate = j.value("sampleRate", 0u);
+        }
+        if (recoverSession(dir, frames, err)) {
+            report += "\n- " + dir.filename().string() + "  (" + hms(rate ? static_cast<double>(frames) / rate : 0.0) + ")";
+            if (!err.empty()) errors += "\n- " + dir.filename().string() + ": " + err;
+        } else {
+            errors += "\n- " + dir.filename().string() + ": " + err;
+        }
+    }
+    if (report.empty() && errors.empty()) return;
+    std::string msg;
+    if (!report.empty())
+        msg = "Il programma era stato chiuso durante una registrazione.\n"
+              "Recuperato l'audio scritto fino all'ultimo backup (al massimo 2 s persi):" + report;
+    if (!errors.empty()) msg += (msg.empty() ? "" : "\n\n") + std::string("Problemi nel recupero:") + errors;
+    msg += "\n\nCartella: " + recRoot_.string();
+    setStatus(report.empty() ? "Recupero registrazioni non riuscito" : "Registrazioni interrotte recuperate");
+    fl_message_title("Registrazioni recuperate");
+    fl_message("%s", msg.c_str());
+}
+
+std::string MainWindow::updRepo() const {
+    return cfg_.updates.repository.empty() ? std::string(ZL8_GIT_REPOSITORY) : cfg_.updates.repository;
 }
 
 } // namespace zl8::gui

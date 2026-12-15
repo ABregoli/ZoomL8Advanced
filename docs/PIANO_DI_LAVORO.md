@@ -359,6 +359,44 @@ CMake aggiornato, istruzioni, test e documentazione.
   Layout pensato per 1600×900 e oltre; con finestre più piccole alcune etichette
   si accorciano.
 
+### Aggiunte richieste dopo la Fase 10
+- **Verifica degli aggiornamenti** (SETTINGS): commit e branch compilati
+  (`cmake/GitInfo.cmake` → `zl8_gitinfo.h`, rigenerato a ogni compilazione)
+  confrontati con GitHub tramite l'API `compare` (branch compilato, poi
+  `main`) e con l'ultima release (`releases/latest`); richieste con `curl`
+  lanciato senza shell (Windows: `CreateProcessW` senza finestra di console).
+  Verifica all'avvio opzionale (`updates.checkAtStartup`), elenco delle
+  novità, **git pull --ff-only** nella cartella dei sorgenti, apertura della
+  pagina GitHub. Limiti: l'aggiornamento riguarda i sorgenti, quindi serve
+  ricompilare e riavviare; l'API senza autenticazione permette 60 richieste
+  l'ora; senza `git` (sorgenti scaricati come ZIP) si confronta solo la release.
+- **Mixer spento o scollegato durante l'uso**: avviso a comparsa (non
+  bloccante) con lo stato dell'attesa, registrazione in corso chiusa con i file
+  validi, riconnessione automatica **solo allo stesso dispositivo** con gli
+  stessi canali (prima poteva ripiegare sulla scheda del PC e riallocare i
+  buffer mentre GUI, lettori e analizzatore li usavano), audio che riparte dal
+  silenzio con la rampa; secondo avviso quando torna. Un errore imprevisto
+  nella GUI diventa un messaggio invece di chiudere il programma.
+- **Lettura dello spettro col mouse** (SPECTRUM ed EQUALIZER): frequenza,
+  nota musicale con scarto in cent, livello medio e di picco sotto il
+  puntatore; segnaposto con clic, rimosso con clic destro.
+- Test: confronto di versioni, risposte dell'API (avanti, identico, indietro,
+  errori), esecuzione di programmi con argomenti con spazi e virgolette,
+  programma inesistente, configurazione `updates`, nomi delle note.
+- **Chiusura come un'app normale**: riduzione a icona e ridimensionamento del
+  sistema operativo; la X chiede conferma, con registrazione in corso
+  "Salva e chiudi" (file e `InfoSessione.json` completati), con profilo
+  modificato senza autosalvataggio "Salva / Chiudi senza salvare"; Esc ignorato.
+- **Backup continuo della registrazione**: ogni 2 s il thread di scrittura
+  aggiorna le dimensioni RIFF/data dei WAV e svuota i buffer (`fflush`).
+  All'avvio `findInterruptedSessions` cerca le sessioni con `stopped` vuoto,
+  `recoverSession` ripara i WAV (`repairWav`: dimensione dai byte presenti,
+  arrotondata al campione intero) e segna la sessione come recuperata.
+  Limite: `fflush` protegge da crash del programma, non da un blackout.
+- Test: WAV leggibile a registrazione in corso, riparazione di un file con
+  dimensioni azzerate e mezzo campione in coda, ricerca e recupero di una
+  sessione interrotta, file non WAV rifiutato.
+
 ### Fase 11 – Test e ottimizzazione
 - Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità
   Windows/Linux, documentazione finale.
