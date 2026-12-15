@@ -2237,7 +2237,7 @@ Fl_Group* MainWindow::buildBacking(int x, int y, int w, int h) {
     note->labelsize(12);
     note->labelcolor(fl_rgb_color(170, 170, 170));
     note->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g->resizable(nullptr);
+    g->resizable(g);  // ridimensionamento proporzionale con la finestra
     g->end();
     applyClickControls();
     refreshPlayerPanel(0);
@@ -3206,7 +3206,7 @@ Fl_Group* MainWindow::buildScenes(int x, int y, int w, int h) {
     note->labelsize(12);
     note->labelcolor(fl_rgb_color(170, 170, 170));
     note->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g->resizable(nullptr);
+    g->resizable(g);  // ridimensionamento proporzionale con la finestra
     g->end();
     refreshScenes();
     return g;
@@ -3460,7 +3460,7 @@ Fl_Group* MainWindow::buildSetlist(int x, int y, int w, int h) {
         }
     }, this);
     for (auto* b : {prev, next, load, play}) b->when(FL_WHEN_RELEASE);
-    g->resizable(nullptr);
+    g->resizable(g);  // ridimensionamento proporzionale con la finestra
     g->end();
     refreshSetlistFiles();
     refreshSetlist();
@@ -3679,7 +3679,7 @@ Fl_Group* MainWindow::buildLive(int x, int y, int w, int h) {
         names.push_back(std::to_string(b + 1) + "R");
     }
     lvMeters_->setChannels(names);
-    g->resizable(nullptr);
+    g->resizable(g);  // ridimensionamento proporzionale con la finestra
     g->end();
     return g;
 }

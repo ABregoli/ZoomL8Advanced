@@ -139,8 +139,11 @@ ancora scritto su disco.
 
 ### Chiusura e riduzione a icona
 
-La finestra si riduce a icona, si ingrandisce e si chiude come ogni
-applicazione: ridotta a icona, audio e registrazione continuano. La X (o
+La finestra ha la barra del titolo di sistema e si riduce a icona, si
+ingrandisce, si ridimensiona trascinando i bordi (minimo 1024x600) e si
+chiude come ogni applicazione. All'avvio viene adattata all'area utile dello
+schermo; se `ui.width`/`ui.height` occupano tutto lo schermo parte
+ingrandita. Tutte le schermate seguono la dimensione della finestra. Ridotta a icona, audio e registrazione continuano. La X (o
 Alt+F4) chiede conferma; con una registrazione in corso propone **Salva e
 chiudi**, che ferma e completa i file prima di uscire; con un profilo
 modificato e il salvataggio automatico spento chiede se salvarlo. Esc non
