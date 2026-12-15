@@ -410,6 +410,18 @@ CMake aggiornato, istruzioni, test e documentazione.
   e il volume del fader. Test: andata e ritorno JSON, tipo sconosciuto
   rifiutato, coordinate fuori 0..1, file vecchi senza i nuovi campi.
 
+- **Controllo remoto via web (REMOTE)** (v0.12.0): cpp-httplib 0.70 (MIT,
+  solo header) in thread propri; la GUI pubblica lo stato JSON 5 volte al
+  secondo e applica nel suo timer i comandi messi in coda dal server (il
+  callback audio non è coinvolto). API: `GET /` pagina (web/remote.html,
+  incorporata dalla build come array di byte), `GET /api/info`,
+  `GET /api/state`, `POST /api/cmd` (oggetto o elenco fino a 64 comandi).
+  PIN nell'intestazione `X-ZL8-PIN`, blocco di 30 s dopo 5 errori. Indirizzi
+  locali con GetAdaptersAddresses/getifaddrs, hotspot riconosciuto
+  (192.168.137.1, 10.42.0.1), QR code con la libreria di Nayuki (MIT).
+  Test: comandi validi e rifiutati, configurazione, server HTTP reale su
+  127.0.0.1 (PIN, coda, richieste non valide, blocco, riavvio).
+
 ### Fase 11 – Test e ottimizzazione
 - Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità
   Windows/Linux, documentazione finale.

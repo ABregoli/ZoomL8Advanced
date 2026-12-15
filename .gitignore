@@ -19,6 +19,7 @@ DartConfiguration.tcl
 Testing/
 _deps/
 /zl8_audiofile_impl.c
+/zl8_remote_page.cpp
 *.vcxproj
 *.vcxproj.filters
 *.vcxproj.user

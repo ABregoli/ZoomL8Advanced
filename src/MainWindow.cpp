@@ -89,6 +89,7 @@ constexpr ScreenInfo kScreens[] = {
     {"SCENES", 9, "Scene all'interno di ogni brano (intro, strofa, ritornello...)."},
     {"SETLIST", 9, "Scalette, navigazione NEXT/PREVIOUS e precaricamento."},
     {"LIVE", 10, "Schermata semplificata per il concerto con pulsanti grandi."},
+    {"REMOTE", 12, "Controllo da telefono o tablet: pagina web servita dal PC (Wi-Fi o hotspot)."},
     {"SETTINGS", 2, "Dispositivi audio, frequenza di campionamento, buffer."},
 };
 static_assert(std::size(kScreens) == static_cast<size_t>(Screen::Count));
@@ -171,6 +172,7 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
                       : sc == Screen::Scenes    ? buildScenes(0, cy, W, ch)
                       : sc == Screen::Setlist   ? buildSetlist(0, cy, W, ch)
                       : sc == Screen::Live      ? buildLive(0, cy, W, ch)
+                      : sc == Screen::Remote    ? buildRemote(0, cy, W, ch)
                                                 : buildScreen(sc, 0, cy, W, ch);
     }
     tabs_->end();
@@ -207,6 +209,8 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
 MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
+    setShutdownStage("finestra: arresto del controllo remoto");
+    remote_.stop();  // nessun comando dal telefono durante la chiusura
     setShutdownStage("finestra: attesa della verifica aggiornamenti / git pull");
     if (updThread_.joinable()) updThread_.join();  // verifica o git pull in corso
     setShutdownStage("finestra: salvataggio profilo e stato");
@@ -792,6 +796,7 @@ void MainWindow::onTimer() {
     for (unsigned side = 0; side < 2 && masterMeter_; ++side) {
         auto m = engine_.readMasterMeter(side);
         masterMeter_->update(side, m.peak, m.rms, m.clip, dt);
+        remMaster_[side] = std::max(m.peak > 1e-6f ? 20.0f * std::log10(m.peak) : -90.0f, remMaster_[side] - 26.0f * dt);
         if (lvMeters_) lvMeters_->update(side, m.peak, m.rms, m.clip, dt);
         if (recMeters_ && recMeterIn_ + side < recMeters_->channels())
             recMeters_->update(recMeterIn_ + side, m.peak, m.rms, m.clip, dt);
@@ -810,6 +815,7 @@ void MainWindow::onTimer() {
         for (unsigned side = 0; side < 2; ++side) {
             if (b != monSel_ && !lvMeters_) continue;
             auto m = engine_.readMonitorMeter(b, side);
+            remMon_[b][side] = std::max(m.peak > 1e-6f ? 20.0f * std::log10(m.peak) : -90.0f, remMon_[b][side] - 26.0f * dt);
             if (b == monSel_) monMeter_->update(side, m.peak, m.rms, m.clip, dt);
             if (lvMeters_) lvMeters_->update(2 + b * 2 + side, m.peak, m.rms, m.clip, dt);
         }
@@ -823,6 +829,7 @@ void MainWindow::onTimer() {
     updateBacking();
     updateLive();
     updateUpdates();
+    updateRemote();
     updateDevicePopup();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Live)]) updateLiveScreen();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
@@ -3748,6 +3755,42 @@ int MainWindow::handle(int event) {
     return Fl_Double_Window::handle(event);
 }
 
+// Testi della schermata LIVE (usati anche dalla pagina del telefono):
+// 0 brano, 1 prossimo, 2 scena, 3 lettore, 4 click, 5 registrazione.
+std::array<std::string, 7> MainWindow::liveTexts() const {
+    std::array<std::string, 7> t;
+    const bool inList = songIdx_ >= 0 && songIdx_ < static_cast<int>(setlist_.songs.size()) && haveProfile_ &&
+                        cur_.name == setlist_.songs[static_cast<size_t>(songIdx_)];
+    t[0] = " " + (haveProfile_ ? (inList ? std::to_string(songIdx_ + 1) + ". " : std::string()) + cur_.name +
+                                     (cur_.locked ? "  [LOCK]" : "") + (dirty_ ? "  *" : "")
+                               : std::string("Nessun brano"));
+    const int n = songIdx_ + 1;
+    if (!setlist_.songs.empty() && n < static_cast<int>(setlist_.songs.size())) {
+        const auto& nm = setlist_.songs[static_cast<size_t>(n)];
+        t[1] = "  Prossimo: " + nm + (preload_.name == nm && preload_.ready ? "   (pronto)" : "");
+    } else {
+        t[1] = setlist_.songs.empty() ? "  Nessuna scaletta" : "  Fine della scaletta";
+    }
+    const bool hasScene = haveProfile_ && cur_.activeScene >= 0 && cur_.activeScene < static_cast<int>(cur_.scenes.size());
+    t[2] = " SCENA: " + (hasScene ? cur_.scenes[static_cast<size_t>(cur_.activeScene)].name : std::string("-"));
+    BackingPlayer& bp = engine_.backing().state() != BackingPlayer::State::Empty ? engine_.backing() : engine_.multitrack();
+    const auto st = bp.state();
+    const char* sn = st == BackingPlayer::State::Playing ? "PLAY" : st == BackingPlayer::State::Paused ? "PAUSA"
+                     : st == BackingPlayer::State::Stopped ? "STOP" : "NESSUNA BASE";
+    t[3] = std::string(" ") + sn + (st == BackingPlayer::State::Empty ? "" : "  " + clockText(bp.position()) + " / " +
+                                                                            clockText(bp.duration()));
+    char ck[96];
+    const auto& c = cfg_.click;
+    std::snprintf(ck, sizeof ck, " CLICK %s  %.1f BPM  %u/4", c.enabled ? "ON" : "OFF", c.bpm, c.beatsPerBar);
+    t[4] = ck;
+    if (c.enabled) {
+        const int beat = engine_.click().currentBeat();
+        if (beat >= 0) t[4] += "  [" + std::to_string(beat + 1) + "]";
+    }
+    t[5] = recording_ ? " REC  " + recTimeText_ : std::string(" REC: ferma");
+    return t;
+}
+
 void MainWindow::updateLiveScreen() {
     auto set = [&](size_t i, Fl_Box* b, const std::string& t) {
         if (lvText_[i] == t) return;
@@ -3755,38 +3798,13 @@ void MainWindow::updateLiveScreen() {
         b->label(lvText_[i].c_str());
         b->redraw();
     };
-    const bool inList = songIdx_ >= 0 && songIdx_ < static_cast<int>(setlist_.songs.size()) && haveProfile_ &&
-                        cur_.name == setlist_.songs[static_cast<size_t>(songIdx_)];
-    set(0, lvSong_, " " + (haveProfile_ ? (inList ? std::to_string(songIdx_ + 1) + ". " : std::string()) + cur_.name +
-                                             (cur_.locked ? "  [LOCK]" : "") + (dirty_ ? "  *" : "")
-                                       : std::string("Nessun brano")));
-    std::string next;
-    const int n = songIdx_ + 1;
-    if (!setlist_.songs.empty() && n < static_cast<int>(setlist_.songs.size())) {
-        const auto& nm = setlist_.songs[static_cast<size_t>(n)];
-        next = "  Prossimo: " + nm + (preload_.name == nm && preload_.ready ? "   (pronto)" : "");
-    } else {
-        next = setlist_.songs.empty() ? "  Nessuna scaletta" : "  Fine della scaletta";
-    }
-    set(1, lvNext_, next);
-    const bool hasScene = haveProfile_ && cur_.activeScene >= 0 && cur_.activeScene < static_cast<int>(cur_.scenes.size());
-    set(2, lvScene_, " SCENA: " + (hasScene ? cur_.scenes[static_cast<size_t>(cur_.activeScene)].name : std::string("-")));
-    BackingPlayer& bp = engine_.backing().state() != BackingPlayer::State::Empty ? engine_.backing() : engine_.multitrack();
-    const auto st = bp.state();
-    const char* sn = st == BackingPlayer::State::Playing ? "PLAY" : st == BackingPlayer::State::Paused ? "PAUSA"
-                     : st == BackingPlayer::State::Stopped ? "STOP" : "NESSUNA BASE";
-    set(3, lvPlayer_, std::string(" ") + sn + (st == BackingPlayer::State::Empty ? "" : "  " + clockText(bp.position()) + " / " +
-                                                                                       clockText(bp.duration())));
-    char ck[96];
-    const auto& c = cfg_.click;
-    std::snprintf(ck, sizeof ck, " CLICK %s  %.1f BPM  %u/4", c.enabled ? "ON" : "OFF", c.bpm, c.beatsPerBar);
-    std::string cks = ck;
-    if (c.enabled) {
-        const int beat = engine_.click().currentBeat();
-        if (beat >= 0) cks += "  [" + std::to_string(beat + 1) + "]";
-    }
-    set(4, lvClick_, cks);
-    set(5, lvRec_, recording_ ? " REC  " + recTimeText_ : std::string(" REC: ferma"));
+    const auto t = liveTexts();
+    set(0, lvSong_, t[0]);
+    set(1, lvNext_, t[1]);
+    set(2, lvScene_, t[2]);
+    set(3, lvPlayer_, t[3]);
+    set(4, lvClick_, t[4]);
+    set(5, lvRec_, t[5]);
     lvRec_->color(recording_ ? fl_rgb_color(150, 30, 30) : fl_rgb_color(26, 27, 30));
     std::string outs;
     for (unsigned b = 0; b < kMonitorBuses; ++b) {
@@ -4458,6 +4476,358 @@ void MainWindow::editChannelLabel(size_t gi) {
     if (wantStage && s.stageX < 0) placeOnStage(gi);
     refreshStageList();
     updateStage();
+}
+
+// ---------------------------------------------------------------------------
+// Controllo remoto da telefono (schermata REMOTE)
+// ---------------------------------------------------------------------------
+// Il server HTTP (RemoteServer) gira in thread propri: qui, nel timer della
+// GUI, si applicano i comandi ricevuti e si pubblica lo stato 5 volte al secondo.
+namespace {
+static_assert(kRemoteLiveActions.size() == 8, "azioni LIVE: stesso ordine di MainWindow::LiveAction");
+
+std::string shortAgent(const std::string& ua) {
+    for (const char* k : {"iPhone", "iPad", "Android", "Windows", "Macintosh", "Linux"})
+        if (ua.find(k) != std::string::npos) return std::string(k) == "Macintosh" ? "Mac" : k;
+    return "browser";
+}
+} // namespace
+
+Fl_Group* MainWindow::buildRemote(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Remote)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    for (auto& b : remMon_) b[0] = b[1] = -90.0f;
+    const int lx = x + 30, lw = 600;
+    int yy = y + 20;
+    sectionTitle(lx, yy, lw, "CONTROLLO DA TELEFONO O TABLET");
+    yy += 34;
+    remEnable_ = new Fl_Check_Button(lx + 150, yy, lw - 150, 26, "Avvia all'apertura del programma");
+    remEnable_->value(cfg_.remote.enabled);
+    yy += 36;
+    remPort_ = new Fl_Input(lx + 150, yy, 110, 28, "Porta");
+    remPort_->value(std::to_string(cfg_.remote.port).c_str());
+    remPort_->tooltip("1024..65535 (8080 di solito va bene)");
+    remPin_ = new Fl_Input(lx + 400, yy, 120, 28, "Codice PIN");
+    remPin_->value(cfg_.remote.pin.c_str());
+    remPin_->tooltip("Da 4 a 8 cifre, chiesto dal telefono al primo accesso. Vuoto = nessun codice (sconsigliato)");
+    yy += 42;
+    remStart_ = new Fl_Button(lx + 150, yy, 130, 32, "Avvia");
+    remStart_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (self->remote_.running()) self->stopRemote();
+        else self->startRemote();
+    }, this);
+    auto* save = new Fl_Button(lx + 290, yy, 100, 32, "Salva");
+    save->tooltip("Salva porta, PIN e avvio automatico in config/user.json");
+    save->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->readRemoteControls();
+        if (!self->remError_.empty()) {
+            self->setStatus(self->remError_);
+            return;
+        }
+        std::string err;
+        if (saveConfig(self->paths_.userConfig, self->cfg_, err)) self->setStatus("Impostazioni del controllo remoto salvate");
+        else self->setStatus("Errore nel salvataggio: " + err);
+    }, this);
+    yy += 44;
+    remStatus_ = new Fl_Box(lx, yy, lw, 44);
+    remStatus_->labelsize(14);
+    remStatus_->labelfont(FL_HELVETICA_BOLD);
+    remStatus_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+    yy += 54;
+
+    sectionTitle(lx, yy, lw, "INDIRIZZI DEL PC (da aprire sul telefono)");
+    auto* refresh = new Fl_Button(lx + lw - 100, yy - 2, 100, 26, "Aggiorna");
+    refresh->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshRemoteAddresses(); }, this);
+    yy += 30;
+    remAddr_ = new Fl_Hold_Browser(lx, yy, lw, 110);
+    remAddr_->textsize(14);
+    remAddr_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const int v = self->remAddr_->value();
+        if (v > 0 && static_cast<size_t>(v) <= self->remUrls_.size()) {
+            self->remUrlText_ = self->remUrls_[static_cast<size_t>(v) - 1];
+            self->remQr_->setText(self->remUrlText_);
+            self->remUrlBig_->label(self->remUrlText_.c_str());
+        }
+    }, this);
+    yy += 120;
+    sectionTitle(lx, yy, lw, "DISPOSITIVI COLLEGATI");
+    yy += 28;
+    remClients_ = new Fl_Box(lx, yy, lw, 48);
+    remClients_->labelsize(13);
+    remClients_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+    yy += 56;
+    auto* help = new Fl_Box(lx, yy, lw, std::max(60, y + h - yy - 10),
+                            "Come si usa\n"
+                            "1. Collega telefono e PC alla stessa rete: attiva l'hotspot del PC "
+                            "(Windows: Impostazioni > Rete e Internet > Hotspot mobile; Linux: hotspot Wi-Fi di "
+                            "NetworkManager) oppure usa lo stesso Wi-Fi.\n"
+                            "2. Scegli un PIN e premi Avvia. Windows può chiedere il permesso del firewall: "
+                            "consenti l'accesso sulle reti private.\n"
+                            "3. Inquadra il QR code con la fotocamera del telefono (o scrivi l'indirizzo nel browser).\n"
+                            "Dal telefono: fader, mute, solo e pan del MIXER, le mandate dei 4 MONITOR "
+                            "(ogni musicista regola il proprio ascolto) e i comandi della schermata LIVE.");
+    help->labelsize(13);
+    help->labelcolor(fl_rgb_color(185, 185, 185));
+    help->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+
+    // Destra: QR code grande e indirizzo.
+    const int rx = lx + lw + 40, rw = x + w - rx - 30;
+    sectionTitle(rx, y + 20, rw, "INQUADRA CON IL TELEFONO");
+    const int qs = std::max(160, std::min(rw, h - 140));
+    remQr_ = new QrView(rx + (rw - qs) / 2, y + 54, qs, qs);
+    remUrlBig_ = new Fl_Box(rx, y + 60 + qs, rw, 40);
+    remUrlBig_->labelsize(26);
+    remUrlBig_->labelfont(FL_COURIER_BOLD);
+    remUrlBig_->labelcolor(fl_rgb_color(240, 240, 240));
+    remUrlBig_->align(FL_ALIGN_INSIDE | FL_ALIGN_CENTER);
+    auto* spacer = new Fl_Box(rx, y + 110 + qs, rw, std::max(1, h - 120 - qs));
+    g->resizable(spacer);
+    g->end();
+
+    refreshRemoteAddresses();
+    if (cfg_.remote.enabled) startRemote();
+    else {
+        remStatusText_ = "Fermo. Premi Avvia per accendere il controllo da telefono.";
+        remStatus_->label(remStatusText_.c_str());
+    }
+    return g;
+}
+
+void MainWindow::readRemoteControls() {
+    remError_.clear();
+    cfg_.remote.enabled = remEnable_->value() != 0;
+    const std::string portText = remPort_->value();
+    const bool digits = !portText.empty() && portText.size() <= 5 &&
+                        std::all_of(portText.begin(), portText.end(), [](char c) { return c >= '0' && c <= '9'; });
+    const unsigned long port = digits ? std::stoul(portText) : 0;
+    if (port < 1024 || port > 65535) remError_ = "Porta non valida: usa un numero tra 1024 e 65535";
+    else cfg_.remote.port = static_cast<unsigned>(port);
+    const std::string pin = remPin_->value();
+    const bool pinDigits = std::all_of(pin.begin(), pin.end(), [](char c) { return c >= '0' && c <= '9'; });
+    if (!pin.empty() && (!pinDigits || pin.size() < 4 || pin.size() > 8)) remError_ = "PIN non valido: da 4 a 8 cifre (o vuoto)";
+    else if (remError_.empty()) cfg_.remote.pin = pin;
+}
+
+void MainWindow::startRemote() {
+    readRemoteControls();
+    if (remError_.empty()) {
+        std::string err;
+        if (!remote_.start("0.0.0.0", cfg_.remote.port, cfg_.remote.pin, err)) remError_ = "Server non avviato: " + err;
+    }
+    if (!remError_.empty()) {
+        remStatusText_ = remError_;
+        remStatus_->labelcolor(fl_rgb_color(235, 80, 70));
+    } else {
+        remStatusText_ = "ATTIVO sulla porta " + std::to_string(remote_.port()) +
+                         (cfg_.remote.pin.empty() ? "  -  nessun PIN: chiunque sulla rete può comandare il mixer"
+                                                  : "  -  protetto da PIN");
+        remStatus_->labelcolor(cfg_.remote.pin.empty() ? fl_rgb_color(245, 190, 60) : fl_rgb_color(90, 210, 110));
+        remote_.publishState(remoteStateJson());
+    }
+    remStatus_->label(remStatusText_.c_str());
+    remStatus_->redraw();
+    remStart_->label(remote_.running() ? "Ferma" : "Avvia");
+    remStart_->redraw();
+    refreshRemoteAddresses();
+}
+
+void MainWindow::stopRemote() {
+    remote_.stop();
+    remStatusText_ = "Fermo. Premi Avvia per accendere il controllo da telefono.";
+    remStatus_->labelcolor(fl_rgb_color(225, 225, 225));
+    remStatus_->label(remStatusText_.c_str());
+    remStatus_->redraw();
+    remStart_->label("Avvia");
+    remStart_->redraw();
+    remClientsText_.clear();
+    remClients_->label("");
+    remClients_->redraw();
+}
+
+void MainWindow::refreshRemoteAddresses() {
+    const unsigned port = remote_.running() ? remote_.port() : cfg_.remote.port;
+    const std::string keep = remUrlText_;
+    remUrls_.clear();
+    remAddr_->clear();
+    for (const auto& a : localIPv4Addresses()) {
+        const std::string url = "http://" + a.address + (port == 80 ? "" : ":" + std::to_string(port));
+        remUrls_.push_back(url);
+        remAddr_->add(("@." + url + "     " + a.interfaceName + (a.hotspot ? "   [HOTSPOT]" : "")).c_str());
+    }
+    if (remUrls_.empty()) remAddr_->add("@.Nessuna rete attiva: accendi l'hotspot o collega il Wi-Fi, poi Aggiorna");
+    // Si tiene l'indirizzo scelto prima, altrimenti il primo (l'hotspot, se c'è).
+    int sel = remUrls_.empty() ? 0 : 1;
+    for (size_t i = 0; i < remUrls_.size(); ++i)
+        if (remUrls_[i] == keep) sel = static_cast<int>(i) + 1;
+    remAddr_->value(sel);
+    remUrlText_ = sel > 0 ? remUrls_[static_cast<size_t>(sel) - 1] : std::string();
+    remQr_->setText(remUrlText_);
+    remUrlBig_->label(remUrlText_.c_str());
+    remUrlBig_->redraw();
+}
+
+void MainWindow::updateRemote() {
+    if (!remote_.running()) return;
+    bool changed = false;
+    if (!remBusy_) {
+        remBusy_ = true;  // LOAD o cambio brano possono aprire una conferma modale
+        for (const auto& c : remote_.takeCommands()) {
+            applyRemoteCommand(c);
+            changed = true;
+        }
+        remBusy_ = false;
+    }
+    if (changed || ++remTick_ % 6 == 0) remote_.publishState(remoteStateJson());
+    if (remTick_ % 30 == 0) {
+        const auto clients = remote_.recentClients(5.0);
+        std::string t;
+        for (const auto& c : clients) t += (t.empty() ? "" : "\n") + c.address + "   (" + shortAgent(c.agent) + ")";
+        if (t.empty()) t = "Nessuno (la pagina interroga il PC 4 volte al secondo mentre è aperta)";
+        if (t != remClientsText_) {
+            remClientsText_ = t;
+            remClients_->label(remClientsText_.c_str());
+            remClients_->redraw();
+        }
+    }
+}
+
+void MainWindow::applyRemoteCommand(const RemoteCommand& c) {
+    using T = RemoteCommand::Type;
+    const auto strip = static_cast<size_t>(std::max(c.strip, 0));
+    const bool stripOk = c.strip >= 0 && strip < mixer_.stripCount();
+    const bool busOk = c.bus >= 0 && c.bus < static_cast<int>(kMonitorBuses);
+    const auto bus = static_cast<unsigned>(std::max(c.bus, 0));
+    const float db = std::clamp(c.value, kFaderMinDb, kFaderMaxDb);
+    // Mandata: aggiorna anche la striscia di MONITOR se è il bus visibile.
+    auto syncSend = [&](size_t g) {
+        if (bus != monSel_) return;
+        const auto& sd = mixer_.monitorSend(bus, g);
+        for (auto& ui : monStrips_) {
+            if (ui.global != g) continue;
+            ui.fader->setDb(sd.levelDb);
+            ui.mute->value(sd.mute);
+            ui.fader->redraw();
+            ui.mute->redraw();
+        }
+    };
+    switch (c.type) {
+    case T::Fader:
+    case T::Pan:
+    case T::Mute:
+    case T::Solo: {
+        if (!stripOk) return;
+        auto& s = mixer_.strip(strip);
+        if (c.type == T::Fader) s.faderDb = db;
+        else if (c.type == T::Pan) s.pan = std::clamp(c.value, -1.0f, 1.0f);
+        else if (c.type == T::Mute) s.mute = c.on;
+        else s.solo = c.on;
+        syncStripUi(strip);  // strisce del MIXER, motore audio, mini mixer di STAGE
+        break;
+    }
+    case T::MasterFader:
+        mixer_.master().faderDb = db;
+        masterFader_->setDb(db);
+        masterFader_->redraw();
+        publishMixer();
+        break;
+    case T::MasterMute:
+        mixer_.master().mute = c.on;
+        masterMute_->value(c.on);
+        masterMute_->redraw();
+        publishMixer();
+        break;
+    case T::SendLevel:
+    case T::SendMute:
+        if (!busOk || !stripOk) return;
+        if (c.type == T::SendLevel) mixer_.monitorSend(bus, strip).levelDb = db;
+        else mixer_.monitorSend(bus, strip).mute = c.on;
+        syncSend(strip);
+        publishMonitors();
+        break;
+    case T::MonitorFader:
+    case T::MonitorMute:
+        if (!busOk) return;
+        if (c.type == T::MonitorFader) mixer_.monitor(bus).faderDb = db;
+        else mixer_.monitor(bus).mute = c.on;
+        if (bus == monSel_) refreshMonitorPanel();
+        publishMonitors();
+        break;
+    case T::Live:
+        if (c.action >= 0 && c.action < static_cast<int>(kRemoteLiveActions.size())) liveAction(c.action);
+        break;
+    }
+}
+
+std::string MainWindow::remoteStateJson() const {
+    using nlohmann::json;
+    // In double: arrotondati, senza le cifre spurie della conversione da float.
+    auto r1 = [](float v) { return std::round(static_cast<double>(v) * 10.0) / 10.0; };
+    auto r3 = [](float v) { return std::round(static_cast<double>(v) * 1000.0) / 1000.0; };
+    json strips = json::array();
+    for (size_t g = 0; g < mixer_.stripCount(); ++g) {
+        const auto& s = mixer_.strip(g);
+        const auto* type = findSourceType(s.source);
+        strips.push_back({{"id", g},
+                          {"name", s.name},
+                          {"label", s.label},
+                          {"source", s.source},
+                          {"sourceName", type ? type->name : ""},
+                          {"virtual", g >= mixer_.size()},
+                          {"db", r1(s.faderDb)},
+                          {"pos", r3(faderDbToPos(s.faderDb))},
+                          {"pan", r3(s.pan)},
+                          {"mute", s.mute},
+                          {"solo", s.solo},
+                          {"audible", mixer_.audible(g)},
+                          {"level", r1(g < stLevel_.size() ? stLevel_[g] : -90.0f)}});
+    }
+    json monitors = json::array();
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        const auto& m = mixer_.monitor(b);
+        json sends = json::array();
+        for (size_t g = 0; g < mixer_.stripCount(); ++g) {
+            const auto& sd = mixer_.monitorSend(b, g);
+            sends.push_back({{"db", r1(sd.levelDb)}, {"pos", r3(faderDbToPos(sd.levelDb))}, {"mute", sd.mute}});
+        }
+        monitors.push_back({{"name", m.name},
+                            {"db", r1(m.faderDb)},
+                            {"pos", r3(faderDbToPos(m.faderDb))},
+                            {"mute", m.mute},
+                            {"level", {r1(remMon_[b][0]), r1(remMon_[b][1])}},
+                            {"sends", std::move(sends)}});
+    }
+    const auto& ms = mixer_.master();
+    auto trim = [](std::string t) {
+        const auto a = t.find_first_not_of(' ');
+        return a == std::string::npos ? std::string() : t.substr(a);
+    };
+    const auto lt = liveTexts();
+    std::string scene = trim(lt[2]);
+    if (scene.rfind("SCENA: ", 0) == 0) scene = scene.substr(7);
+    const bool playing = engine_.backing().state() == BackingPlayer::State::Playing ||
+                         engine_.multitrack().state() == BackingPlayer::State::Playing;
+    const json j = {{"engine", engineStateName(engine_.status().state)},
+                    {"minDb", kFaderMinDb},
+                    {"maxDb", kFaderMaxDb},
+                    {"strips", std::move(strips)},
+                    {"master",
+                     {{"db", r1(ms.faderDb)},
+                      {"pos", r3(faderDbToPos(ms.faderDb))},
+                      {"mute", ms.mute},
+                      {"level", {r1(remMaster_[0]), r1(remMaster_[1])}}}},
+                    {"monitors", std::move(monitors)},
+                    {"live",
+                     {{"song", trim(lt[0])},
+                      {"next", trim(lt[1])},
+                      {"scene", scene == "-" ? std::string() : scene},
+                      {"player", trim(lt[3])},
+                      {"rec", recording_ ? trim(lt[5]) : std::string()},
+                      {"playing", playing}}}};
+    return j.dump();
 }
 
 } // namespace zl8::gui

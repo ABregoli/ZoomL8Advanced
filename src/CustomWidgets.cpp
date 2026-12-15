@@ -3,6 +3,8 @@
 // Fase 3 e 10: fader, manopole, LED, VU/peak meter derivati dalle classi FLTK.
 #include "GuiApp.h"
 
+#include <qrcodegen.hpp>
+
 #include <FL/Fl.H>
 
 #include <cstdio>
@@ -1186,6 +1188,51 @@ void SourceIconButton::draw() {
     fl_font(FL_HELVETICA, 10);
     fl_color(fl_rgb_color(210, 210, 210));
     fl_draw(label() ? label() : (tooltip() ? tooltip() : ""), x() + 1, y() + h() - 16, w() - 2, 14, FL_ALIGN_CENTER | FL_ALIGN_CLIP);
+}
+
+// ---------------------------------------------------------------------------
+// QR code (indirizzo della pagina per il telefono)
+// ---------------------------------------------------------------------------
+QrView::QrView(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) {}
+
+void QrView::setText(const std::string& text) {
+    if (text == text_) return;
+    text_ = text;
+    modules_.clear();
+    size_ = 0;
+    if (!text.empty()) {
+        try {
+            const auto qr = qrcodegen::QrCode::encodeText(text.c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+            size_ = qr.getSize();
+            modules_.resize(static_cast<size_t>(size_ * size_));
+            for (int yy = 0; yy < size_; ++yy)
+                for (int xx = 0; xx < size_; ++xx) modules_[static_cast<size_t>(yy * size_ + xx)] = qr.getModule(xx, yy);
+        } catch (const std::exception&) {  // testo troppo lungo: nessun codice
+            size_ = 0;
+            modules_.clear();
+        }
+    }
+    redraw();
+}
+
+void QrView::draw() {
+    fl_rectf(x(), y(), w(), h(), fl_rgb_color(32, 33, 36));
+    if (size_ <= 0) {
+        fl_font(FL_HELVETICA, 14);
+        fl_color(fl_rgb_color(140, 140, 140));
+        fl_draw("Nessun indirizzo di rete", x(), y(), w(), h(), FL_ALIGN_CENTER);
+        return;
+    }
+    // Margine di 4 moduli (zona di quiete), moduli interi per una lettura sicura.
+    const int total = size_ + 8;
+    const int cell = std::max(1, std::min(w(), h()) / total);
+    const int side = cell * total;
+    const int ox = x() + (w() - side) / 2, oy = y() + (h() - side) / 2;
+    fl_rectf(ox, oy, side, side, FL_WHITE);
+    fl_color(FL_BLACK);
+    for (int yy = 0; yy < size_; ++yy)
+        for (int xx = 0; xx < size_; ++xx)
+            if (modules_[static_cast<size_t>(yy * size_ + xx)]) fl_rectf(ox + (xx + 4) * cell, oy + (yy + 4) * cell, cell, cell);
 }
 
 // ---------------------------------------------------------------------------

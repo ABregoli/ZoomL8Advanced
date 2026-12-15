@@ -191,6 +191,28 @@ pubblico):
 Etichette, tipi e posizioni sono salvati in `config/mixer.json` e nei profili;
 cambiare scena non li modifica.
 
+### Controllo da telefono (REMOTE)
+
+Il programma può servire una pagina web per telefono o tablet: niente app da
+installare, basta il browser.
+
+1. Metti PC e telefono sulla stessa rete: accendi l'**hotspot** del PC
+   (Windows: *Impostazioni > Rete e Internet > Hotspot mobile*, indirizzo di
+   solito `192.168.137.1`; Linux: hotspot Wi-Fi di NetworkManager,
+   `10.42.0.1`) oppure collegali allo stesso Wi-Fi.
+2. Nella schermata **REMOTE** scegli un **PIN** (4-8 cifre) e premi **Avvia**.
+   Al primo avvio Windows chiede il permesso del firewall: consenti le reti
+   private.
+3. Inquadra il **QR code** con la fotocamera del telefono, o scrivi
+   l'indirizzo mostrato (es. `http://192.168.137.1:8080`), e inserisci il PIN.
+
+Dal telefono: fader, mute, solo e pan dei canali e del Master, le mandate dei
+4 MONITOR (ogni musicista può regolarsi il proprio ascolto) e i pulsanti della
+schermata LIVE. Lo stato si aggiorna 4 volte al secondo, con i livelli.
+Con **Salva** porta, PIN e "Avvia all'apertura" finiscono in `config/user.json`
+(sezione `remote`). Dopo 5 PIN errati un dispositivo resta bloccato per 30 s.
+La connessione è HTTP semplice (non cifrata): usala su una rete tua.
+
 ### Monitor ed EQ
 
 **MONITOR 1-4**: scegli il monitor in alto; ogni striscia è la mandata di un

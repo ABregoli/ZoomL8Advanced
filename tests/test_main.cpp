@@ -104,8 +104,8 @@ void operator delete[](void* p, std::align_val_t a) noexcept { countedFree(p, st
 void operator delete(void* p, std::size_t, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
 void operator delete[](void* p, std::size_t, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
 
-static int g_failures = 0;
-static int g_checks = 0;
+int g_failures = 0;  // usati anche da test_remote.cpp
+int g_checks = 0;
 
 #define CHECK(cond)                                                                 \
     do {                                                                            \
@@ -2797,6 +2797,9 @@ static void testChannelLabelsAndStage() {
     CHECK(old.channel(0).label.empty() && old.channel(0).source.empty() && old.channel(0).stageX < 0.0f);
 }
 
+void testRemoteCommands();
+void testRemoteServerHttp();
+
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
         zl8::AppConfig cfg;
@@ -2822,6 +2825,8 @@ int main(int argc, char** argv) {
     testGainsAndPan();
     testMixerModel();
     testChannelLabelsAndStage();
+    testRemoteCommands();
+    testRemoteServerHttp();
     testTripleBuffer();
     testEngineMixing();
     testSpectrumCore();
