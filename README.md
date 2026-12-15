@@ -339,10 +339,26 @@ con cui è stato compilato il programma con lo stesso branch su GitHub (se il
 branch non c'è più, con `main`) e la versione con l'ultima release, e mostra
 l'elenco delle novità. Con **Controlla all'avvio** la verifica parte da sola
 pochi secondi dopo l'apertura e avvisa nella barra di stato solo se c'è
-qualcosa di nuovo. **Scarica (git pull)** aggiorna i sorgenti nella cartella
-del progetto (solo avanzamento rapido: se ci sono modifiche locali che vanno
-in conflitto, git si ferma e il messaggio lo dice); poi bisogna **ricompilare e
-riavviare** il programma, che non può sostituirsi da solo mentre è in uso.
+qualcosa di nuovo.
+
+**Aggiorna** fa tutto da solo, su Windows e su Linux:
+
+1. `git pull --ff-only` nella cartella dei sorgenti (se ci sono modifiche
+   locali in conflitto git si ferma e il messaggio lo dice);
+2. `cmake --build <cartella di compilazione> --target ZoomL8Advanced`, a
+   bassa priorità, così l'audio continua. Su Windows l'eseguibile in uso viene
+   rinominato in `ZoomL8Advanced.exe.old` (Windows non lo lascia sovrascrivere)
+   e ripristinato se la compilazione fallisce; il `.old` si cancella al
+   riavvio successivo. Un programma installato su Linux con `install.sh`
+   viene anche reinstallato nella stessa cartella (es. `~/.local`);
+3. alla fine chiede **Riavvia ora / Più tardi**. Con una registrazione in
+   corso il riavvio è rimandato.
+
+Con **e installa da solo** (attivo di serie) la verifica all'avvio, se trova
+novità su GitHub, scarica e compila senza chiedere; il riavvio resta sempre
+una scelta tua. L'uscita di git e CMake finisce in `config/aggiornamento.log`.
+Il programma usa lo stesso CMake e la stessa configurazione (Debug/Release)
+con cui è stato compilato: la cartella di compilazione deve esistere ancora.
 Servono Internet, `git` e `curl` (incluso in Windows 10/11). Commit e branch
 vengono letti a ogni compilazione da `cmake/GitInfo.cmake`.
 

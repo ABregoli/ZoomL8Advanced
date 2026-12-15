@@ -422,6 +422,18 @@ CMake aggiornato, istruzioni, test e documentazione.
   Test: comandi validi e rifiutati, configurazione, server HTTP reale su
   127.0.0.1 (PIN, coda, richieste non valide, blocco, riavvio).
 
+- **Aggiornamento automatico con compilazione** (v0.13.0): dopo il git pull
+  `rebuildProgram` esegue `cmake --build ZL8_BINARY_DIR --target
+  ZoomL8Advanced [--config ZL8_BUILD_CONFIG]` con lo stesso `cmake`
+  (ZL8_CMAKE_COMMAND) a bassa priorità (BELOW_NORMAL / nice 10). Windows:
+  l'exe in uso viene rinominato in .old prima del link (ripristinato se la
+  build fallisce, cancellato all'avvio). Exe installato fuori dalla build:
+  `cmake --install --prefix <prefisso dell'exe> --component ZoomL8Advanced`.
+  Riavvio con `launchDetached` alla fine di main (audio e server già chiusi).
+  `updates.autoInstall`: dopo la verifica d'avvio con commit nuovi. Test:
+  progetto CMake di prova (stesso generatore) compilato, ricompilato, errore
+  di compilazione con exe conservato, reinstallazione in un prefisso.
+
 ### Fase 11 – Test e ottimizzazione
 - Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità
   Windows/Linux, documentazione finale.

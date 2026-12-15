@@ -219,7 +219,8 @@ std::wstring quoteArg(const std::wstring& a) {
 }
 } // namespace
 
-bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error) {
+bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error,
+                bool lowPriority) {
     output.clear();
     exitCode = -1;
     if (args.empty()) {
@@ -244,7 +245,8 @@ bool runProgram(const std::vector<std::string>& args, std::string& output, int& 
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> buf(cmd.begin(), cmd.end());
     buf.push_back(L'\0');
-    const BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    const DWORD flags = CREATE_NO_WINDOW | (lowPriority ? BELOW_NORMAL_PRIORITY_CLASS : 0);
+    const BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &si, &pi);
     CloseHandle(wr);
     if (!ok) {
         CloseHandle(rd);
@@ -264,7 +266,8 @@ bool runProgram(const std::vector<std::string>& args, std::string& output, int& 
     return true;
 }
 #else
-bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error) {
+bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error,
+                bool lowPriority) {
     output.clear();
     exitCode = -1;
     if (args.empty()) {
@@ -293,6 +296,7 @@ bool runProgram(const std::vector<std::string>& args, std::string& output, int& 
         dup2(fd[1], STDERR_FILENO);
         const int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) dup2(devnull, STDIN_FILENO);
+        if (lowPriority) (void)!nice(10);  // la compilazione non deve togliere CPU all'audio
         execvp(argv[0], argv.data());
         const char c = 1;
         (void)!write(failPipe[1], &c, 1);
@@ -499,6 +503,171 @@ bool pullSources(const std::string& sourceDir, std::string& output, std::string&
         return false;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Ricompilazione e riavvio dopo un aggiornamento
+// ---------------------------------------------------------------------------
+std::filesystem::path currentExecutable() {
+#ifdef _WIN32
+    std::wstring buf(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0 || n >= buf.size()) return {};
+    buf.resize(n);
+    return std::filesystem::path(buf);
+#else
+    std::error_code ec;
+    auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? std::filesystem::path() : p;
+#endif
+}
+
+std::filesystem::path oldExecutablePath(const std::filesystem::path& exe) {
+    auto p = exe;
+    p += ".old";
+    return p;
+}
+
+void removeOldExecutable(const std::filesystem::path& exe) {
+    if (exe.empty()) return;
+    std::error_code ec;
+    std::filesystem::remove(oldExecutablePath(exe), ec);  // ancora in uso: si riprova al prossimo avvio
+}
+
+namespace {
+// true se 'p' sta dentro 'dir' (percorsi resi assoluti e normalizzati).
+bool isInside(const std::filesystem::path& p, const std::filesystem::path& dir) {
+    std::error_code ec;
+    const auto a = std::filesystem::weakly_canonical(p, ec);
+    const auto b = std::filesystem::weakly_canonical(dir, ec);
+    const auto rel = a.lexically_relative(b);
+    return !rel.empty() && *rel.begin() != "..";
+}
+
+std::string lastLines(const std::string& text, size_t n) {
+    size_t pos = text.size();
+    while (pos > 0 && (text[pos - 1] == '\n' || text[pos - 1] == '\r')) --pos;
+    size_t start = pos;
+    for (size_t k = 0; k < n && start > 0; ++k) {
+        start = text.rfind('\n', start - 1);
+        if (start == std::string::npos) {
+            start = 0;
+            break;
+        }
+    }
+    return text.substr(start, pos - start);
+}
+} // namespace
+
+std::vector<std::string> rebuildCommand(const BuildInfo& b) {
+    std::vector<std::string> args = {b.cmakeCommand.empty() ? std::string("cmake") : b.cmakeCommand, "--build",
+                                     b.binaryDir, "--target", "ZoomL8Advanced", "--parallel"};
+    if (!b.buildConfig.empty()) {
+        args.push_back("--config");
+        args.push_back(b.buildConfig);
+    }
+    return args;
+}
+
+bool rebuildProgram(const BuildInfo& b, const std::filesystem::path& exe, std::string& output, std::string& error) {
+    namespace fs = std::filesystem;
+    output.clear();
+    std::error_code ec;
+    if (b.binaryDir.empty() || !fs::exists(fs::path(b.binaryDir) / "CMakeCache.txt", ec)) {
+        error = "cartella di compilazione non trovata (" + b.binaryDir + "): compila a mano con CMake";
+        return false;
+    }
+    auto cmd = rebuildCommand(b);
+    if (!b.cmakeCommand.empty() && !fs::exists(b.cmakeCommand, ec)) cmd[0] = "cmake";  // CMake spostato: quello del PATH
+    const bool inBuild = !exe.empty() && isInside(exe, b.binaryDir);
+#ifdef _WIN32
+    // Windows non sovrascrive un .exe in esecuzione ma lo lascia rinominare:
+    // il programma in uso diventa .old e il linker scrive quello nuovo.
+    const fs::path old = oldExecutablePath(exe);
+    bool renamed = false;
+    if (inBuild && fs::exists(exe, ec)) {
+        fs::remove(old, ec);
+        fs::rename(exe, old, ec);
+        if (ec) {
+            error = "impossibile rinominare " + exe.string() + ": " + ec.message();
+            return false;
+        }
+        renamed = true;
+    }
+#endif
+    int code = -1;
+    std::string out;
+    const bool started = runProgram(cmd, out, code, error, true);
+    output += out;
+    if (!started || code != 0) {
+#ifdef _WIN32
+        if (renamed && !fs::exists(exe, ec)) fs::rename(old, exe, ec);  // si torna al programma di prima
+#endif
+        if (started) error = "compilazione non riuscita:\n" + lastLines(out, 12);
+        return false;
+    }
+    if (!inBuild && !exe.empty()) {
+        // Programma installato (cmake --install): si reinstalla nella stessa
+        // cartella, es. ~/.local/bin/ZoomL8Advanced -> prefisso ~/.local.
+        const fs::path prefix = exe.parent_path().filename() == "bin" ? exe.parent_path().parent_path() : exe.parent_path();
+        std::vector<std::string> inst = {cmd[0], "--install", b.binaryDir, "--prefix", prefix.string(), "--component",
+                                         "ZoomL8Advanced"};
+        if (!b.buildConfig.empty()) {
+            inst.push_back("--config");
+            inst.push_back(b.buildConfig);
+        }
+        const bool ok = runProgram(inst, out, code, error, true);
+        output += "\n" + out;
+        if (!ok || code != 0) {
+            if (ok) error = "installazione in " + prefix.string() + " non riuscita (permessi? per /usr/local serve: sudo cmake --install " +
+                            b.binaryDir + "):\n" + lastLines(out, 6);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool launchDetached(const std::filesystem::path& exe, std::string& error) {
+    if (exe.empty()) {
+        error = "percorso del programma sconosciuto";
+        return false;
+    }
+#ifdef _WIN32
+    std::wstring cmd = quoteArg(exe.wstring());
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const std::wstring dir = exe.parent_path().wstring();
+    if (!CreateProcessW(exe.wstring().c_str(), buf.data(), nullptr, nullptr, FALSE,
+                        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr, dir.c_str(), &si, &pi)) {
+        error = "impossibile avviare " + exe.string();
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+#else
+    // Doppio fork: il nuovo programma non resta figlio di quello che si chiude.
+    const pid_t pid = fork();
+    if (pid < 0) {
+        error = std::string("fork: ") + std::strerror(errno);
+        return false;
+    }
+    if (pid == 0) {
+        setsid();
+        if (fork() != 0) _exit(0);
+        const std::string path = exe.string();
+        if (chdir(exe.parent_path().c_str()) != 0) {}
+        char* argv[] = {const_cast<char*>(path.c_str()), nullptr};
+        execv(path.c_str(), argv);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return true;
+#endif
 }
 
 } // namespace zl8

@@ -2799,6 +2799,7 @@ static void testChannelLabelsAndStage() {
 
 void testRemoteCommands();
 void testRemoteServerHttp();
+void testRebuildProgram();
 
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
@@ -2827,6 +2828,7 @@ int main(int argc, char** argv) {
     testChannelLabelsAndStage();
     testRemoteCommands();
     testRemoteServerHttp();
+    testRebuildProgram();
     testTripleBuffer();
     testEngineMixing();
     testSpectrumCore();

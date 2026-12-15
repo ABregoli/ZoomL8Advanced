@@ -3838,6 +3838,9 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
     build_.branch = ZL8_GIT_BRANCH;
     build_.localChanges = ZL8_GIT_DIRTY != 0;
     build_.sourceDir = ZL8_SOURCE_DIR;
+    build_.binaryDir = ZL8_BINARY_DIR;
+    build_.buildConfig = ZL8_BUILD_CONFIG;
+    build_.cmakeCommand = ZL8_CMAKE_COMMAND;
     sectionTitle(x, y - 30, w, "AGGIORNAMENTI");
     updBuild_ = new Fl_Box(x, y, w, 48);
     updBuild_->labelsize(13);
@@ -3850,9 +3853,13 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
     updBuild_->label(updBuildText_.c_str());
     updCheck_ = new Fl_Button(x, y + 54, 150, 32, "Verifica ora");
     updCheck_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startUpdateCheck(false); }, this);
-    updPull_ = new Fl_Button(x + 156, y + 54, 170, 32, "Scarica (git pull)");
-    updPull_->tooltip("Scarica i nuovi sorgenti nella cartella del progetto; poi va ricompilato");
-    updPull_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startPull(); }, this);
+    updPull_ = new Fl_Button(x + 156, y + 54, 170, 32, "Aggiorna");
+    updPull_->tooltip("Scarica i nuovi sorgenti (git pull), ricompila il programma e propone il riavvio");
+    updPull_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        if (s->updBuilt_) s->offerRestart();
+        else s->startInstall(false);
+    }, this);
     updOpen_ = new Fl_Button(x + 332, y + 54, std::max(90, w - 332), 32, "Apri GitHub");
     updOpen_->callback([](Fl_Widget*, void* d) {
         auto* s = static_cast<MainWindow*>(d);
@@ -3861,11 +3868,22 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
         char msg[256] = "";
         if (!fl_open_uri(url.c_str(), msg, sizeof msg)) s->setStatus("Impossibile aprire il browser: " + std::string(msg));
     }, this);
-    updAuto_ = new Fl_Check_Button(x, y + 92, w, 26, "Controlla all'avvio");
+    updAuto_ = new Fl_Check_Button(x, y + 92, 160, 26, "Controlla all'avvio");
     updAuto_->value(cfg_.updates.checkAtStartup);
     updAuto_->callback([](Fl_Widget*, void* d) {
         auto* s = static_cast<MainWindow*>(d);
         s->cfg_.updates.checkAtStartup = s->updAuto_->value() != 0;
+        std::string err;
+        if (!saveConfig(s->paths_.userConfig, s->cfg_, err)) s->setStatus("Impostazione non salvata: " + err);
+        s->refreshUpdatePanel();
+    }, this);
+    updAutoInstall_ = new Fl_Check_Button(x + 166, y + 92, w - 166, 26, "e installa da solo");
+    updAutoInstall_->value(cfg_.updates.autoInstall);
+    updAutoInstall_->tooltip("All'avvio, se su GitHub c'è una versione nuova: git pull e compilazione a bassa priorità.\n"
+                             "Il riavvio non è mai automatico: il programma lo chiede.");
+    updAutoInstall_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        s->cfg_.updates.autoInstall = s->updAutoInstall_->value() != 0;
         std::string err;
         if (!saveConfig(s->paths_.userConfig, s->cfg_, err)) s->setStatus("Impostazione non salvata: " + err);
     }, this);
@@ -3898,28 +3916,76 @@ void MainWindow::startUpdateCheck(bool quiet) {
     });
 }
 
-void MainWindow::startPull() {
+void MainWindow::startInstall(bool automatic) {
     if (updJob_ != UpdJob::None) return;
     std::error_code ec;
     if (build_.sourceDir.empty() || !std::filesystem::exists(std::filesystem::path(build_.sourceDir) / ".git", ec)) {
         setStatus("La cartella dei sorgenti non è un repository git: scarica l'aggiornamento da GitHub");
         return;
     }
-    if (fl_choice("Scaricare i nuovi sorgenti con \"git pull\" in\n%s ?\n\n"
-                  "Il programma in uso non cambia: dopo bisogna ricompilare e riavviare.",
-                  "Annulla", "Scarica", nullptr, build_.sourceDir.c_str()) != 1)
-        return;
-    updJob_ = UpdJob::Pull;
+    if (!automatic) {
+        fl_message_title("Aggiornamento");
+        if (fl_choice("Aggiornare ZOOM L-8 ADVANCED?\n\n"
+                      "1. git pull in %s\n"
+                      "2. compilazione (alcuni minuti, a bassa priorità: l'audio continua)\n"
+                      "3. alla fine il programma chiede se riavviarsi",
+                      "Annulla", "Aggiorna", nullptr, build_.sourceDir.c_str()) != 1)
+            return;
+    }
+    updJob_ = UpdJob::Install;
+    updAutomatic_ = automatic;
     updDone_ = false;
-    updStatusText_ = "Download dei sorgenti in corso...";
+    updPhase_ = 0;
+    updPhaseShown_ = -1;
     refreshUpdatePanel();
-    const std::string dir = build_.sourceDir;
-    updThread_ = std::thread([this, dir] {
-        std::string out, err;
-        updPullOk_ = pullSources(dir, out, err);
-        updPullText_ = updPullOk_ ? out : err;
+    const BuildInfo b = build_;
+    const auto exe = currentExecutable();
+    updThread_ = std::thread([this, b, exe] {
+        std::string out, err, log;
+        bool ok = pullSources(b.sourceDir, out, err);
+        log = "$ git pull --ff-only\n" + out + (ok ? "" : "\n" + err) + "\n";
+        if (ok) {
+            updPhase_ = 1;
+            std::string cmd;
+            for (const auto& a : rebuildCommand(b)) cmd += (cmd.empty() ? "" : " ") + a;
+            ok = rebuildProgram(b, exe, out, err);
+            log += "\n$ " + cmd + "\n" + out + (ok ? "" : "\n" + err) + "\n";
+        }
+        updPullOk_ = ok;
+        updPullText_ = ok ? std::string() : err;
+        updLog_ = log;
         updDone_ = true;
     });
+}
+
+void MainWindow::offerRestart() {
+    fl_message_title("Aggiornamento pronto");
+    if (recording_) {
+        fl_message("Aggiornamento compilato.\n\nRegistrazione in corso: il programma si riavvierà quando lo chiederai "
+                   "(pulsante \"Riavvia\" in SETTINGS) o alla prossima apertura.");
+        return;
+    }
+    if (fl_choice("Aggiornamento compilato.\n\nRiavviare ora ZOOM L-8 ADVANCED con la nuova versione?\n"
+                  "(L'audio si ferma per qualche secondo.)",
+                  "Più tardi", "Riavvia ora", nullptr) == 1)
+        closeForRestart();
+}
+
+void MainWindow::closeForRestart() {
+    if (recording_) {
+        setStatus("Registrazione in corso: riavvio rimandato");
+        return;
+    }
+    if (haveProfile_ && dirty_ && !cur_.locked && !cfg_.live.autosave) {
+        fl_message_title("Riavvio");
+        const int c = fl_choice("Il profilo \"%s\" ha modifiche non salvate.\n\nSalvarle prima del riavvio?", "Annulla",
+                                "Salva e riavvia", "Riavvia senza salvare", cur_.name.c_str());
+        if (c == 0) return;
+        if (c == 1 && !saveProfile(true)) return;
+        if (c == 2) dirty_ = false;
+    }
+    restartRequested_ = true;
+    while (Fl_Window* w = Fl::first_window()) w->hide();
 }
 
 // Thread GUI, a ogni tick.
@@ -3929,26 +3995,49 @@ void MainWindow::updateUpdates() {
         updStartupDone_ = true;
         startUpdateCheck(true);
     }
+    if (updJob_ == UpdJob::Install && updPhase_.load() != updPhaseShown_) {
+        updPhaseShown_ = updPhase_.load();
+        updStatusText_ = updPhaseShown_ == 0 ? "1/2  Download dei sorgenti (git pull)..."
+                                             : "2/2  Compilazione in corso (alcuni minuti, a bassa priorità)...";
+        refreshUpdatePanel();
+    }
     if (updJob_ == UpdJob::None || !updDone_.exchange(false)) return;
     if (updThread_.joinable()) updThread_.join();
     const auto job = updJob_;
     updJob_ = UpdJob::None;
-    if (job == UpdJob::Pull) {
+    if (job == UpdJob::Install) {
+        // Registro completo per capire un errore di compilazione.
+        const auto logFile = paths_.root / "config" / "aggiornamento.log";
+        if (std::ofstream f{logFile, std::ios::binary | std::ios::app})
+            f << "==== " << localTimeIso() << (updAutomatic_ ? " (automatico)" : "") << "\n" << updLog_ << "\n";
         std::string t = updPullText_;
         while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
-        if (t.size() > 400) t = t.substr(0, 400) + "...";
-        updStatusText_ = updPullOk_ ? "Sorgenti aggiornati. Ricompila (Visual Studio: Compila > Compila soluzione, "
-                                      "oppure cmake --build) e riavvia il programma.\n\n" + t
-                                    : "Aggiornamento non riuscito: " + t;
-        setStatus(updPullOk_ ? "Sorgenti aggiornati: ricompila e riavvia" : "git pull non riuscito");
-    } else {
-        updHaveInfo_ = true;
-        updStatusText_.clear();
-        // All'avvio si avvisa solo se c'è qualcosa di nuovo.
-        if (job == UpdJob::Check || updInfo_.available)
-            setStatus(updInfo_.available ? "Aggiornamento disponibile: " + updInfo_.summary + " (vedi SETTINGS)" : updInfo_.summary);
+        if (t.size() > 700) t = "..." + t.substr(t.size() - 700);
+        if (updPullOk_) {
+            updBuilt_ = true;
+            updStatusText_ = "Aggiornamento compilato: riavvia il programma per usare la nuova versione.";
+            setStatus("Aggiornamento compilato: riavvia per usarlo");
+        } else {
+            updStatusText_ = "Aggiornamento non riuscito: " + t + "\n\nDettagli: " + logFile.string();
+            setStatus("Aggiornamento non riuscito (vedi SETTINGS)");
+        }
+        refreshUpdatePanel();
+        if (updPullOk_) offerRestart();
+        return;
     }
+    updHaveInfo_ = true;
+    updStatusText_.clear();
+    // All'avvio si avvisa solo se c'è qualcosa di nuovo.
+    if (job == UpdJob::Check || updInfo_.available)
+        setStatus(updInfo_.available ? "Aggiornamento disponibile: " + updInfo_.summary + " (vedi SETTINGS)" : updInfo_.summary);
     refreshUpdatePanel();
+    // Installazione automatica: solo dopo la verifica d'avvio, con modifiche
+    // davvero nuove su GitHub, sorgenti git e nessuna registrazione in corso.
+    if (job == UpdJob::QuietCheck && cfg_.updates.autoInstall && updInfo_.available && updInfo_.aheadBy > 0 && !recording_ &&
+        !build_.sourceDir.empty()) {
+        setStatus("Aggiornamento automatico: download e compilazione in corso...");
+        startInstall(true);
+    }
 }
 
 void MainWindow::refreshUpdatePanel() {
@@ -3965,7 +4054,7 @@ void MainWindow::refreshUpdatePanel() {
             for (size_t i = 0; i < u.commits.size() && i < 8; ++i) t += "\n- " + u.commits[i];
             if (u.commits.size() > 8) t += "\n  (e altre " + std::to_string(u.commits.size() - 8) + ")";
         }
-        if (u.available) t += "\n\n\"Scarica\" aggiorna i sorgenti (git pull); poi ricompila e riavvia.";
+        if (u.available) t += "\n\n\"Aggiorna\" scarica i sorgenti, ricompila e propone il riavvio.";
     } else {
         t = "Confronta la versione compilata con GitHub (serve Internet e curl,\n"
             "incluso in Windows 10/11).";
@@ -3975,7 +4064,10 @@ void MainWindow::refreshUpdatePanel() {
     const bool busy = updJob_ != UpdJob::None;
     if (busy) updCheck_->deactivate();
     else updCheck_->activate();
-    if (!busy && updHaveInfo_ && updInfo_.available && !build_.sourceDir.empty()) updPull_->activate();
+    // "Aggiorna" anche senza verifica: un git pull senza novità ricompila comunque
+    // (sorgenti scaricati in precedenza ma non compilati).
+    updPull_->label(updBuilt_ ? "Riavvia" : "Aggiorna");
+    if (!busy && !build_.sourceDir.empty()) updPull_->activate();
     else updPull_->deactivate();
     if (auto* p = updResult_->parent()) p->redraw();
 }

@@ -247,6 +247,7 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
     }
     if (auto it = j.find("updates"); it != j.end() && it->is_object()) {
         readField(*it, "checkAtStartup", cfg.updates.checkAtStartup, r.warnings, "updates");
+        readField(*it, "autoInstall", cfg.updates.autoInstall, r.warnings, "updates");
         readField(*it, "repository", cfg.updates.repository, r.warnings, "updates");
     }
     if (auto it = j.find("remote"); it != j.end() && it->is_object()) {
@@ -321,7 +322,10 @@ std::string configToJson(const AppConfig& cfg) {
           {"levelDb", cfg.click.levelDb},
           {"followPlayer", cfg.click.followPlayer},
           {"offsetSec", cfg.click.offsetSec}}},
-        {"updates", {{"checkAtStartup", cfg.updates.checkAtStartup}, {"repository", cfg.updates.repository}}},
+        {"updates",
+         {{"checkAtStartup", cfg.updates.checkAtStartup},
+          {"autoInstall", cfg.updates.autoInstall},
+          {"repository", cfg.updates.repository}}},
         {"remote", {{"enabled", cfg.remote.enabled}, {"port", cfg.remote.port}, {"pin", cfg.remote.pin}}},
         {"live",
          {{"transitionMs", cfg.live.transitionMs},

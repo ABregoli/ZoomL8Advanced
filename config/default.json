@@ -49,6 +49,7 @@
   },
   "updates": {
     "checkAtStartup": true,
+    "autoInstall": true,
     "repository": ""
   },
   "remote": {

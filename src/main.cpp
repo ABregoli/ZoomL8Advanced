@@ -110,6 +110,10 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // Eseguibile della versione precedente lasciato da un aggiornamento (Windows).
+    const fs::path exePath = zl8::currentExecutable();
+    zl8::removeOldExecutable(exePath);
+
     // 2. Motore audio (indipendente dalla GUI) e interfaccia grafica.
     zl8::AudioEngine engine;
     zl8::gui::applyL8Theme();
@@ -172,8 +176,15 @@ int main(int argc, char** argv) {
         }
         std::_Exit(0);
     }).detach();
+    const bool restart = win->restartRequested();
     delete win;   // ferma il timer della GUI prima del motore
     engine.stop();
     cleanupDone = true;
+    // Aggiornamento compilato e riavvio chiesto: parte la nuova versione
+    // (audio e server già chiusi, quindi dispositivo e porta sono liberi).
+    if (restart) {
+        std::string why;
+        if (!zl8::launchDetached(exePath, why)) std::cerr << "Riavvio non riuscito: " << why << "\n";
+    }
     return rc;
 }

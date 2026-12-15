@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.12.0
+    VERSION 0.13.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -308,7 +308,11 @@ add_custom_target(zl8_gitinfo
     COMMENT "Commit dei sorgenti per la verifica degli aggiornamenti")
 add_dependencies(ZoomL8Advanced zl8_gitinfo)
 target_include_directories(ZoomL8Advanced PRIVATE ${ZL8_GENERATED_DIR})
-target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    # Per ricompilarsi dopo un aggiornamento (SETTINGS > AGGIORNAMENTI).
+    ZL8_BINARY_DIR="${CMAKE_BINARY_DIR}"
+    ZL8_BUILD_CONFIG="$<CONFIG>"
+    ZL8_CMAKE_COMMAND="${CMAKE_COMMAND}")
 
 # Copia config/ e le cartelle dati accanto all'eseguibile.
 add_custom_command(TARGET ZoomL8Advanced POST_BUILD
@@ -325,14 +329,18 @@ target_link_libraries(zl8_diag PRIVATE zl8_core)
 # --- Test ---------------------------------------------------------------------
 if(ZL8_BUILD_TESTS)
     enable_testing()
-    add_executable(zl8_tests tests/test_main.cpp tests/test_remote.cpp)
+    add_executable(zl8_tests tests/test_main.cpp tests/test_remote.cpp tests/test_update.cpp)
     target_link_libraries(zl8_tests PRIVATE zl8_core zl8_audiofile Threads::Threads)
     # Il test del controllo remoto usa il client HTTP di cpp-httplib.
     target_include_directories(zl8_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
     if(WIN32)
         target_link_libraries(zl8_tests PRIVATE ws2_32)
     endif()
-    target_compile_definitions(zl8_tests PRIVATE ZL8_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    target_compile_definitions(zl8_tests PRIVATE ZL8_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
+        # Test della ricompilazione automatica: stesso CMake e generatore della build.
+        ZL8_TEST_CMAKE="${CMAKE_COMMAND}"
+        ZL8_TEST_GENERATOR="${CMAKE_GENERATOR}"
+        ZL8_TEST_GENERATOR_PLATFORM="${CMAKE_GENERATOR_PLATFORM}")
     add_test(NAME core_tests COMMAND zl8_tests)
     add_test(NAME diag_demo
              COMMAND zl8_diag --demo --seconds 1 --latency 1 1

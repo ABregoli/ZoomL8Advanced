@@ -118,6 +118,7 @@ struct LiveSettings {
 // Verifica degli aggiornamenti su GitHub.
 struct UpdateSettings {
     bool checkAtStartup = true;
+    bool autoInstall = true;  // all'avvio: scarica, ricompila e propone il riavvio
     std::string repository;  // "proprietario/nome"; vuoto = quello da cui è stato compilato (git origin)
 };
 
@@ -305,6 +306,9 @@ struct BuildInfo {
     std::string branch;       // branch compilato ("" se ignoto)
     bool localChanges = false; // sorgenti modificati rispetto al commit
     std::string sourceDir;    // cartella dei sorgenti (per git pull)
+    std::string binaryDir;    // cartella di compilazione CMake (per ricompilare)
+    std::string buildConfig;  // Debug, Release... ("" con i generatori a configurazione singola)
+    std::string cmakeCommand; // cmake usato per configurare
 };
 
 struct UpdateInfo {
@@ -323,7 +327,9 @@ struct UpdateInfo {
 
 // Esegue un programma (senza shell) e ne raccoglie stdout e stderr.
 // Su Windows nessuna finestra di console. false se non può partire.
-bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error);
+// lowPriority: priorità bassa (compilazione mentre l'audio gira).
+bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error,
+                bool lowPriority = false);
 // GET HTTPS con curl (incluso in Windows 10/11 e nelle distribuzioni Linux).
 bool httpGet(const std::string& url, std::string& body, int& httpStatus, std::string& error);
 // Confronto di versioni "1.2.3" (prefisso v ammesso): <0, 0, >0.
@@ -340,6 +346,20 @@ void setShutdownStage(const char* stage);
 const char* shutdownStage();
 // git pull --ff-only nella cartella dei sorgenti.
 bool pullSources(const std::string& sourceDir, std::string& output, std::string& error);
+
+// Aggiornamento completo: dopo git pull si ricompila il programma con
+// "cmake --build <binaryDir> --target ZoomL8Advanced" (priorità bassa). Su
+// Windows l'eseguibile in uso viene rinominato in .old per poterlo sostituire
+// (e ripristinato se la compilazione fallisce). Un programma installato con
+// cmake --install (fuori dalla cartella di compilazione) viene reinstallato
+// nello stesso prefisso. Bloccante: chiamarla da un thread.
+std::vector<std::string> rebuildCommand(const BuildInfo& b);
+bool rebuildProgram(const BuildInfo& b, const std::filesystem::path& exe, std::string& output, std::string& error);
+std::filesystem::path currentExecutable();
+std::filesystem::path oldExecutablePath(const std::filesystem::path& exe);
+void removeOldExecutable(const std::filesystem::path& exe);   // all'avvio
+// Avvia un programma staccato da questo (riavvio dopo l'aggiornamento).
+bool launchDetached(const std::filesystem::path& exe, std::string& error);
 
 
 // ===========================================================================

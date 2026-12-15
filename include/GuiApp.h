@@ -334,6 +334,8 @@ public:
     void setStatus(const std::string& text);
     // Avvia il motore con le impostazioni correnti e aggiorna la schermata.
     void startEngine();
+    // Dopo un aggiornamento compilato: main() riavvia il programma alla chiusura.
+    bool restartRequested() const { return restartRequested_; }
 
 private:
     Fl_Group* buildScreen(Screen s, int x, int y, int w, int h);
@@ -432,7 +434,9 @@ private:
     // Aggiornamenti da GitHub (in SETTINGS).
     void buildUpdatePanel(int x, int y, int w, int h);
     void startUpdateCheck(bool quiet);
-    void startPull();
+    void startInstall(bool automatic);   // git pull + ricompilazione (+ reinstallazione)
+    void offerRestart();
+    void closeForRestart();
     void updateUpdates();
     void refreshUpdatePanel();
     // Avviso a comparsa quando il dispositivo audio si spegne o si scollega.
@@ -744,7 +748,14 @@ private:
     BuildInfo build_;
     std::thread updThread_;
     std::atomic<bool> updDone_{false};
-    enum class UpdJob { None, Check, QuietCheck, Pull } updJob_ = UpdJob::None;
+    enum class UpdJob { None, Check, QuietCheck, Install } updJob_ = UpdJob::None;
+    std::atomic<int> updPhase_{0};      // Install: 0 download, 1 compilazione
+    int updPhaseShown_ = -1;
+    bool updAutomatic_ = false;         // Install partito da solo all'avvio
+    bool updBuilt_ = false;             // c'è un programma nuovo compilato: riavvio da fare
+    bool restartRequested_ = false;
+    std::string updLog_;                // uscita di git e cmake (config/aggiornamento.log)
+    Fl_Check_Button* updAutoInstall_ = nullptr;
     UpdateInfo updInfo_;               // scritto dal thread, letto dopo updDone_
     bool updHaveInfo_ = false;
     bool updPullOk_ = false;
