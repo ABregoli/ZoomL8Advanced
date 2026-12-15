@@ -236,6 +236,16 @@ struct AudioEngine::Impl {
     Recorder recorder;
     std::array<const float*, kMaxChannels> inPtrs{};
 
+    // Basi e click (Fase 8): canali virtuali agli indici kVirtualBase...
+    BackingPlayer backing{BackingPlayer::Mode::Stereo};
+    BackingPlayer multi{BackingPlayer::Mode::Multi};
+    ClickGenerator click;
+    std::vector<float> virtBuf;                    // kVirtualChannels x maxFrames
+    std::vector<int64_t> posBacking, posMulti;     // posizione delle basi per campione
+    std::array<float*, kVirtualChannels> virtPtr{};
+    std::array<const float*, kMaxChannels> chPtr{};  // sorgente di ogni canale del mixer
+    std::array<AtomicMeter, kVirtualChannels> virtMeters;
+
     // Tono di prova
     std::atomic<float> toneFreq{1000.0f};
     std::atomic<float> toneGain{0.1f};
@@ -314,6 +324,14 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.masterR.assign(m.maxFrames, 0.0f);
     m.monBuf.assign(static_cast<size_t>(kMonitorBuses) * 2 * m.maxFrames, 0.0f);
     m.monSum.assign(m.maxFrames, 0.0f);
+    m.virtBuf.assign(static_cast<size_t>(kVirtualChannels) * m.maxFrames, 0.0f);
+    m.posBacking.assign(m.maxFrames, -1);
+    m.posMulti.assign(m.maxFrames, -1);
+    for (unsigned v = 0; v < kVirtualChannels; ++v) m.virtPtr[v] = m.virtBuf.data() + static_cast<size_t>(v) * m.maxFrames;
+    m.backing.setOutputRate(sampleRate);
+    m.multi.setOutputRate(sampleRate);
+    m.click.prepare(sampleRate);
+    for (auto& mt : m.virtMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
     { MonitorSnapshot pending; if (m.monIn.read(pending)) m.monTarget = pending; }
     for (auto& a : m.monStartL) a.fill(0.0f);
     for (auto& a : m.monStartR) a.fill(0.0f);
@@ -382,6 +400,43 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         m.analyzer.push(c, x, frames); // copia in coda lock-free (solo se attivo)
     }
 
+    // 1b. Canali virtuali (Fase 8): base stereo, multitraccia, click.
+    m.backing.render(m.virtPtr.data() + kVirtBackingL, frames, m.posBacking.data());
+    m.multi.render(m.virtPtr.data() + kVirtMultiFirst, frames, m.posMulti.data());
+    {
+        // Il click segue la base stereo se suona, altrimenti la multitraccia.
+        const int64_t* pos = m.posBacking[0] >= 0 || m.posBacking[frames ? frames - 1 : 0] >= 0 ? m.posBacking.data()
+                             : m.posMulti.data();
+        m.click.render(m.virtPtr[kVirtClick], frames, pos);
+    }
+    for (unsigned v = 0; v < kVirtualChannels; ++v) {
+        const float* x = m.virtPtr[v];
+        auto& mt = m.virtMeters[v];
+        float pk = 0.0f, ms = mt.meanSquare;
+        for (unsigned i = 0; i < frames; ++i) {
+            pk = std::max(pk, std::fabs(x[i]));
+            ms = x[i] * x[i] + (ms - x[i] * x[i]) * m.rmsCoef;
+        }
+        mt.meanSquare = ms;
+        atomicMax(mt.peak, pk);
+        mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
+        if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
+    }
+    // Sorgente di ogni canale del mixer: ingressi fisici, poi i virtuali.
+    unsigned mixIdx[kMaxChannels];
+    unsigned nMixIdx = 0;
+    {
+        const unsigned nPhys = std::min(nIn, kPhysicalMaxChannels);
+        for (unsigned c = 0; c < nPhys; ++c) {
+            m.chPtr[c] = in + static_cast<size_t>(c) * frames;
+            mixIdx[nMixIdx++] = c;
+        }
+        for (unsigned v = 0; v < kVirtualChannels; ++v) {
+            m.chPtr[kVirtualBase + v] = m.virtPtr[v];
+            mixIdx[nMixIdx++] = kVirtualBase + v;
+        }
+    }
+
     // 2. Mixer: ingressi -> bus Master stereo, con rampe sui guadagni.
     {
         MixerSnapshot fresh;
@@ -404,8 +459,10 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     const bool ramping = m.rampPos < m.rampLen;
     const float invLen = 1.0f / static_cast<float>(m.rampLen);
     const unsigned nMix = std::min(nIn, m.mixTarget.channels);
-    for (unsigned c = 0; c < nMix; ++c) {
-        const float* x = in + static_cast<size_t>(c) * frames;
+    for (unsigned k = 0; k < nMixIdx; ++k) {
+        const unsigned c = mixIdx[k];
+        if (c < kVirtualBase && c >= nMix) continue;
+        const float* x = m.chPtr[c];
         const float tL = m.mixTarget.gainL[c], tR = m.mixTarget.gainR[c];
         if (!ramping) {
             if (tL == 0.0f && tR == 0.0f) continue;
@@ -480,8 +537,10 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         float* bR = bL + m.maxFrames;
         std::memset(bL, 0, sizeof(float) * frames);
         std::memset(bR, 0, sizeof(float) * frames);
-        for (unsigned c = 0; c < nMon; ++c) {
-            const float* x = in + static_cast<size_t>(c) * frames;
+        for (unsigned k = 0; k < nMixIdx; ++k) {
+            const unsigned c = mixIdx[k];
+            if (c < kVirtualBase && c >= nMon) continue;
+            const float* x = m.chPtr[c];
             const float tL = tb.gainL[c], tR = tb.gainR[c];
             if (!monRamping) {
                 if (tL == 0.0f && tR == 0.0f) continue;
@@ -544,6 +603,8 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
             taps.monitorL[b] = m.monBuf.data() + (static_cast<size_t>(b) * 2) * m.maxFrames;
             taps.monitorR[b] = taps.monitorL[b] + m.maxFrames;
         }
+        taps.virtuals = m.chPtr.data() + kVirtualBase;
+        taps.virtualCount = kVirtualChannels;
         m.recorder.capture(taps, frames);
     }
 
@@ -980,6 +1041,10 @@ MeterReading AudioEngine::readMonitorMeter(unsigned bus, unsigned side) {
     return (bus < kMonitorBuses && side < 2) ? readMeter(impl_->monMeters[bus * 2 + side]) : MeterReading{};
 }
 
+MeterReading AudioEngine::readVirtualMeter(unsigned v) {
+    return v < kVirtualChannels ? readMeter(impl_->virtMeters[v]) : MeterReading{};
+}
+
 void AudioEngine::setMonitors(const MonitorSnapshot& snapshot) {
     impl_->monIn.write(snapshot);
 }
@@ -989,6 +1054,7 @@ void AudioEngine::resetClips() {
     for (auto& mt : impl_->outMeters) mt.clip = false;
     for (auto& mt : impl_->masterMeters) mt.clip = false;
     for (auto& mt : impl_->monMeters) mt.clip = false;
+    for (auto& mt : impl_->virtMeters) mt.clip = false;
 }
 
 void AudioEngine::setMixer(const MixerSnapshot& snapshot) {
@@ -996,6 +1062,9 @@ void AudioEngine::setMixer(const MixerSnapshot& snapshot) {
 }
 
 Recorder& AudioEngine::recorder() { return impl_->recorder; }
+BackingPlayer& AudioEngine::backing() { return impl_->backing; }
+BackingPlayer& AudioEngine::multitrack() { return impl_->multi; }
+ClickGenerator& AudioEngine::click() { return impl_->click; }
 
 SpectrumAnalyzer& AudioEngine::analyzer() { return impl_->analyzer; }
 

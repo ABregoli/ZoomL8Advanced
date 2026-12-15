@@ -1,5 +1,7 @@
 // ZOOM L-8 ADVANCED - RecordingEngine.cpp
 // Fase 7: registrazione WAV multitraccia.
+// Fase 8: lettura dei file audio (WAV/AIFF/FLAC/MP3/OGG), ricampionamento e
+//         lettori di basi (stereo e multitraccia) con thread di decodifica.
 //
 // Il callback audio (capture) copia i campioni di tutte le tracce in una sola
 // coda lock-free, interlacciati campione per campione: così un blocco entra o
@@ -549,6 +551,707 @@ bool writeSessionInfo(const fs::path& sessionDir, const SessionInfo& info, std::
         return false;
     }
     return true;
+}
+
+} // namespace zl8
+
+// ===========================================================================
+// FASE 8 - Lettura dei file audio e lettore di basi
+// ===========================================================================
+
+#include <dr_flac.h>
+#include <dr_mp3.h>
+#define STB_VORBIS_HEADER_ONLY
+#include <stb_vorbis.c>
+
+namespace zl8 {
+
+struct AudioFileReader::Impl {
+    enum class Kind { None, Wav, Flac, Mp3, Ogg } kind = Kind::None;
+    drwav wav{};
+    drflac* flac = nullptr;
+    drmp3 mp3{};
+    stb_vorbis* ogg = nullptr;
+    unsigned oggChannels = 0;
+
+    void close() {
+        switch (kind) {
+        case Kind::Wav: drwav_uninit(&wav); break;
+        case Kind::Flac: drflac_close(flac); flac = nullptr; break;
+        case Kind::Mp3: drmp3_uninit(&mp3); break;
+        case Kind::Ogg: stb_vorbis_close(ogg); ogg = nullptr; break;
+        default: break;
+        }
+        kind = Kind::None;
+    }
+};
+
+AudioFileReader::AudioFileReader() : impl_(std::make_unique<Impl>()) {}
+AudioFileReader::~AudioFileReader() { close(); }
+void AudioFileReader::close() {
+    impl_->close();
+    info_ = AudioFileInfo{};
+}
+bool AudioFileReader::isOpen() const { return impl_->kind != Impl::Kind::None; }
+
+bool AudioFileReader::open(const fs::path& file, std::string& error) {
+    close();
+    auto& m = *impl_;
+    std::string ext = file.extension().string();
+    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec)) {
+        error = "file non trovato: " + file.string();
+        return false;
+    }
+
+    auto tryWav = [&] {
+#ifdef _WIN32
+        if (!drwav_init_file_w(&m.wav, file.wstring().c_str(), nullptr)) return false;
+#else
+        if (!drwav_init_file(&m.wav, file.string().c_str(), nullptr)) return false;
+#endif
+        m.kind = Impl::Kind::Wav;
+        info_.format = m.wav.container == drwav_container_aiff ? "AIFF" : "WAV";
+        info_.channels = m.wav.channels;
+        info_.sampleRate = m.wav.sampleRate;
+        info_.frames = m.wav.totalPCMFrameCount;
+        return true;
+    };
+    auto tryFlac = [&] {
+#ifdef _WIN32
+        m.flac = drflac_open_file_w(file.wstring().c_str(), nullptr);
+#else
+        m.flac = drflac_open_file(file.string().c_str(), nullptr);
+#endif
+        if (!m.flac) return false;
+        m.kind = Impl::Kind::Flac;
+        info_.format = "FLAC";
+        info_.channels = m.flac->channels;
+        info_.sampleRate = m.flac->sampleRate;
+        info_.frames = m.flac->totalPCMFrameCount;
+        return true;
+    };
+    auto tryMp3 = [&] {
+#ifdef _WIN32
+        if (!drmp3_init_file_w(&m.mp3, file.wstring().c_str(), nullptr)) return false;
+#else
+        if (!drmp3_init_file(&m.mp3, file.string().c_str(), nullptr)) return false;
+#endif
+        m.kind = Impl::Kind::Mp3;
+        info_.format = "MP3";
+        info_.channels = m.mp3.channels;
+        info_.sampleRate = m.mp3.sampleRate;
+        // Richiede una scansione del file (decodifica veloce delle sole intestazioni).
+        info_.frames = drmp3_get_pcm_frame_count(&m.mp3);
+        drmp3_seek_to_pcm_frame(&m.mp3, 0);
+        return true;
+    };
+    auto tryOgg = [&] {
+        int err = 0;
+#ifdef _WIN32
+        FILE* f = _wfopen(file.wstring().c_str(), L"rb");
+        m.ogg = f ? stb_vorbis_open_file(f, 1, &err, nullptr) : nullptr;
+        if (f && !m.ogg) fclose(f);
+#else
+        m.ogg = stb_vorbis_open_filename(file.string().c_str(), &err, nullptr);
+#endif
+        if (!m.ogg) return false;
+        const auto vi = stb_vorbis_get_info(m.ogg);
+        m.kind = Impl::Kind::Ogg;
+        m.oggChannels = static_cast<unsigned>(vi.channels);
+        info_.format = "OGG";
+        info_.channels = m.oggChannels;
+        info_.sampleRate = vi.sample_rate;
+        info_.frames = stb_vorbis_stream_length_in_samples(m.ogg);
+        return true;
+    };
+
+    bool ok = false;
+    if (ext == ".wav" || ext == ".wave" || ext == ".aif" || ext == ".aiff" || ext == ".aifc") ok = tryWav();
+    else if (ext == ".flac") ok = tryFlac();
+    else if (ext == ".mp3") ok = tryMp3();
+    else if (ext == ".ogg" || ext == ".oga") ok = tryOgg();
+    else ok = tryWav() || tryFlac() || tryOgg() || tryMp3();
+    if (!ok) {
+        info_ = AudioFileInfo{};
+        error = "formato non riconosciuto o file danneggiato: " + file.filename().string() +
+                " (supportati WAV, AIFF, FLAC, MP3, OGG Vorbis)";
+        return false;
+    }
+    if (info_.channels == 0 || info_.sampleRate < 8000 || info_.sampleRate > 384000) {
+        close();
+        error = "parametri audio non validi in " + file.filename().string();
+        return false;
+    }
+    return true;
+}
+
+size_t AudioFileReader::read(float* out, size_t frames) {
+    auto& m = *impl_;
+    switch (m.kind) {
+    case Impl::Kind::Wav: return static_cast<size_t>(drwav_read_pcm_frames_f32(&m.wav, frames, out));
+    case Impl::Kind::Flac: return static_cast<size_t>(drflac_read_pcm_frames_f32(m.flac, frames, out));
+    case Impl::Kind::Mp3: return static_cast<size_t>(drmp3_read_pcm_frames_f32(&m.mp3, frames, out));
+    case Impl::Kind::Ogg: {
+        size_t done = 0;
+        while (done < frames) {
+            const int n = stb_vorbis_get_samples_float_interleaved(
+                m.ogg, static_cast<int>(m.oggChannels), out + done * m.oggChannels,
+                static_cast<int>(std::min<size_t>(frames - done, 1u << 20) * m.oggChannels));
+            if (n <= 0) break;
+            done += static_cast<size_t>(n);
+        }
+        return done;
+    }
+    default: return 0;
+    }
+}
+
+bool AudioFileReader::seek(uint64_t frame) {
+    auto& m = *impl_;
+    switch (m.kind) {
+    case Impl::Kind::Wav: return drwav_seek_to_pcm_frame(&m.wav, frame);
+    case Impl::Kind::Flac: return drflac_seek_to_pcm_frame(m.flac, frame);
+    case Impl::Kind::Mp3: return drmp3_seek_to_pcm_frame(&m.mp3, frame);
+    case Impl::Kind::Ogg: return stb_vorbis_seek(m.ogg, static_cast<unsigned>(frame)) != 0;
+    default: return false;
+    }
+}
+
+bool computeWaveform(const fs::path& file, size_t points, std::vector<float>& peaks, std::string& error,
+                     const std::atomic<bool>* cancel) {
+    peaks.assign(points, 0.0f);
+    AudioFileReader r;
+    if (!r.open(file, error)) return false;
+    const auto& info = r.info();
+    if (points == 0 || info.frames == 0) return true;
+    const size_t ch = info.channels;
+    std::vector<float> buf(4096 * ch);
+    uint64_t pos = 0;
+    for (;;) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+        const size_t got = r.read(buf.data(), 4096);
+        if (got == 0) break;
+        for (size_t i = 0; i < got; ++i) {
+            float pk = 0;
+            for (size_t c = 0; c < ch; ++c) pk = std::max(pk, std::fabs(buf[i * ch + c]));
+            const size_t k = std::min<size_t>(points - 1, static_cast<size_t>((pos + i) * points / info.frames));
+            peaks[k] = std::max(peaks[k], std::min(pk, 1.0f));
+        }
+        pos += got;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Ricampionamento cubico (Hermite a 4 punti, Catmull-Rom)
+// ---------------------------------------------------------------------------
+void CubicResampler::reset(unsigned channels, double ratio, double startFrac) {
+    ch_ = std::max(1u, channels);
+    ratio_ = ratio > 0 ? ratio : 1.0;
+    buf_.assign(static_cast<size_t>(ch_) * 8192, 0.0f);
+    frames_ = 1;  // un campione di silenzio come "precedente"
+    pos_ = 1.0 + std::clamp(startFrac, 0.0, 0.999999);
+    eof_ = false;
+}
+
+void CubicResampler::process(AudioFileReader& src, float* out, size_t outFrames) {
+    constexpr size_t kChunk = 2048;
+    for (size_t i = 0; i < outFrames; ++i) {
+        auto ip = static_cast<size_t>(pos_);
+        // Servono i campioni ip-1 .. ip+2.
+        while (frames_ < ip + 3) {
+            // Compatta: tiene solo dal campione ip-1 in poi.
+            if (ip > 1 && frames_ + kChunk > buf_.size() / ch_) {
+                const size_t drop = ip - 1;
+                std::memmove(buf_.data(), buf_.data() + drop * ch_, (frames_ - drop) * ch_ * sizeof(float));
+                frames_ -= drop;
+                pos_ -= static_cast<double>(drop);
+                ip -= drop;
+            }
+            if (frames_ + kChunk > buf_.size() / ch_) buf_.resize((frames_ + kChunk) * ch_);
+            float* dst = buf_.data() + frames_ * ch_;
+            size_t got = eof_ ? 0 : src.read(dst, kChunk);
+            if (got < kChunk) {
+                if (got == 0) eof_ = true;
+                // Dopo la fine: silenzio (servono comunque i punti successivi).
+                std::fill(dst + got * ch_, dst + kChunk * ch_, 0.0f);
+                got = kChunk;
+            }
+            frames_ += got;
+        }
+        const double t = pos_ - static_cast<double>(ip);
+        const float* y = buf_.data() + (ip - 1) * ch_;
+        for (unsigned c = 0; c < ch_; ++c) {
+            const double y0 = y[c], y1 = y[ch_ + c], y2 = y[2 * ch_ + c], y3 = y[3 * ch_ + c];
+            if (t == 0.0) {
+                out[i * ch_ + c] = static_cast<float>(y1);
+                continue;
+            }
+            const double c1 = 0.5 * (y2 - y0);
+            const double c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+            const double c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+            out[i * ch_ + c] = static_cast<float>(((c3 * t + c2) * t + c1) * t + y1);
+        }
+        pos_ += ratio_;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lettore di basi
+// ---------------------------------------------------------------------------
+namespace {
+// Posizione (frame di uscita) codificata in due float esatti (2^20 per parte).
+constexpr int64_t kPosSplit = int64_t{1} << 20;
+inline void putPos(float* p, int64_t pos) {
+    p[0] = static_cast<float>(pos / kPosSplit);
+    p[1] = static_cast<float>(pos % kPosSplit);
+}
+inline int64_t getPos(const float* p) {
+    return static_cast<int64_t>(p[0]) * kPosSplit + static_cast<int64_t>(p[1]);
+}
+} // namespace
+
+struct BackingPlayer::Impl {
+    struct Dec {
+        AudioFileReader reader;
+        CubicResampler rs;
+        unsigned srcCh = 0;
+        std::array<int, 2> dest{-1, -1};  // canale di uscita del 1° e 2° canale usato
+        bool dupMono = false;             // mono sulla base stereo: L e R
+        double ratio = 1.0;
+        std::vector<float> tmp;
+    };
+
+    unsigned nOut = 2;
+    unsigned stride = 4;                  // nOut + 2 (posizione)
+    // Thread GUI
+    std::vector<Track> tracks;
+    std::vector<fs::path> files;
+    double startSec = 0, endSec = 0;
+    bool loopFlag = false;
+    // Thread di decodifica
+    std::vector<std::unique_ptr<Dec>> decs;
+    std::vector<float> chunk;
+    std::thread thread;
+    std::mutex wakeMutex;
+    std::condition_variable wake;
+    bool quit = false;
+    // Condivisi
+    std::unique_ptr<SpscRing<float>> ring;
+    std::vector<float> scratch;           // thread audio
+    std::atomic<unsigned> outRate{48000};
+    std::atomic<int64_t> totalOut{0};
+    std::atomic<int64_t> startPt{0}, endPt{0};  // endPt <= 0: fine del brano
+    std::atomic<bool> loopOn{false};
+    std::atomic<uint32_t> rangeGen{0};
+    std::atomic<uint32_t> reqGen{0}, stoppedGen{0}, flushedGen{0};
+    std::atomic<int64_t> reqPos{0};
+    std::atomic<uint32_t> endedGen{0xFFFFFFFFu};
+    std::atomic<uint32_t> readyGen{0xFFFFFFFFu};  // coda piena (o fine) per questa generazione
+    std::atomic<bool> playing{false};
+    std::atomic<bool> atEnd{false};
+    std::atomic<int64_t> displayPos{0};
+    std::atomic<uint64_t> underruns{0};
+    std::atomic<bool> loaded{false};
+    std::atomic<bool> active{false};
+    std::atomic<bool> busy{false};
+
+    int64_t limit() const {
+        const int64_t total = totalOut.load(std::memory_order_relaxed);
+        const int64_t e = endPt.load(std::memory_order_relaxed);
+        return e > 0 ? std::min(e, total) : total;
+    }
+    void seekDecoders(int64_t outPos) {
+        const double rate = outRate.load();
+        for (auto& d : decs) {
+            const double src = static_cast<double>(outPos) * d->ratio;
+            const auto base = static_cast<uint64_t>(std::floor(src));
+            d->reader.seek(base);
+            d->rs.reset(d->srcCh, d->ratio, src - static_cast<double>(base));
+        }
+        (void)rate;
+    }
+    void decoderLoop();
+    void stopThread() {
+        {
+            std::lock_guard<std::mutex> lk(wakeMutex);
+            quit = true;
+        }
+        wake.notify_all();
+        if (thread.joinable()) thread.join();
+        quit = false;
+    }
+    void deactivate() {
+        active.store(false, std::memory_order_seq_cst);
+        while (busy.load(std::memory_order_seq_cst)) std::this_thread::yield();
+    }
+};
+
+void BackingPlayer::Impl::decoderLoop() {
+    constexpr size_t kChunk = 1024;
+    uint32_t myGen = reqGen.load(std::memory_order_acquire);
+    uint32_t myRange = rangeGen.load(std::memory_order_acquire);
+    int64_t pos = reqPos.load(std::memory_order_acquire);
+    seekDecoders(pos);
+    bool ended = false;
+    auto sleepFor = [&](int ms) {
+        std::unique_lock<std::mutex> lk(wakeMutex);
+        wake.wait_for(lk, std::chrono::milliseconds(ms), [this] { return quit; });
+        return !quit;
+    };
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lk(wakeMutex);
+            if (quit) return;
+        }
+        const uint32_t g = reqGen.load(std::memory_order_acquire);
+        if (g != myGen) {
+            // Spostamento: si smette di produrre, il callback svuota la coda e
+            // conferma, poi si riparte dalla nuova posizione.
+            myGen = g;
+            stoppedGen.store(g, std::memory_order_release);
+            while (flushedGen.load(std::memory_order_acquire) != g && reqGen.load() == g)
+                if (!sleepFor(2)) return;
+            if (reqGen.load() != g) continue;
+            pos = reqPos.load(std::memory_order_acquire);
+            seekDecoders(pos);
+            ended = false;
+            continue;
+        }
+        const uint32_t rg = rangeGen.load(std::memory_order_acquire);
+        if (rg != myRange) {
+            myRange = rg;
+            ended = false;  // nuovo punto di fine o loop: si rivaluta
+        }
+        const int64_t lim = limit();
+        if (!ended && loopOn.load() && pos >= lim) {
+            const int64_t st = std::clamp<int64_t>(startPt.load(), 0, std::max<int64_t>(0, lim - 1));
+            if (lim - st >= 1) {
+                pos = st;
+                seekDecoders(pos);
+            }
+        }
+        const int64_t n = std::min<int64_t>(static_cast<int64_t>(kChunk), lim - pos);
+        if (ended || n <= 0 || ring->writeAvailable() < static_cast<size_t>(n) * stride) {
+            if (!ended && n <= 0 && !loopOn.load()) {
+                ended = true;
+                endedGen.store(myGen, std::memory_order_release);
+            }
+            readyGen.store(myGen, std::memory_order_release);
+            if (!sleepFor(5)) return;
+            continue;
+        }
+        if (endedGen.load() == myGen) endedGen.store(0xFFFFFFFFu);
+        std::fill(chunk.begin(), chunk.begin() + n * stride, 0.0f);
+        for (auto& d : decs) {
+            d->rs.process(d->reader, d->tmp.data(), static_cast<size_t>(n));
+            const unsigned use = d->dupMono ? 1u : std::min(d->srcCh, 2u);
+            for (int64_t i = 0; i < n; ++i) {
+                float* f = chunk.data() + i * stride;
+                const float* s = d->tmp.data() + i * d->srcCh;
+                for (unsigned k = 0; k < use; ++k)
+                    if (d->dest[k] >= 0) f[d->dest[k]] = s[k];
+                if (d->dupMono) f[1] = s[0];
+            }
+        }
+        for (int64_t i = 0; i < n; ++i) putPos(chunk.data() + i * stride + nOut, pos + i);
+        ring->push(chunk.data(), static_cast<size_t>(n) * stride);
+        pos += n;
+    }
+}
+
+BackingPlayer::BackingPlayer(Mode mode) : mode_(mode), impl_(std::make_unique<Impl>()) {
+    impl_->nOut = outputChannels();
+    impl_->stride = impl_->nOut + 2;
+    impl_->scratch.assign(static_cast<size_t>(kMaxBlock) * impl_->stride, 0.0f);
+}
+
+BackingPlayer::~BackingPlayer() { unload(); }
+
+void BackingPlayer::unload() {
+    auto& m = *impl_;
+    m.deactivate();
+    m.stopThread();
+    m.playing = false;
+    m.loaded = false;
+    m.decs.clear();
+    m.ring.reset();
+    m.tracks.clear();
+    m.files.clear();
+    m.totalOut = 0;
+    m.displayPos = 0;
+    m.atEnd = false;
+}
+
+bool BackingPlayer::load(const std::vector<fs::path>& files, std::string& error, std::string* warning) {
+    auto& m = *impl_;
+    if (files.empty()) {
+        error = "nessun file scelto";
+        return false;
+    }
+    if (mode_ == Mode::Stereo && files.size() > 1) {
+        error = "la base stereo usa un solo file (per più tracce usa la multitraccia)";
+        return false;
+    }
+    // Apertura e verifica prima di toccare il lettore attuale.
+    std::vector<std::unique_ptr<Impl::Dec>> decs;
+    std::vector<Track> tracks;
+    std::string warn;
+    unsigned nextCh = 0;
+    const unsigned rate = m.outRate.load();
+    for (const auto& f : files) {
+        auto d = std::make_unique<Impl::Dec>();
+        if (!d->reader.open(f, error)) return false;
+        const auto& info = d->reader.info();
+        Track t;
+        t.name = f.stem().string();
+        t.path = f;
+        t.info = info;
+        d->srcCh = info.channels;
+        d->ratio = static_cast<double>(info.sampleRate) / rate;
+        if (mode_ == Mode::Stereo) {
+            t.firstChannel = 0;
+            t.channels = 2;
+            d->dest = {0, info.channels >= 2 ? 1 : -1};
+            d->dupMono = info.channels == 1;
+            if (info.channels > 2) warn += t.name + ": usati solo i primi 2 canali. ";
+        } else {
+            const unsigned want = std::min(info.channels, 2u);
+            if (nextCh + want > kMultiMaxChannels) {
+                warn += t.name + ": non caricata (massimo " + std::to_string(kMultiMaxChannels) + " canali). ";
+                continue;
+            }
+            if (info.channels > 2) warn += t.name + ": usati solo i primi 2 canali. ";
+            t.firstChannel = nextCh;
+            t.channels = want;
+            d->dest = {static_cast<int>(nextCh), want > 1 ? static_cast<int>(nextCh + 1) : -1};
+            nextCh += want;
+        }
+        d->tmp.assign(1024 * static_cast<size_t>(d->srcCh), 0.0f);
+        tracks.push_back(std::move(t));
+        decs.push_back(std::move(d));
+    }
+    if (decs.empty()) {
+        error = "nessuna traccia caricata. " + warn;
+        return false;
+    }
+    int64_t total = 0;
+    for (const auto& d : decs) {
+        const auto& info = d->reader.info();
+        total = std::max<int64_t>(total, static_cast<int64_t>(std::ceil(static_cast<double>(info.frames) / d->ratio)));
+    }
+    std::unique_ptr<SpscRing<float>> ring;
+    try {
+        ring = std::make_unique<SpscRing<float>>(static_cast<size_t>(kQueueSeconds * rate) * m.stride);
+    } catch (const std::exception& e) {
+        error = std::string("memoria insufficiente: ") + e.what();
+        return false;
+    }
+
+    m.deactivate();
+    m.stopThread();
+    m.decs = std::move(decs);
+    m.tracks = std::move(tracks);
+    m.files = files;
+    m.ring = std::move(ring);
+    m.chunk.assign(1024 * static_cast<size_t>(m.stride), 0.0f);
+    m.totalOut = total;
+    m.startSec = 0;
+    m.endSec = 0;
+    m.loopFlag = false;
+    m.startPt = 0;
+    m.endPt = 0;
+    m.loopOn = false;
+    m.playing = false;
+    m.atEnd = false;
+    m.underruns = 0;
+    m.displayPos = 0;
+    m.reqPos = 0;
+    m.reqGen = 0;
+    m.stoppedGen = 0;
+    m.flushedGen = 0;
+    m.endedGen = 0xFFFFFFFFu;
+    m.readyGen = 0xFFFFFFFFu;
+    m.loaded = true;
+    m.thread = std::thread([this] { impl_->decoderLoop(); });
+    m.active.store(true, std::memory_order_seq_cst);
+    if (warning) *warning = warn;
+    return true;
+}
+
+void BackingPlayer::setOutputRate(unsigned sampleRate) {
+    auto& m = *impl_;
+    if (sampleRate == 0 || sampleRate == m.outRate.load()) return;
+    if (!m.loaded) {
+        m.outRate = sampleRate;
+        return;
+    }
+    // Nuova frequenza: si ricarica mantenendo posizione e punti (in secondi).
+    const auto files = m.files;
+    const double pos = position();
+    const double s = m.startSec, e = m.endSec;
+    const bool lp = m.loopFlag;
+    m.outRate = sampleRate;
+    std::string err;
+    if (!load(files, err)) {
+        unload();
+        return;
+    }
+    setRange(s, e, lp);
+    seek(pos);
+}
+
+void BackingPlayer::play() {
+    auto& m = *impl_;
+    if (!m.loaded) return;
+    if (m.atEnd.load() || m.displayPos.load() >= m.limit()) seek(m.startSec);
+    m.atEnd = false;
+    m.playing = true;
+}
+
+void BackingPlayer::pause() { impl_->playing = false; }
+
+void BackingPlayer::stop() {
+    auto& m = *impl_;
+    m.playing = false;
+    if (m.loaded) seek(m.startSec);
+}
+
+void BackingPlayer::seek(double seconds) {
+    auto& m = *impl_;
+    if (!m.loaded) return;
+    const auto rate = m.outRate.load();
+    const int64_t lim = std::max<int64_t>(m.limit(), 0);
+    const int64_t p = std::clamp<int64_t>(static_cast<int64_t>(std::llround(seconds * rate)), 0, lim);
+    m.reqPos.store(p, std::memory_order_release);
+    m.displayPos.store(p);
+    m.atEnd = false;
+    m.reqGen.fetch_add(1, std::memory_order_acq_rel);
+    m.wake.notify_all();
+}
+
+void BackingPlayer::setRange(double startSec, double endSec, bool loop) {
+    auto& m = *impl_;
+    const auto rate = m.outRate.load();
+    const double dur = duration();
+    startSec = std::clamp(startSec, 0.0, std::max(0.0, dur));
+    endSec = endSec > 0 ? std::clamp(endSec, 0.0, dur) : 0.0;
+    if (endSec > 0 && endSec <= startSec) endSec = 0;  // fine prima dell'inizio: ignorata
+    // Con il loop attivo la coda contiene già i ritorni al vecchio inizio: se il
+    // loop cambia o viene tolto si riparte dalla posizione attuale (pochi ms di
+    // silenzio). Negli altri casi la coda resta valida e il cambio è immediato.
+    const bool requeue = m.loaded && m.loopFlag &&
+                         (!loop || startSec != m.startSec || endSec != m.endSec);
+    m.startSec = startSec;
+    m.endSec = endSec;
+    m.loopFlag = loop;
+    m.startPt = static_cast<int64_t>(std::llround(startSec * rate));
+    m.endPt = endSec > 0 ? static_cast<int64_t>(std::llround(endSec * rate)) : 0;
+    m.loopOn = loop;
+    m.rangeGen.fetch_add(1, std::memory_order_acq_rel);
+    m.wake.notify_all();
+    if (requeue) seek(position());
+}
+
+BackingPlayer::State BackingPlayer::state() const {
+    const auto& m = *impl_;
+    if (!m.loaded) return State::Empty;
+    if (m.playing) return State::Playing;
+    const int64_t p = m.displayPos.load();
+    return p != m.startPt.load() && !m.atEnd ? State::Paused : State::Stopped;
+}
+
+double BackingPlayer::position() const {
+    const auto& m = *impl_;
+    return static_cast<double>(m.displayPos.load()) / m.outRate.load();
+}
+double BackingPlayer::duration() const {
+    const auto& m = *impl_;
+    return static_cast<double>(m.totalOut.load()) / m.outRate.load();
+}
+double BackingPlayer::startPoint() const { return impl_->startSec; }
+double BackingPlayer::endPoint() const {
+    const auto& m = *impl_;
+    return static_cast<double>(m.limit()) / m.outRate.load();
+}
+bool BackingPlayer::loop() const { return impl_->loopFlag; }
+std::vector<BackingPlayer::Track> BackingPlayer::tracks() const { return impl_->tracks; }
+uint64_t BackingPlayer::underruns() const { return impl_->underruns.load(); }
+
+bool BackingPlayer::waitReady(double timeoutSec) const {
+    const auto& m = *impl_;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeoutSec);
+    while (std::chrono::steady_clock::now() < until) {
+        const uint32_t g = m.reqGen.load();
+        if (m.loaded && m.readyGen.load() == g && m.flushedGen.load() == g) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
+void BackingPlayer::render(float* const* out, unsigned frames, int64_t* positions) noexcept {
+    auto& m = *impl_;
+    for (unsigned c = 0; c < m.nOut; ++c) std::memset(out[c], 0, sizeof(float) * frames);
+    if (positions) std::fill(positions, positions + frames, int64_t{-1});
+    m.busy.store(true, std::memory_order_seq_cst);
+    if (!m.active.load(std::memory_order_seq_cst) || !m.ring) {
+        m.busy.store(false, std::memory_order_release);
+        return;
+    }
+    const unsigned stride = m.stride;
+    const uint32_t g = m.reqGen.load(std::memory_order_acquire);
+    if (m.flushedGen.load(std::memory_order_relaxed) != g) {
+        // Spostamento in corso: silenzio; quando il decoder si è fermato si
+        // svuota la coda e si conferma.
+        if (m.stoppedGen.load(std::memory_order_acquire) == g) {
+            while (m.ring->pop(m.scratch.data(), m.scratch.size() / stride * stride) > 0) {}
+            m.flushedGen.store(g, std::memory_order_release);
+        }
+        m.busy.store(false, std::memory_order_release);
+        return;
+    }
+    if (!m.playing.load(std::memory_order_relaxed)) {
+        m.busy.store(false, std::memory_order_release);
+        return;
+    }
+    const int64_t lim = m.limit();
+    const bool loop = m.loopOn.load(std::memory_order_relaxed);
+    unsigned i = 0;
+    bool stopNow = false;
+    while (i < frames && !stopNow) {
+        const size_t want = std::min<size_t>(frames - i, kMaxBlock);
+        const size_t got = m.ring->pop(m.scratch.data(), want * stride) / stride;
+        if (got == 0) {
+            if (m.endedGen.load(std::memory_order_acquire) == g) {
+                m.playing = false;
+                m.atEnd = true;
+            } else {
+                m.underruns.fetch_add(frames - i, std::memory_order_relaxed);
+            }
+            break;
+        }
+        for (size_t k = 0; k < got; ++k) {
+            const float* f = m.scratch.data() + k * stride;
+            const int64_t p = getPos(f + m.nOut);
+            if (p >= lim) {
+                if (loop) continue;  // prodotto prima del nuovo punto di fine: scartato
+                // Fine (punto di fine spostato indietro): ci si ferma qui.
+                m.playing = false;
+                m.atEnd = true;
+                stopNow = true;
+                // Il resto della coda verrà scartato al prossimo spostamento.
+                break;
+            }
+            if (i >= frames) break;  // non succede: got <= frames - i
+            for (unsigned c = 0; c < m.nOut; ++c) out[c][i] = f[c];
+            if (positions) positions[i] = p;
+            m.displayPos.store(p + 1, std::memory_order_relaxed);
+            ++i;
+        }
+    }
+    m.busy.store(false, std::memory_order_release);
 }
 
 } // namespace zl8

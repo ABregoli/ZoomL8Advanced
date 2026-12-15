@@ -19,6 +19,10 @@
 // Fase 7: registrazione WAV (16/24/32 bit e float riletti campione per
 //         campione), sincronizzazione fra tracce, pausa, coda piena, sessioni,
 //         assenza di allocazioni nel callback con il registratore attivo.
+// Fase 8: lettura WAV/AIFF/FLAC/MP3/OGG, ricampionamento, lettore di basi
+//         (posizione, pausa, spostamento, loop, punti, fine), multitraccia
+//         sincronizzata, click al campione giusto, canali virtuali nel mixer,
+//         basi e click nel motore e nella registrazione.
 #include "AudioApp.h"
 
 #include <dr_wav.h>
@@ -1750,6 +1754,527 @@ static void testRecordingConfig() {
     CHECK(r.ok && !r.warnings.empty() && back.recording.format == zl8::SampleFormat::Pcm24);
 }
 
+// --- Fase 8: basi e click -----------------------------------------------------
+namespace {
+#ifndef ZL8_TEST_DATA_DIR
+#define ZL8_TEST_DATA_DIR "tests/data"
+#endif
+const fs::path kData = ZL8_TEST_DATA_DIR;
+
+bool writeWavFloat(const fs::path& file, unsigned ch, unsigned sr, const std::vector<float>& data) {
+    drwav_data_format df{};
+    df.container = drwav_container_riff;
+    df.format = DR_WAVE_FORMAT_IEEE_FLOAT;
+    df.channels = ch;
+    df.sampleRate = sr;
+    df.bitsPerSample = 32;
+    drwav w;
+    if (!drwav_init_file_write(&w, file.string().c_str(), &df, nullptr)) return false;
+    const auto n = drwav_write_pcm_frames(&w, data.size() / ch, data.data());
+    drwav_uninit(&w);
+    return n == data.size() / ch;
+}
+
+// Valore riconoscibile per ogni campione (esatto in float).
+float rampVal(int64_t n) { return static_cast<float>((n % 1000) - 500) / 1024.0f; }
+
+std::vector<float> rampData(unsigned ch, size_t frames) {
+    std::vector<float> v(frames * ch);
+    for (size_t i = 0; i < frames; ++i)
+        for (unsigned c = 0; c < ch; ++c) v[i * ch + c] = c == 0 ? rampVal(static_cast<int64_t>(i)) : -rampVal(static_cast<int64_t>(i));
+    return v;
+}
+
+// Esegue il lettore come farebbe il motore, a blocchi.
+struct PlayerRun {
+    zl8::BackingPlayer& p;
+    unsigned nCh;
+    std::vector<std::vector<float>> ch;
+    std::vector<float*> ptr;
+    std::vector<int64_t> pos;
+    explicit PlayerRun(zl8::BackingPlayer& pl) : p(pl), nCh(pl.outputChannels()) {
+        ch.assign(nCh, std::vector<float>(256));
+        for (auto& c : ch) ptr.push_back(c.data());
+        pos.assign(256, -1);
+    }
+    void block(unsigned n = 256) { p.render(ptr.data(), n, pos.data()); }
+    void sync() {  // come il callback: conferma lo spostamento, poi coda piena
+        for (int k = 0; k < 3000; ++k) {
+            block(0);
+            if (p.waitReady(0.001)) break;
+        }
+    }
+};
+
+// Frequenza stimata dagli attraversamenti dello zero (canale c di un interlacciato).
+double zeroCrossHz(const std::vector<float>& d, unsigned ch, unsigned c, size_t from, size_t to, unsigned sr) {
+    size_t cross = 0;
+    for (size_t i = from + 1; i < to; ++i)
+        if ((d[(i - 1) * ch + c] < 0) != (d[i * ch + c] < 0)) ++cross;
+    return cross / 2.0 * sr / static_cast<double>(to - from);
+}
+
+float refSine(double hz, size_t n) {
+    return static_cast<float>(std::lround(0.5 * std::sin(2 * kPi * hz * static_cast<double>(n) / 44100.0) * 32767)) / 32768.0f;
+}
+} // namespace
+
+static void testAudioFiles() {
+    for (const char* name : {"sine_440_660.flac", "sine_440_660.aiff"}) {
+        zl8::AudioFileReader r;
+        std::string err;
+        CHECK(r.open(kData / name, err));
+        const auto info = r.info();
+        CHECK(info.channels == 2 && info.sampleRate == 44100 && info.frames == 22050);
+        CHECK(info.format == (std::string(name).find("flac") != std::string::npos ? "FLAC" : "AIFF"));
+        std::vector<float> d(22050 * 2);
+        CHECK(r.read(d.data(), 22050) == 22050);
+        float e = 0;
+        for (size_t i = 0; i < 22050; ++i)
+            e = std::max({e, std::fabs(d[2 * i] - refSine(440, i)), std::fabs(d[2 * i + 1] - refSine(660, i))});
+        CHECK(e < 1.0f / 16384.0f);
+        CHECK(r.read(d.data(), 10) == 0);  // fine del file
+        CHECK(r.seek(10000));
+        float x[4];
+        CHECK(r.read(x, 2) == 2);
+        CHECK(std::fabs(x[0] - refSine(440, 10000)) < 1.0f / 16384.0f && std::fabs(x[2] - refSine(440, 10001)) < 1.0f / 16384.0f);
+    }
+    for (const char* name : {"sine_440_660.mp3", "sine_440_660.ogg"}) {
+        zl8::AudioFileReader r;
+        std::string err;
+        CHECK(r.open(kData / name, err));
+        const auto info = r.info();
+        CHECK(info.channels == 2 && info.sampleRate == 44100);
+        // Codifiche con perdita: durata quasi uguale (MP3 aggiunge un ritardo
+        // di codifica), frequenze e livello conservati.
+        CHECK(info.frames >= 22050 && info.frames <= 22050 + 3000);
+        std::vector<float> d(info.frames * 2);
+        const size_t got = r.read(d.data(), info.frames);
+        CHECK(got == info.frames);
+        CHECK(std::fabs(zeroCrossHz(d, 2, 0, 4000, 18000, 44100) - 440.0) < 5.0);
+        CHECK(std::fabs(zeroCrossHz(d, 2, 1, 4000, 18000, 44100) - 660.0) < 5.0);
+        double ms = 0;
+        for (size_t i = 4000; i < 18000; ++i) ms += d[2 * i] * d[2 * i];
+        CHECK(std::fabs(std::sqrt(ms / 14000) - 0.3536) < 0.03);
+        CHECK(r.seek(11025));
+        CHECK(r.read(d.data(), 100) == 100);
+    }
+    CHECK(std::string(kData.string()).size() > 0);
+    TempDir tmp("files");
+    std::ofstream(tmp.path / "falso.wav") << "non sono un wav";
+    zl8::AudioFileReader r;
+    std::string err;
+    CHECK(!r.open(tmp.path / "falso.wav", err) && !err.empty());
+    CHECK(!r.open(tmp.path / "manca.flac", err));
+    CHECK(!r.isOpen());
+
+    std::vector<float> peaks;
+    CHECK(zl8::computeWaveform(kData / "sine_440_660.flac", 50, peaks, err));
+    CHECK(peaks.size() == 50);
+    CHECK(*std::min_element(peaks.begin(), peaks.end()) > 0.45f && *std::max_element(peaks.begin(), peaks.end()) < 0.55f);
+}
+
+static void testResampler() {
+    zl8::AudioFileReader r;
+    std::string err;
+    CHECK(r.open(kData / "sine_440_660.flac", err));
+    zl8::CubicResampler rs;
+    rs.reset(2, 1.0);
+    std::vector<float> out(1000 * 2);
+    rs.process(r, out.data(), 1000);
+    bool exact = true;  // rapporto 1: campioni originali
+    for (size_t i = 0; i < 1000; ++i) exact = exact && out[2 * i] == refSine(440, i);
+    CHECK(exact);
+    // 44,1 -> 48 kHz: frequenza conservata, ampiezza quasi invariata.
+    r.seek(0);
+    rs.reset(2, 44100.0 / 48000.0);
+    std::vector<float> up(24000 * 2);
+    rs.process(r, up.data(), 24000);
+    CHECK(std::fabs(zeroCrossHz(up, 2, 0, 1000, 23000, 48000) - 440.0) < 2.0);
+    CHECK(std::fabs(zeroCrossHz(up, 2, 1, 1000, 23000, 48000) - 660.0) < 2.0);
+    float err1 = 0;
+    for (size_t i = 100; i < 23000; ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        err1 = std::max(err1, std::fabs(up[2 * i] - static_cast<float>(0.5 * std::sin(2 * kPi * 440 * t))));
+    }
+    CHECK(err1 < 2e-3f);
+    CHECK(!rs.atEnd());
+    rs.process(r, up.data(), 2000);  // oltre la fine: silenzio
+    CHECK(rs.atEnd() && up[2 * 1999] == 0.0f);
+}
+
+static void testBackingPlayer() {
+    TempDir tmp("player");
+    CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 96000)));
+    CHECK(writeWavFloat(tmp.path / "mono.wav", 1, 48000, rampData(1, 4800)));
+    zl8::BackingPlayer p(zl8::BackingPlayer::Mode::Stereo);
+    p.setOutputRate(48000);
+    std::string err;
+    CHECK(p.state() == zl8::BackingPlayer::State::Empty);
+    CHECK(!p.load({tmp.path / "base.wav", tmp.path / "mono.wav"}, err));  // un solo file
+    CHECK(p.load({tmp.path / "base.wav"}, err));
+    CHECK(std::fabs(p.duration() - 2.0) < 1e-9);
+    CHECK(p.state() == zl8::BackingPlayer::State::Stopped);
+    CHECK(p.waitReady(3.0));
+    PlayerRun run(p);
+    run.block();
+    CHECK(run.pos[0] == -1 && run.ch[0][0] == 0.0f);  // fermo: silenzio
+
+    p.play();
+    bool ok = true;
+    for (int b = 0; b < 10; ++b) {
+        run.block();
+        for (unsigned i = 0; i < 256; ++i) {
+            const int64_t n = b * 256 + i;
+            ok = ok && run.pos[i] == n && run.ch[0][i] == rampVal(n) && run.ch[1][i] == -rampVal(n);
+        }
+    }
+    CHECK(ok);
+    CHECK(p.underruns() == 0);
+    p.pause();
+    run.block();
+    CHECK(run.pos[0] == -1 && run.ch[0][100] == 0.0f);
+    CHECK(p.state() == zl8::BackingPlayer::State::Paused);
+    CHECK(std::fabs(p.position() - 2560.0 / 48000) < 1e-9);
+    p.play();
+    run.block();
+    CHECK(run.pos[0] == 2560 && run.ch[0][0] == rampVal(2560));
+
+    // Spostamento: silenzio finché la coda è svuotata, poi dal campione giusto.
+    p.seek(1.0);
+    CHECK(std::fabs(p.position() - 1.0) < 1e-9);
+    run.block();
+    CHECK(run.pos[0] == -1);
+    run.sync();
+    run.block();
+    CHECK(run.pos[0] == 48000 && run.ch[0][0] == rampVal(48000) && run.pos[255] == 48255);
+
+    // Loop 0,5 - 0,6 s: dopo 28799 si torna a 24000 senza buchi.
+    p.setRange(0.5, 0.6, true);
+    p.seek(0.59);
+    run.sync();
+    std::vector<int64_t> seq;
+    bool vals = true;
+    for (int b = 0; b < 30; ++b) {
+        run.block();
+        for (unsigned i = 0; i < 256; ++i) {
+            seq.push_back(run.pos[i]);
+            vals = vals && run.pos[i] >= 0 && run.ch[0][i] == rampVal(run.pos[i]);
+        }
+    }
+    CHECK(vals);
+    CHECK(seq.front() == 28320);
+    bool cont = true;
+    int wraps = 0;
+    for (size_t i = 1; i < seq.size(); ++i) {
+        if (seq[i] == seq[i - 1] + 1) continue;
+        if (seq[i - 1] == 28799 && seq[i] == 24000) ++wraps;
+        else cont = false;
+    }
+    CHECK(cont && wraps >= 1);
+    CHECK(std::fabs(p.startPoint() - 0.5) < 1e-9 && std::fabs(p.endPoint() - 0.6) < 1e-9 && p.loop());
+
+    // Loop tolto mentre suona: prosegue oltre 0,6 s; punto di fine a 0,7 s: si ferma lì.
+    p.setRange(0.5, 0.7, false);
+    int64_t last = -1;
+    for (int b = 0; b < 400 && p.state() == zl8::BackingPlayer::State::Playing; ++b) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));  // ritmo simile al tempo reale
+        run.block();
+        for (unsigned i = 0; i < 256; ++i)
+            if (run.pos[i] >= 0) last = run.pos[i];
+    }
+    CHECK(p.state() == zl8::BackingPlayer::State::Stopped);
+    CHECK(last == 33599);
+    // PLAY dopo la fine riparte dal punto di inizio.
+    p.play();
+    run.sync();
+    run.block();
+    CHECK(run.pos[0] == 24000);
+    p.stop();
+    CHECK(std::fabs(p.position() - 0.5) < 1e-9);
+
+    // Mono sulla base stereo: stesso segnale su L e R; fine del file.
+    CHECK(p.load({tmp.path / "mono.wav"}, err));
+    CHECK(p.waitReady(3.0));
+    p.play();
+    int64_t played = 0;
+    bool dup = true;
+    for (int b = 0; b < 40; ++b) {
+        run.block();
+        for (unsigned i = 0; i < 256; ++i)
+            if (run.pos[i] >= 0) {
+                ++played;
+                dup = dup && run.ch[0][i] == run.ch[1][i] && run.ch[0][i] == rampVal(run.pos[i]);
+            }
+    }
+    CHECK(dup && played == 4800);
+    CHECK(p.state() == zl8::BackingPlayer::State::Stopped);
+    p.unload();
+    CHECK(p.state() == zl8::BackingPlayer::State::Empty);
+    CHECK(!p.load({tmp.path / "manca.wav"}, err));
+}
+
+static void testMultitrack() {
+    TempDir tmp("multi");
+    auto impulse = [](unsigned ch, size_t frames, size_t at) {
+        std::vector<float> v(frames * ch, 0.0f);
+        for (unsigned c = 0; c < ch; ++c) v[at * ch + c] = 0.5f + 0.1f * c;
+        return v;
+    };
+    CHECK(writeWavFloat(tmp.path / "a.wav", 1, 48000, impulse(1, 48000, 12000)));
+    CHECK(writeWavFloat(tmp.path / "b.wav", 2, 48000, impulse(2, 72000, 12000)));
+    CHECK(writeWavFloat(tmp.path / "c.wav", 1, 48000, impulse(1, 24000, 12000)));
+    zl8::BackingPlayer p(zl8::BackingPlayer::Mode::Multi);
+    p.setOutputRate(48000);
+    std::string err, warn;
+    CHECK(p.load({tmp.path / "a.wav", tmp.path / "b.wav", tmp.path / "c.wav"}, err, &warn));
+    CHECK(warn.empty());
+    const auto tr = p.tracks();
+    CHECK(tr.size() == 3);
+    if (tr.size() == 3) {
+        CHECK(tr[0].firstChannel == 0 && tr[0].channels == 1);
+        CHECK(tr[1].firstChannel == 1 && tr[1].channels == 2);
+        CHECK(tr[2].firstChannel == 3 && tr[2].channels == 1);
+        CHECK(tr[1].name == "b");
+    }
+    CHECK(std::fabs(p.duration() - 1.5) < 1e-9);  // la traccia più lunga
+    CHECK(p.waitReady(3.0));
+    PlayerRun run(p);
+    p.play();
+    std::array<int64_t, 5> hit;
+    hit.fill(-1);
+    for (int b = 0; b < 64; ++b) {
+        run.block();
+        for (unsigned c = 0; c < 5; ++c)
+            for (unsigned i = 0; i < 256; ++i)
+                if (run.ch[c][i] != 0.0f && hit[c] < 0) hit[c] = run.pos[i];
+    }
+    CHECK(hit[0] == 12000 && hit[1] == 12000 && hit[2] == 12000 && hit[3] == 12000);
+    CHECK(hit[4] == -1);  // canale non usato
+    // Spostamento: tutte le tracce dallo stesso campione.
+    p.seek(0.2);
+    run.sync();
+    hit.fill(-1);
+    for (int b = 0; b < 20; ++b) {
+        run.block();
+        for (unsigned c = 0; c < 4; ++c)
+            for (unsigned i = 0; i < 256; ++i)
+                if (run.ch[c][i] != 0.0f && hit[c] < 0) hit[c] = run.pos[i];
+    }
+    CHECK(hit[0] == 12000 && hit[1] == 12000 && hit[3] == 12000);
+
+    // Oltre 8 canali: i file in più vengono segnalati.
+    std::vector<fs::path> many;
+    for (int k = 0; k < 5; ++k) many.push_back(tmp.path / "b.wav");
+    CHECK(p.load(many, err, &warn));
+    CHECK(p.tracks().size() == 4 && !warn.empty());
+
+    // File a 44,1 kHz ricampionati a 48 kHz: durata in campioni di uscita.
+    zl8::BackingPlayer s(zl8::BackingPlayer::Mode::Stereo);
+    s.setOutputRate(48000);
+    CHECK(s.load({kData / "sine_440_660.flac"}, err));
+    CHECK(std::fabs(s.duration() - 0.5) < 1e-6);
+    CHECK(s.waitReady(3.0));
+    PlayerRun rs(s);
+    s.play();
+    int64_t played = 0;
+    std::vector<float> left;
+    for (int b = 0; b < 120 && s.state() == zl8::BackingPlayer::State::Playing; ++b) {
+        rs.block();
+        for (unsigned i = 0; i < 256; ++i)
+            if (rs.pos[i] >= 0) {
+                ++played;
+                left.push_back(rs.ch[0][i]);
+            }
+    }
+    CHECK(played == 24000);
+    CHECK(std::fabs(zeroCrossHz(left, 1, 0, 1000, 23000, 48000) - 440.0) < 2.0);
+    // Cambio di frequenza del motore: la base viene riaperta, posizione mantenuta.
+    s.seek(0.25);
+    s.setOutputRate(96000);
+    CHECK(std::fabs(s.duration() - 0.5) < 1e-6);
+    CHECK(std::fabs(s.position() - 0.25) < 1e-4);
+}
+
+static void testClick() {
+    zl8::ClickGenerator ck;
+    ck.prepare(48000);
+    zl8::ClickSettings cs;
+    cs.enabled = true;
+    cs.bpm = 120;
+    cs.beatsPerBar = 4;
+    cs.levelDb = 0;
+    ck.setSettings(cs);
+    auto onsets = [&](const int64_t* posStart, size_t total, std::vector<float>* peaks = nullptr) {
+        std::vector<int64_t> on;
+        std::vector<float> buf(256);
+        std::vector<int64_t> pos(256);
+        bool prevZero = true;
+        int64_t n = 0;
+        for (size_t b = 0; b < total / 256; ++b) {
+            for (unsigned i = 0; i < 256; ++i) pos[i] = posStart ? posStart[0] + n + i : -1;
+            ck.render(buf.data(), 256, posStart ? pos.data() : nullptr);
+            for (unsigned i = 0; i < 256; ++i) {
+                const bool z = buf[i] == 0.0f;
+                if (!z && prevZero) {
+                    on.push_back(n + i);
+                    if (peaks) peaks->push_back(std::fabs(buf[i]));
+                }
+                prevZero = z;
+            }
+            n += 256;
+        }
+        return on;
+    };
+    const int64_t zero = 0;
+    std::vector<float> pk;
+    auto on = onsets(&zero, 100096, &pk);
+    CHECK(on.size() == 5 && on[0] == 0 && on[1] == 24000 && on[2] == 48000 && on[4] == 96000);
+    CHECK(pk.size() == 5 && pk[0] > pk[1] * 1.5f && pk[4] > pk[3] * 1.5f);  // accento sul primo movimento
+    CHECK(std::fabs(pk[0] - 1.0f) < 1e-6f);
+    // Base partita da 0,75 s: il battito successivo cade a 1,0 s = 12000 campioni dopo.
+    const int64_t start = 36000;
+    on = onsets(&start, 40192);
+    CHECK(on.size() == 2 && on[0] == 12000 && on[1] == 36000);
+    // Offset del primo battito.
+    cs.offsetSec = 0.1f;
+    ck.setSettings(cs);
+    on = onsets(&zero, 30208);
+    CHECK(on.size() == 2 && on[0] == 4800 && on[1] == 28800);
+    // Base ferma: niente click se segue la base (prima si lascia finire l'ultimo).
+    onsets(nullptr, 2048);
+    on = onsets(nullptr, 30208);
+    CHECK(on.empty());
+    // Click libero: parte dal primo battito quando viene acceso.
+    cs.followPlayer = false;
+    cs.bpm = 90;
+    ck.setSettings(cs);
+    on = onsets(nullptr, 70144);
+    CHECK(on.size() == 3 && on[0] == 0 && on[1] == 32000 && on[2] == 64000);
+    cs.enabled = false;
+    ck.setSettings(cs);
+    on = onsets(nullptr, 30208);
+    CHECK(on.empty() && ck.currentBeat() == -1);
+}
+
+static void testVirtualChannels() {
+    zl8::MixerModel m;
+    m.setChannels(std::vector<std::string>(30, "ch"), false);
+    CHECK(m.size() == zl8::kPhysicalMaxChannels);
+    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    CHECK(m.stripCount() == 12 + zl8::kVirtualChannels);
+    CHECK(m.strip(12).name == "BASE L" && m.strip(13).name == "BASE R" && m.strip(14).name == "TRACCIA 1");
+    CHECK(m.strip(12 + zl8::kVirtClick).name == "CLICK" && m.virtualChannel(zl8::kVirtClick).mute);
+    CHECK(m.engineChannel(3) == 3 && m.engineChannel(12) == zl8::kVirtualBase);
+    auto snap = m.snapshot();
+    CHECK(snap.gainL[zl8::kVirtualBase] > 0.99f && snap.gainR[zl8::kVirtualBase] < 1e-6f);  // BASE L a sinistra
+    CHECK(snap.gainL[zl8::kVirtualBase + zl8::kVirtClick] == 0.0f);                       // CLICK in MUTE nel Master
+    // Solo su un canale virtuale: gli ingressi tacciono.
+    m.virtualChannel(zl8::kVirtMultiFirst).solo = true;
+    snap = m.snapshot();
+    CHECK(snap.gainL[0] == 0.0f && snap.gainL[zl8::kVirtualBase + zl8::kVirtMultiFirst] > 0.0f);
+    CHECK(m.audible(12 + zl8::kVirtMultiFirst) && !m.audible(0));
+    m.virtualChannel(zl8::kVirtMultiFirst).solo = false;
+    // Click solo nel monitor 2.
+    m.monitorSend(1, 12 + zl8::kVirtClick).levelDb = 0.0f;
+    auto ms = m.monitorSnapshot();
+    CHECK(ms.bus[1].gainL[zl8::kVirtualBase + zl8::kVirtClick] > 0.7f);
+    CHECK(ms.bus[0].gainL[zl8::kVirtualBase + zl8::kVirtClick] == 0.0f);
+    // JSON: canali e mandate virtuali conservati; file senza sezione "virtual" ok.
+    m.virtualChannel(zl8::kVirtBackingL).faderDb = -6.0f;
+    m.virtualChannel(4).name = "Cori";
+    zl8::MixerModel back;
+    back.setChannels(std::vector<std::string>(12, "ch"), false);
+    std::string err;
+    CHECK(back.fromJson(m.toJson(), err));
+    CHECK(back.virtualChannel(zl8::kVirtBackingL).faderDb == -6.0f && back.virtualChannel(4).name == "Cori");
+    CHECK(back.monitor(1).virtualSends[zl8::kVirtClick].levelDb == 0.0f);
+    CHECK(back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":2,"channels":[]})", err));
+    // Preset monitor con le mandate virtuali.
+    zl8::MixerModel pre;
+    pre.setChannels(std::vector<std::string>(12, "ch"), false);
+    CHECK(pre.monitorFromJson(0, m.monitorToJson(1), err));
+    CHECK(pre.monitor(0).virtualSends[zl8::kVirtClick].levelDb == 0.0f);
+
+    // Configurazione del click.
+    zl8::AppConfig cfg;
+    cfg.click.bpm = 97.5f;
+    cfg.click.beatsPerBar = 7;
+    cfg.click.followPlayer = false;
+    TempDir tmp("clickcfg");
+    CHECK(zl8::saveConfig(tmp.path / "c.json", cfg, err));
+    zl8::AppConfig rd;
+    auto r = zl8::loadConfig(tmp.path / "c.json", rd);
+    CHECK(r.ok && r.warnings.empty() && rd.click.bpm == 97.5f && rd.click.beatsPerBar == 7 && !rd.click.followPlayer);
+    rd.click.bpm = 500;
+    CHECK(!zl8::sanitizeConfig(rd).empty() && rd.click.bpm == 120.0f);
+}
+
+static void testEngineBacking() {
+    TempDir tmp("engbt");
+    CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 48000)));
+    OfflineRig rig(0);
+    zl8::MixerModel m;
+    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = true;
+    m.monitorSend(0, 12 + zl8::kVirtBackingR).levelDb = 0.0f;  // BASE R nel monitor 1
+    m.monitor(0).outLeft = 2;
+    rig.e.setMixer(m.snapshot());
+    rig.e.setMonitors(m.monitorSnapshot());
+    rig.run(4, [](unsigned, size_t) { return 0.0f; });
+    auto& bp = rig.e.backing();
+    std::string err;
+    CHECK(bp.load({tmp.path / "base.wav"}, err));
+    CHECK(bp.waitReady(3.0));
+    zl8::ClickSettings cs;
+    cs.enabled = true;
+    rig.e.click().setSettings(cs);
+    TempDir rec("engrec");
+    const std::vector<zl8::RecordSource> src{{zl8::TapKind::Virtual, zl8::kVirtBackingL, 2, "Base"},
+                                             {zl8::TapKind::Virtual, zl8::kVirtClick, 1, "Click"}};
+    CHECK(rig.e.recorder().start(rec.path, src, 48000, zl8::SampleFormat::Float32, err));
+    bp.play();
+    bool master = true, mon = true;
+    for (int b = 0; b < 20; ++b) {
+        rig.run(1, [](unsigned, size_t) { return 0.0f; });
+        for (unsigned i = 0; i < 256; ++i) {
+            const int64_t n = b * 256 + i;
+            // Master: BASE L tutta a sinistra (uscita 1), BASE R a destra (uscita 2).
+            master = master && std::fabs(rig.out[i] - rampVal(n)) < 1e-6f && std::fabs(rig.out[256 + i] + rampVal(n)) < 1e-6f;
+            // Monitor 1 (uscita 3): BASE R con pan al centro.
+            mon = mon && std::fabs(rig.out[2 * 256 + i] + 0.70710678f * rampVal(n)) < 1e-5f;
+        }
+    }
+    CHECK(master);
+    CHECK(mon);
+    CHECK(rig.e.readVirtualMeter(zl8::kVirtBackingL).peak > 0.4f);
+    CHECK(rig.e.readVirtualMeter(zl8::kVirtClick).peak > 0.4f);   // click attivo (in MUTE nel Master)
+    CHECK(rig.e.click().currentBeat() == 0);
+    auto st = rig.e.recorder().stop();
+    CHECK(st.frames == 20u * 256u);
+    unsigned ch = 0, rate = 0, bits = 0;
+    auto d = readWav(rig.e.recorder().files()[0], ch, rate, bits);
+    bool same = ch == 2 && d.size() == 2u * 20u * 256u;
+    for (size_t n = 0; same && n < d.size() / 2; ++n) same = d[2 * n] == rampVal(static_cast<int64_t>(n)) && d[2 * n + 1] == -rampVal(static_cast<int64_t>(n));
+    CHECK(same);
+    auto c = readWav(rig.e.recorder().files()[1], ch, rate, bits);
+    CHECK(c.size() == 20u * 256u && c[0] != 0.0f && c[1] != 0.0f);  // click sul campione 0
+
+    // Nessuna allocazione nel callback con base, multitraccia e click attivi.
+    CHECK(rig.e.multitrack().load({tmp.path / "base.wav", tmp.path / "base.wav"}, err));
+    CHECK(rig.e.multitrack().waitReady(3.0));
+    rig.e.multitrack().play();
+    rig.run(4, [](unsigned, size_t) { return 0.0f; });
+    g_allocs = 0;
+    g_countAllocs = true;
+    for (int i = 0; i < 60; ++i) rig.e.process(rig.in.data(), rig.out.data(), rig.frames, false, false);
+    g_countAllocs = false;
+    CHECK(g_allocs.load() == 0);
+    CHECK(bp.underruns() == 0);
+    bp.unload();
+    rig.e.multitrack().unload();
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
         zl8::AppConfig cfg;
@@ -1790,6 +2315,13 @@ int main(int argc, char** argv) {
     testRecordingPauseAndLimits();
     testRecordingNoAllocation();
     testRecordingConfig();
+    testAudioFiles();
+    testResampler();
+    testBackingPlayer();
+    testMultitrack();
+    testClick();
+    testVirtualChannels();
+    testEngineBacking();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;

@@ -269,12 +269,39 @@ CMake aggiornato, istruzioni, test e documentazione.
   La coda copre 4 s di blocco del disco; oltre, i campioni persi sono
   segnalati. Lo spazio libero è una stima del sistema operativo.
 
-### Fase 8 – Backing Track
-- Decodifica WAV/AIFF (dr_wav), FLAC (dr_flac), MP3 (dr_mp3), OGG (stb_vorbis) in thread dedicato.
-- Player stereo come ingresso virtuale; player multitraccia sincronizzato;
-  loop, punti inizio/fine, forma d'onda.
-- Click interno (BPM, metrica, accenti) e routing per monitor.
-- Test: sincronizzazione tracce, durata, click al campione giusto.
+### Fase 8 – Backing Track ✅ (da provare con il sistema reale)
+- Decodifica WAV/AIFF (dr_wav), FLAC (dr_flac), MP3 (dr_mp3), OGG Vorbis
+  (stb_vorbis): file singoli via FetchContent, nessuna libreria di sistema.
+- **Base stereo** e **multitraccia** (più file, fino a 8 canali): un thread
+  per lettore decodifica, ricampiona (Hermite cubico; esatto a parità di
+  frequenza) e mette in **una sola coda** i campioni di tutte le tracce con la
+  loro posizione: sincronizzazione per costruzione. Coda di 1 s.
+- PLAY/PAUSA/STOP/ritorno all'inizio, spostamento (clic sulla forma d'onda),
+  punti di inizio e fine, LOOP senza buchi (il ritorno all'inizio è nella
+  coda), durata, tempo trascorso e mancante, forma d'onda calcolata in un
+  thread. Spostamento: il callback tace finché la coda vecchia è svuotata
+  (protocollo a generazioni: richiesta → decoder fermo → coda svuotata dal
+  callback → ripartenza), pochi ms di silenzio.
+- **Canali virtuali** del mixer a indici fissi del motore (21-31): BASE L/R,
+  TRACCIA 1-8, CLICK. Fader, pan, mute, solo, mandate ai 4 monitor, meter,
+  salvati in `mixer.json` (`virtual`, `virtualSends`) e nei preset monitor.
+  Gli ingressi fisici del mixer sono quindi al massimo 21 (lo L-8 ne ha 12).
+- **Click** generato nel callback al campione esatto: BPM (30-300, TAP),
+  metrica 1-12, accento, volume, offset. Segue la posizione della base (resta
+  a tempo dopo spostamenti e loop) o gira da solo. Parte in MUTE nel Master.
+  Impostazioni in `user.json` (sezione `click`).
+- Registrazione (Fase 7) delle basi (ogni traccia) e del click.
+- Test: lettura dei 5 formati (file di prova in `tests/data`), ricampionamento,
+  posizione/pausa/spostamento/loop/fine al campione, tracce sincronizzate dopo
+  spostamenti, durata con ricampionamento, cambio di frequenza del motore,
+  click al campione giusto (anche con offset e base partita a metà), canali
+  virtuali nel mixer e nei monitor, basi e click nel motore e nella
+  registrazione, nessuna allocazione nel callback.
+- **Limiti**: cambiare il loop mentre suona causa pochi ms di silenzio (si
+  svuota la coda). Gli MP3 vengono scansionati all'apertura per conoscerne la
+  durata (qualche decimo di secondo per file lunghi). Ricampionamento cubico:
+  buono per l'ascolto, non di qualità mastering. I file caricati non vengono
+  ricordati alla riapertura: arriveranno con i profili (Fase 9).
 
 ### Fase 9 – Profili, scene, scalette
 - Song Profile JSON versionati (LOAD, SAVE, SAVE AS, DUPLICATE, DELETE,
@@ -300,7 +327,8 @@ CMake aggiornato, istruzioni, test e documentazione.
 | nlohmann/json 3.12 | 1 | JSON | FetchContent (header-only) |
 | RtAudio 6 | 2 | Audio I/O | FetchContent |
 | KissFFT 131.2.0 | 4 | FFT | FetchContent (solo i sorgenti C) |
-| dr_libs (dr_wav) | 7 | Scrittura e lettura WAV | FetchContent (file singoli, commit fissato) |
+| dr_libs (dr_wav, dr_flac, dr_mp3) | 7-8 | Registrazione WAV, lettura basi | FetchContent (file singoli, commit fissato) |
+| stb_vorbis | 8 | Basi OGG Vorbis | FetchContent (file singolo, commit fissato) |
 
 ## Fonti
 - [Manuale operativo Zoom L-8 (PDF)](https://www.adorama.com/col/productManuals/ZOZL8D.pdf)

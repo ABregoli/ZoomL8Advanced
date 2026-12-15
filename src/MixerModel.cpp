@@ -94,6 +94,23 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg) {
         fixes.push_back("antiLarsen.maxCutDb fuori range (-30..-3), uso -12");
         al.maxCutDb = -12.0f;
     }
+    auto& ck = cfg.click;
+    if (!(ck.bpm >= 30.0f && ck.bpm <= 300.0f)) {
+        fixes.push_back("click.bpm fuori range (30..300), uso 120");
+        ck.bpm = 120.0f;
+    }
+    if (ck.beatsPerBar < 1 || ck.beatsPerBar > 12) {
+        fixes.push_back("click.beatsPerBar fuori range (1..12), uso 4");
+        ck.beatsPerBar = 4;
+    }
+    if (!(ck.levelDb >= -40.0f && ck.levelDb <= 0.0f)) {
+        fixes.push_back("click.levelDb fuori range (-40..0), uso -6");
+        ck.levelDb = -6.0f;
+    }
+    if (!(ck.offsetSec >= 0.0f && ck.offsetSec <= 10.0f)) {
+        fixes.push_back("click.offsetSec fuori range (0..10), uso 0");
+        ck.offsetSec = 0.0f;
+    }
     PathSettings def;
     if (cfg.paths.profiles.empty()) cfg.paths.profiles = def.profiles;
     if (cfg.paths.setlists.empty()) cfg.paths.setlists = def.setlists;
@@ -180,6 +197,15 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         readField(*it, "backing", cfg.recording.backing, r.warnings, "recording");
         readField(*it, "click", cfg.recording.click, r.warnings, "recording");
     }
+    if (auto it = j.find("click"); it != j.end() && it->is_object()) {
+        readField(*it, "enabled", cfg.click.enabled, r.warnings, "click");
+        readField(*it, "bpm", cfg.click.bpm, r.warnings, "click");
+        readField(*it, "beatsPerBar", cfg.click.beatsPerBar, r.warnings, "click");
+        readField(*it, "accent", cfg.click.accent, r.warnings, "click");
+        readField(*it, "levelDb", cfg.click.levelDb, r.warnings, "click");
+        readField(*it, "followPlayer", cfg.click.followPlayer, r.warnings, "click");
+        readField(*it, "offsetSec", cfg.click.offsetSec, r.warnings, "click");
+    }
     cfg.version = kConfigVersion;
     auto fixes = sanitizeConfig(cfg);
     r.warnings.insert(r.warnings.end(), fixes.begin(), fixes.end());
@@ -232,6 +258,14 @@ std::string configToJson(const AppConfig& cfg) {
           {"monitors", cfg.recording.monitors},
           {"backing", cfg.recording.backing},
           {"click", cfg.recording.click}}},
+        {"click",
+         {{"enabled", cfg.click.enabled},
+          {"bpm", cfg.click.bpm},
+          {"beatsPerBar", cfg.click.beatsPerBar},
+          {"accent", cfg.click.accent},
+          {"levelDb", cfg.click.levelDb},
+          {"followPlayer", cfg.click.followPlayer},
+          {"offsetSec", cfg.click.offsetSec}}},
     };
     return j.dump(2) + "\n";
 }
@@ -390,8 +424,27 @@ float faderDbToPos(float db) {
     return 1.0f;
 }
 
+std::string virtualChannelDefaultName(unsigned v) {
+    if (v == kVirtBackingL) return "BASE L";
+    if (v == kVirtBackingR) return "BASE R";
+    if (v == kVirtClick) return "CLICK";
+    return "TRACCIA " + std::to_string(v - kVirtMultiFirst + 1);
+}
+
+std::array<ChannelStrip, kVirtualChannels> MixerModel::defaultVirtual() {
+    static_assert(kVirtClick + 1 == kVirtualChannels);
+    std::array<ChannelStrip, kVirtualChannels> a;
+    for (unsigned v = 0; v < kVirtualChannels; ++v) a[v].name = virtualChannelDefaultName(v);
+    a[kVirtBackingL].pan = -1.0f;
+    a[kVirtBackingR].pan = 1.0f;
+    // Il click di norma va solo in cuffia: nel Master parte in MUTE.
+    a[kVirtClick].mute = true;
+    return a;
+}
+
 void MixerModel::setChannels(const std::vector<std::string>& names, bool zoomL8) {
-    const size_t n = std::min<size_t>(names.size(), kMixerMaxChannels);
+    // Gli indici dal kPhysicalMaxChannels in su sono dei canali virtuali (Fase 8).
+    const size_t n = std::min<size_t>(names.size(), kPhysicalMaxChannels);
     zoomL8_ = zoomL8;
     for (auto& m : monitors_) {
         // Come per i canali: le mandate in più restano da parte, quelle nuove
@@ -435,11 +488,12 @@ void MixerModel::setChannels(const std::vector<std::string>& names, bool zoomL8)
 }
 
 bool MixerModel::anySolo() const {
-    return std::any_of(channels_.begin(), channels_.end(), [](const ChannelStrip& c) { return c.solo; });
+    auto solo = [](const ChannelStrip& c) { return c.solo; };
+    return std::any_of(channels_.begin(), channels_.end(), solo) || std::any_of(virtual_.begin(), virtual_.end(), solo);
 }
 
 bool MixerModel::audible(size_t i) const {
-    const auto& c = channels_.at(i);
+    const auto& c = strip(i);
     if (c.mute) return false;
     return !anySolo() || c.solo;
 }
@@ -456,6 +510,15 @@ MixerSnapshot MixerModel::snapshot() const {
         const float g = on ? dbToGain(c.faderDb) : 0.0f;
         s.gainL[i] = g * l;
         s.gainR[i] = g * r;
+    }
+    for (unsigned v = 0; v < kVirtualChannels; ++v) {
+        const auto& c = virtual_[v];
+        const bool on = !c.mute && (!solo || c.solo);
+        float l = 0, r = 0;
+        panGains(c.pan, l, r);
+        const float g = on ? dbToGain(c.faderDb) : 0.0f;
+        s.gainL[kVirtualBase + v] = g * l;
+        s.gainR[kVirtualBase + v] = g * r;
     }
     s.masterGain = master_.mute ? 0.0f : dbToGain(master_.faderDb);
     s.outLeft = master_.outLeft;
@@ -500,8 +563,12 @@ json MixerModel::busToJson(const MonitorBus& m) {
     for (const auto* list : {&m.sends, &m.hiddenSends})
         for (const auto& x : *list)
             sends.push_back({{"levelDb", x.levelDb}, {"pan", x.pan}, {"mute", x.mute}, {"solo", x.solo}});
+    json vsends = json::array();
+    for (const auto& x : m.virtualSends)
+        vsends.push_back({{"levelDb", x.levelDb}, {"pan", x.pan}, {"mute", x.mute}, {"solo", x.solo}});
     return {{"name", m.name},     {"faderDb", m.faderDb},   {"mute", m.mute},   {"mono", m.mono},
-            {"outLeft", m.outLeft}, {"outRight", m.outRight}, {"sends", sends}, {"eq", eqToJson(m.eq)}};
+            {"outLeft", m.outLeft}, {"outRight", m.outRight}, {"sends", sends}, {"virtualSends", vsends},
+            {"eq", eqToJson(m.eq)}};
 }
 
 void MixerModel::busFromJson(const json& j, MonitorBus& m) {
@@ -513,13 +580,24 @@ void MixerModel::busFromJson(const json& j, MonitorBus& m) {
     m.outRight = clampOut(j.value("outRight", m.outRight));
     if (auto it = j.find("sends"); it != j.end() && it->is_array()) {
         // Abbinate per posizione ai canali esistenti; quelle in più conservate.
-        const size_t total = std::min<size_t>(it->size(), kMixerMaxChannels);
+        const size_t total = std::min<size_t>(it->size(), kPhysicalMaxChannels);
         if (total > m.sends.size() && total - m.sends.size() > m.hiddenSends.size())
             m.hiddenSends.resize(total - m.sends.size()); // conserva le mandate nascoste oltre il file
         for (size_t i = 0; i < total; ++i) {
             const auto& x = (*it)[i];
             if (!x.is_object()) continue;
             auto& d = i < m.sends.size() ? m.sends[i] : m.hiddenSends[i - m.sends.size()];
+            d.levelDb = std::clamp(x.value("levelDb", d.levelDb), kFaderMinDb, kFaderMaxDb);
+            d.pan = std::clamp(x.value("pan", d.pan), -1.0f, 1.0f);
+            d.mute = x.value("mute", d.mute);
+            d.solo = x.value("solo", d.solo);
+        }
+    }
+    if (auto it = j.find("virtualSends"); it != j.end() && it->is_array()) {
+        for (size_t i = 0; i < std::min<size_t>(it->size(), kVirtualChannels); ++i) {
+            const auto& x = (*it)[i];
+            if (!x.is_object()) continue;
+            auto& d = m.virtualSends[i];
             d.levelDb = std::clamp(x.value("levelDb", d.levelDb), kFaderMinDb, kFaderMaxDb);
             d.pan = std::clamp(x.value("pan", d.pan), -1.0f, 1.0f);
             d.mute = x.value("mute", d.mute);
@@ -536,8 +614,10 @@ std::array<MonitorBus, kMonitorBuses> MixerModel::defaultMonitors() {
 }
 
 bool MixerModel::monitorAnySolo(size_t b) const {
-    const auto& s = monitors_.at(b).sends;
-    return std::any_of(s.begin(), s.end(), [](const MonitorSend& x) { return x.solo; });
+    const auto& m = monitors_.at(b);
+    auto solo = [](const MonitorSend& x) { return x.solo; };
+    return std::any_of(m.sends.begin(), m.sends.end(), solo) ||
+           std::any_of(m.virtualSends.begin(), m.virtualSends.end(), solo);
 }
 
 MonitorSnapshot MixerModel::monitorSnapshot() const {
@@ -548,8 +628,7 @@ MonitorSnapshot MixerModel::monitorSnapshot() const {
         auto& o = snap.bus[b];
         const bool solo = monitorAnySolo(b);
         const float busGain = m.mute ? 0.0f : dbToGain(m.faderDb);
-        for (size_t i = 0; i < m.sends.size() && i < kMixerMaxChannels; ++i) {
-            const auto& x = m.sends[i];
+        auto put = [&](size_t i, const MonitorSend& x) {
             const bool on = !x.mute && (!solo || x.solo);
             const float g = on ? dbToGain(x.levelDb) * busGain : 0.0f;
             if (m.mono) {
@@ -561,7 +640,9 @@ MonitorSnapshot MixerModel::monitorSnapshot() const {
                 o.gainL[i] = g * l;
                 o.gainR[i] = g * r;
             }
-        }
+        };
+        for (size_t i = 0; i < m.sends.size() && i < kPhysicalMaxChannels; ++i) put(i, m.sends[i]);
+        for (unsigned v = 0; v < kVirtualChannels; ++v) put(kVirtualBase + v, m.virtualSends[v]);
         o.outLeft = m.outLeft;
         o.outRight = m.outRight;
         o.mono = m.mono;
@@ -639,11 +720,15 @@ std::string MixerModel::toJson() const {
     for (const auto* list : {&channels_, &hidden_})
         for (const auto& c : *list)
             chans.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
+    json virt = json::array();
+    for (const auto& c : virtual_)
+        virt.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
     json mons = json::array();
     for (const auto& m : monitors_) mons.push_back(busToJson(m));
     json j = {{"format", "ZoomL8Advanced.Mixer"},
               {"version", kFormatVersion},
               {"channels", chans},
+              {"virtual", virt},
               {"monitors", mons},
               {"master",
                {{"faderDb", master_.faderDb},
@@ -675,6 +760,7 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
     // Si lavora su una copia: in caso di errore il mixer resta com'era.
     std::vector<ChannelStrip> chans = channels_;
     std::vector<ChannelStrip> hidden = hidden_;
+    auto virt = virtual_;
     MasterStrip master = master_;
     auto monitors = monitors_;
     try {
@@ -684,13 +770,25 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
         }
         if (auto it = j.find("channels"); it != j.end() && it->is_array()) {
             // I canali oltre quelli del dispositivo attuale vengono conservati a parte.
-            const size_t total = std::min<size_t>(it->size(), kMixerMaxChannels);
+            const size_t total = std::min<size_t>(it->size(), kPhysicalMaxChannels);
             if (total > chans.size() && total - chans.size() > hidden.size())
                 hidden.resize(total - chans.size()); // conserva i nascosti oltre il file
             for (size_t i = 0; i < total; ++i) {
                 const auto& c = (*it)[i];
                 if (!c.is_object()) continue;
                 auto& d = i < chans.size() ? chans[i] : hidden[i - chans.size()];
+                d.name = c.value("name", d.name);
+                d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
+                d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
+                d.mute = c.value("mute", d.mute);
+                d.solo = c.value("solo", d.solo);
+            }
+        }
+        if (auto it = j.find("virtual"); it != j.end() && it->is_array()) {
+            for (size_t i = 0; i < std::min<size_t>(it->size(), kVirtualChannels); ++i) {
+                const auto& c = (*it)[i];
+                if (!c.is_object()) continue;
+                auto& d = virt[i];
                 d.name = c.value("name", d.name);
                 d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
                 d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
@@ -710,6 +808,7 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
     }
     channels_ = std::move(chans);
     hidden_ = std::move(hidden);
+    virtual_ = std::move(virt);
     master_ = master;
     monitors_ = std::move(monitors);
     return true;

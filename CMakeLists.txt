@@ -3,10 +3,11 @@
 # Fase 2: RtAudio, motore audio, dispositivo L-8, diagnostica.
 # Fase 3: mixer. Fase 4: analizzatori FFT (KissFFT). Fase 5: monitor ed EQ.
 # Fase 6: anti-Larsen. Fase 7: registrazione WAV (dr_wav).
+# Fase 8: basi (dr_wav, dr_flac, dr_mp3, stb_vorbis) e click.
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.7.0
+    VERSION 0.8.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -87,7 +88,13 @@ FetchContent_Declare(dr_libs
     GIT_TAG        dfbebc36e7a17a0f9511798c1bd77d96f0e74413
     SOURCE_SUBDIR  zl8-no-cmake)
 
-FetchContent_MakeAvailable(fltk nlohmann_json rtaudio kissfft dr_libs)
+# --- stb_vorbis (Fase 8: basi OGG Vorbis; pubblico dominio / MIT) ------------
+FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG        21866938dc8288aec83f31bb02e655a0d3847cd7
+    SOURCE_SUBDIR  zl8-no-cmake)
+
+FetchContent_MakeAvailable(fltk nlohmann_json rtaudio kissfft dr_libs stb)
 
 add_library(zl8_kissfft STATIC
     ${kissfft_SOURCE_DIR}/kiss_fft.c
@@ -104,11 +111,22 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/zl8_audiofile_impl.c CONTENT
 "/* Generato da CMakeLists.txt: implementazioni delle librerie audio a file singolo. */
 #define DR_WAV_IMPLEMENTATION
 #include <dr_wav.h>
+#define DR_FLAC_IMPLEMENTATION
+#include <dr_flac.h>
+#define DR_MP3_IMPLEMENTATION
+#include <dr_mp3.h>
 ")
-add_library(zl8_audiofile STATIC ${CMAKE_CURRENT_BINARY_DIR}/zl8_audiofile_impl.c)
-target_include_directories(zl8_audiofile SYSTEM PUBLIC ${dr_libs_SOURCE_DIR})
+add_library(zl8_audiofile STATIC
+    ${CMAKE_CURRENT_BINARY_DIR}/zl8_audiofile_impl.c
+    ${stb_SOURCE_DIR}/stb_vorbis.c)
+target_include_directories(zl8_audiofile SYSTEM PUBLIC ${dr_libs_SOURCE_DIR} ${stb_SOURCE_DIR})
+# stb_vorbis.c si compila come implementazione; altrove si include solo
+# l'interfaccia (STB_VORBIS_HEADER_ONLY).
 if(MSVC)
     target_compile_definitions(zl8_audiofile PRIVATE _CRT_SECURE_NO_WARNINGS)
+    set_source_files_properties(${stb_SOURCE_DIR}/stb_vorbis.c PROPERTIES COMPILE_OPTIONS "/wd4244;/wd4245;/wd4456;/wd4457;/wd4701")
+else()
+    set_source_files_properties(${stb_SOURCE_DIR}/stb_vorbis.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
 find_package(Threads REQUIRED)
@@ -159,6 +177,7 @@ if(ZL8_BUILD_TESTS)
     enable_testing()
     add_executable(zl8_tests tests/test_main.cpp)
     target_link_libraries(zl8_tests PRIVATE zl8_core zl8_audiofile)
+    target_compile_definitions(zl8_tests PRIVATE ZL8_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     add_test(NAME core_tests COMMAND zl8_tests)
     add_test(NAME diag_demo
              COMMAND zl8_diag --demo --seconds 1 --latency 1 1

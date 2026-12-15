@@ -95,6 +95,17 @@ struct RecordingSettings {
     bool click = false;     // click (Fase 8)
 };
 
+// Click / metronomo (Fase 8).
+struct ClickSettings {
+    bool enabled = false;
+    float bpm = 120.0f;          // 30..300
+    unsigned beatsPerBar = 4;    // 1..12
+    bool accent = true;          // primo movimento più acuto e più forte
+    float levelDb = -6.0f;       // -40..0 dBFS (prima del canale CLICK del mixer)
+    bool followPlayer = true;    // battiti agganciati alla posizione della base
+    float offsetSec = 0.0f;      // posizione del primo battito nella base (0..10 s)
+};
+
 struct AppConfig {
     int version = kConfigVersion;
     AudioSettings audio;
@@ -103,6 +114,7 @@ struct AppConfig {
     AnalyzerSettings analyzer;
     AntiLarsenSettings antiLarsen;
     RecordingSettings recording;
+    ClickSettings click;
 };
 
 // Esito di un'operazione di caricamento/validazione: gli avvisi non bloccano,
@@ -355,6 +367,18 @@ private:
 };
 
 inline constexpr unsigned kMixerMaxChannels = 32;
+
+// Fase 8: canali virtuali (basi e click) in coda ai canali del mixer, a
+// indici fissi del motore: i primi kPhysicalMaxChannels sono ingressi fisici.
+inline constexpr unsigned kVirtualChannels = 11;
+inline constexpr unsigned kVirtualBase = kMixerMaxChannels - kVirtualChannels;  // 21
+inline constexpr unsigned kPhysicalMaxChannels = kVirtualBase;
+inline constexpr unsigned kVirtBackingL = 0;      // base stereo L
+inline constexpr unsigned kVirtBackingR = 1;      // base stereo R
+inline constexpr unsigned kVirtMultiFirst = 2;    // multitraccia: 8 canali mono
+inline constexpr unsigned kMultiMaxChannels = 8;
+inline constexpr unsigned kVirtClick = kVirtMultiFirst + kMultiMaxChannels;  // 10
+std::string virtualChannelDefaultName(unsigned v);
 inline constexpr float kFaderMinDb = -90.0f;  // valore usato per "-inf"
 inline constexpr float kFaderMaxDb = 10.0f;   // corsa massima del fader (+10 dB come lo L-8)
 
@@ -479,6 +503,7 @@ struct MonitorBus {
     int outRight = -1;
     std::vector<MonitorSend> sends; // uno per ingresso
     std::vector<MonitorSend> hiddenSends; // mandate di canali non presenti sul dispositivo attuale
+    std::array<MonitorSend, kVirtualChannels> virtualSends{};  // Fase 8: basi e click
     EqSettings eq = EqSettings::defaults();
 };
 
@@ -542,8 +567,28 @@ public:
     // (se nel frattempo l'utente non l'ha cambiata).
     void fitOutputs(unsigned outputs);
 
+    // Fase 8: canali virtuali (basi, multitraccia, click). Indice "globale"
+    // di striscia: 0..size()-1 ingressi fisici, poi i kVirtualChannels virtuali.
+    ChannelStrip& virtualChannel(unsigned v) { return virtual_.at(v); }
+    const ChannelStrip& virtualChannel(unsigned v) const { return virtual_.at(v); }
+    size_t stripCount() const { return channels_.size() + kVirtualChannels; }
+    ChannelStrip& strip(size_t g) { return g < channels_.size() ? channels_[g] : virtual_.at(g - channels_.size()); }
+    const ChannelStrip& strip(size_t g) const {
+        return g < channels_.size() ? channels_[g] : virtual_.at(g - channels_.size());
+    }
+    MonitorSend& monitorSend(size_t b, size_t g) {
+        auto& m = monitors_.at(b);
+        return g < m.sends.size() ? m.sends[g] : m.virtualSends.at(g - m.sends.size());
+    }
+    // Indice del canale nel motore audio (ingresso fisico o kVirtualBase + v).
+    unsigned engineChannel(size_t g) const {
+        return g < channels_.size() ? static_cast<unsigned>(g) : kVirtualBase + static_cast<unsigned>(g - channels_.size());
+    }
+    static std::array<ChannelStrip, kVirtualChannels> defaultVirtual();
+
 private:
     std::vector<ChannelStrip> channels_;
+    std::array<ChannelStrip, kVirtualChannels> virtual_ = defaultVirtual();
     // Canali salvati oltre quelli del dispositivo attuale: conservati e
     // riscritti nel file, tornano in uso con un dispositivo più grande.
     std::vector<ChannelStrip> hidden_;
@@ -850,6 +895,151 @@ std::string sessionInfoToJson(const SessionInfo& info);
 bool writeSessionInfo(const std::filesystem::path& sessionDir, const SessionInfo& info, std::string& error);
 std::string localTimeIso();
 
+// ===========================================================================
+// FASE 8 - Basi musicali e click (RecordingEngine.cpp, DSPProcessor.cpp)
+// ===========================================================================
+// Lettura dei file audio: WAV/AIFF (dr_wav), FLAC (dr_flac), MP3 (dr_mp3),
+// OGG Vorbis (stb_vorbis). Solo thread non real-time (decodifica e GUI).
+struct AudioFileInfo {
+    std::string format;     // "WAV", "AIFF", "FLAC", "MP3", "OGG"
+    unsigned channels = 0;
+    unsigned sampleRate = 0;
+    uint64_t frames = 0;    // 0 se sconosciuto
+    double seconds() const { return sampleRate ? static_cast<double>(frames) / sampleRate : 0.0; }
+};
+
+class AudioFileReader {
+public:
+    AudioFileReader();
+    ~AudioFileReader();
+    AudioFileReader(const AudioFileReader&) = delete;
+    AudioFileReader& operator=(const AudioFileReader&) = delete;
+
+    bool open(const std::filesystem::path& file, std::string& error);
+    void close();
+    bool isOpen() const;
+    const AudioFileInfo& info() const { return info_; }
+    // Legge fino a 'frames' campioni interlacciati (float -1..1); 0 = fine.
+    size_t read(float* interleaved, size_t frames);
+    bool seek(uint64_t frame);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    AudioFileInfo info_;
+};
+
+// Forma d'onda riassunta: per ogni punto il picco assoluto (0..1) di tutti i canali.
+bool computeWaveform(const std::filesystem::path& file, size_t points, std::vector<float>& peaks,
+                     std::string& error, const std::atomic<bool>* cancel = nullptr);
+
+// Ricampionatore a flusso con interpolazione cubica (Hermite a 4 punti).
+// Con rapporto 1 restituisce i campioni originali esatti.
+class CubicResampler {
+public:
+    // ratio = frequenza sorgente / frequenza di uscita; startFrac = parte
+    // frazionaria della posizione di partenza nella sorgente (0..1).
+    void reset(unsigned channels, double ratio, double startFrac = 0.0);
+    // Produce outFrames campioni interlacciati leggendo da src; finito il
+    // file continua con silenzio (atEnd() diventa vero).
+    void process(AudioFileReader& src, float* out, size_t outFrames);
+    bool atEnd() const { return eof_; }
+
+private:
+    unsigned ch_ = 2;
+    double ratio_ = 1.0;
+    double pos_ = 1.0;            // posizione in buf_ (frame); buf_[0] = campione precedente
+    std::vector<float> buf_;
+    size_t frames_ = 0;           // frame validi in buf_
+    bool eof_ = false;
+};
+
+// Lettore di basi: un file stereo (BASE) o più file sincronizzati
+// (MULTITRACCIA, fino a kMultiMaxChannels canali in tutto). Un thread decodifica,
+// ricampiona alla frequenza del motore e mette i campioni di TUTTE le tracce,
+// interlacciati e con la loro posizione, in una sola coda: le tracce sono
+// sincronizzate per costruzione. Il callback legge senza allocare né bloccare.
+class BackingPlayer {
+public:
+    enum class Mode { Stereo, Multi };
+    enum class State { Empty, Stopped, Playing, Paused };
+    struct Track {
+        std::string name;        // nome del file senza estensione
+        std::filesystem::path path;
+        AudioFileInfo info;
+        unsigned firstChannel = 0;  // primo canale di uscita del lettore
+        unsigned channels = 0;      // canali usati (1 o 2)
+    };
+    static constexpr unsigned kMaxBlock = 8192;
+    static constexpr double kQueueSeconds = 1.0;
+
+    explicit BackingPlayer(Mode mode);
+    ~BackingPlayer();
+    BackingPlayer(const BackingPlayer&) = delete;
+    BackingPlayer& operator=(const BackingPlayer&) = delete;
+
+    Mode mode() const { return mode_; }
+    unsigned outputChannels() const { return mode_ == Mode::Stereo ? 2u : kMultiMaxChannels; }
+
+    // --- Thread GUI ---------------------------------------------------------
+    // Apre i file (Stereo: uno solo) e prepara la riproduzione dall'inizio.
+    // I file in più rispetto ai canali disponibili vengono segnalati in 'warning'.
+    bool load(const std::vector<std::filesystem::path>& files, std::string& error, std::string* warning = nullptr);
+    void unload();
+    // Frequenza del motore: chiamata da AudioEngine::prepare (motore fermo).
+    void setOutputRate(unsigned sampleRate);
+    void play();
+    void pause();
+    void stop();                       // pausa e ritorno al punto di inizio
+    void seek(double seconds);
+    // Punti di inizio e fine (secondi; fine <= 0 = fine del file) e loop.
+    void setRange(double startSec, double endSec, bool loop);
+    State state() const;
+    double position() const;           // secondi (frequenza di uscita)
+    double duration() const;           // del brano (la traccia più lunga)
+    double startPoint() const;
+    double endPoint() const;           // effettivo (fine del file se non impostato)
+    bool loop() const;
+    std::vector<Track> tracks() const;
+    // Vero quando la coda è pronta per partire senza buchi (per i test).
+    bool waitReady(double timeoutSec) const;
+    uint64_t underruns() const;        // campioni mancanti (decodifica troppo lenta)
+
+    // --- Thread audio -------------------------------------------------------
+    // Scrive outputChannels() buffer da 'frames' campioni (silenzio se fermo) e,
+    // se positions != nullptr, la posizione di ogni campione (-1 = silenzio).
+    void render(float* const* out, unsigned frames, int64_t* positions) noexcept;
+
+private:
+    struct Impl;
+    Mode mode_;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Click: battiti generati nel callback, al campione esatto. Se segue la base,
+// il battito k cade a offset + k * 60/BPM secondi della posizione della base.
+class ClickGenerator {
+public:
+    void prepare(unsigned sampleRate);
+    void setSettings(const ClickSettings& s);   // thread GUI
+    // Thread audio. positions: posizione della base per ogni campione (-1 =
+    // base ferma) o nullptr. Senza "segui la base" il click gira da solo.
+    void render(float* out, unsigned frames, const int64_t* positions) noexcept;
+    int currentBeat() const { return beat_.load(std::memory_order_relaxed); }  // 0.. (-1 = fermo)
+
+private:
+    TripleBuffer<ClickSettings> in_;
+    ClickSettings cur_;
+    unsigned sampleRate_ = 48000;
+    int64_t freePos_ = 0;         // contatore del click libero
+    bool wasEnabled_ = false;
+    int64_t lastFollowPos_ = -2;
+    int burst_ = -1;              // campione dentro il suono del click (-1 = nessuno)
+    bool burstAccent_ = false;
+    double phase_ = 0;
+    std::atomic<int> beat_{-1};
+};
+
 class AudioEngine {
 public:
     static constexpr unsigned kMaxChannels = kMixerMaxChannels;
@@ -891,6 +1081,12 @@ public:
     // Fase 7: registratore (ingressi, Master, monitor). stop() del motore
     // ferma anche una registrazione in corso.
     Recorder& recorder();
+
+    // Fase 8: lettori di basi e click, sui canali virtuali del mixer.
+    BackingPlayer& backing();       // BASE L/R
+    BackingPlayer& multitrack();    // TRACCIA 1-8
+    ClickGenerator& click();        // CLICK
+    MeterReading readVirtualMeter(unsigned v);
 
     // Tono di prova su un'uscita (-1 = spento). Livello in dBFS.
     void setTestTone(int outputChannel, float frequencyHz, float levelDb);

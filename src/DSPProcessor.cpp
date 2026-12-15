@@ -4,7 +4,8 @@
 //         multi-sorgente con thread dedicato, media temporale, peak hold e
 //         frequenze dominanti.
 // Fase 5: filtri biquad (RBJ), EQ parametrico dei bus monitor.
-// Fase 6: rilevamento feedback e notch (non ancora implementato).
+// Fase 6: rilevamento del Larsen e notch suggeriti/automatici.
+// Fase 8: click (ClickGenerator::render, chiamato dal callback: non alloca).
 //
 // Nessuna funzione di questo file viene chiamata dal callback audio, a parte
 // SpectrumAnalyzer::push() e i processori EQ, che non allocano e non bloccano.
@@ -13,6 +14,7 @@
 #include <kiss_fftr.h>
 
 #include <algorithm>
+#include <cstring>
 #include <chrono>
 #include <cmath>
 
@@ -810,6 +812,72 @@ bool FeedbackAutoNotcher::step(EqSettings& eq, const std::vector<FeedbackCandida
         changed = true;
     }
     return changed;
+}
+
+} // namespace zl8
+
+// ===========================================================================
+// FASE 8 - Click
+// ===========================================================================
+namespace zl8 {
+
+void ClickGenerator::prepare(unsigned sampleRate) {
+    sampleRate_ = std::max(8000u, sampleRate);
+    freePos_ = 0;
+    wasEnabled_ = false;
+    burst_ = -1;
+    phase_ = 0;
+    ClickSettings s;
+    if (in_.read(s)) cur_ = s;
+}
+
+void ClickGenerator::setSettings(const ClickSettings& s) { in_.write(s); }
+
+void ClickGenerator::render(float* out, unsigned frames, const int64_t* positions) noexcept {
+    ClickSettings fresh;
+    if (in_.read(fresh)) cur_ = fresh;
+    std::memset(out, 0, sizeof(float) * frames);
+    if (!cur_.enabled) {
+        wasEnabled_ = false;
+        burst_ = -1;
+        beat_.store(-1, std::memory_order_relaxed);
+        return;
+    }
+    if (!wasEnabled_) freePos_ = 0;  // il click libero riparte dal primo battito
+    wasEnabled_ = true;
+    const double sr = sampleRate_;
+    const double spb = 60.0 * sr / std::clamp(cur_.bpm, 30.0f, 300.0f);  // campioni per battito
+    const double offset = cur_.followPlayer ? static_cast<double>(cur_.offsetSec) * sr : 0.0;
+    const unsigned bpb = std::clamp(cur_.beatsPerBar, 1u, 12u);
+    const float level = dbToGain(cur_.levelDb);
+    const int burstLen = static_cast<int>(0.04 * sr);
+    const double decay = 1.0 / (0.008 * sr);
+    for (unsigned i = 0; i < frames; ++i) {
+        int64_t p = -1;
+        if (cur_.followPlayer) {
+            p = positions ? positions[i] : -1;
+        } else {
+            p = freePos_++;
+        }
+        if (p >= 0) {
+            const double kf = (static_cast<double>(p) - offset) / spb;
+            const auto k = static_cast<int64_t>(std::llround(kf));
+            if (k >= 0 && static_cast<int64_t>(std::llround(offset + static_cast<double>(k) * spb)) == p) {
+                burst_ = 0;
+                burstAccent_ = cur_.accent && (k % bpb) == 0;
+                beat_.store(static_cast<int>(k % bpb), std::memory_order_relaxed);
+            }
+        }
+        if (burst_ >= 0) {
+            const double f = burstAccent_ ? 1600.0 : 1000.0;
+            const double a = (burstAccent_ ? 1.0 : 0.6) * level * std::exp(-burst_ * decay);
+            // Coseno: il click è già pieno sul campione del battito.
+            out[i] = static_cast<float>(a * std::cos(2.0 * 3.14159265358979323846 * f * burst_ / sr));
+            if (++burst_ >= burstLen) burst_ = -1;
+        }
+    }
+    if (cur_.followPlayer && positions && frames && positions[frames - 1] < 0 && positions[0] < 0)
+        beat_.store(-1, std::memory_order_relaxed);
 }
 
 } // namespace zl8

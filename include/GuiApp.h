@@ -15,6 +15,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 class Fl_Box;
@@ -182,6 +183,8 @@ class RoutingMatrix : public Fl_Widget {
 public:
     RoutingMatrix(int x, int y, int w, int h);
     void setModel(MixerModel* m) { model_ = m; redraw(); }
+    // Righe: indici globali delle strisce (ingressi, poi canali virtuali).
+    void setRows(std::vector<size_t> rows) { rows_ = std::move(rows); redraw(); }
     void setHighlight(int bus) { highlight_ = bus; redraw(); }
     void draw() override;
     int handle(int event) override;
@@ -196,9 +199,32 @@ private:
     static constexpr int kHeadH = 30;
     static constexpr int kNameW = 130;
     MixerModel* model_ = nullptr;
+    std::vector<size_t> rows_;
     int highlight_ = -1;
     int dragRow_ = -1, dragCol_ = -1, dragY_ = 0;
     float dragPos_ = 0;
+};
+
+// Forma d'onda di una base (Fase 8): parte già suonata colorata, testina,
+// zona di loop e punti di inizio/fine. Un clic sposta la riproduzione.
+class WaveformView : public Fl_Widget {
+public:
+    WaveformView(int x, int y, int w, int h);
+    void setPeaks(std::vector<float> peaks) { peaks_ = std::move(peaks); redraw(); }
+    void setDuration(double sec) { duration_ = sec; redraw(); }
+    void setPosition(double sec);
+    void setRange(double startSec, double endSec, bool loop);
+    void setMessage(const std::string& text) { message_ = text; redraw(); }
+    double clickedSeconds() const { return clicked_; }
+    void draw() override;
+    int handle(int event) override;
+
+private:
+    int xOf(double sec) const;
+    std::vector<float> peaks_;
+    double duration_ = 0, position_ = 0, start_ = 0, end_ = 0, clicked_ = 0;
+    bool loop_ = false;
+    std::string message_;
 };
 
 // Schermate previste dalle specifiche (sezione 14).
@@ -256,6 +282,14 @@ private:
     void updateRecording();
     void refreshRecordingControls();
     std::vector<RecordSource> recordingSources() const;
+    Fl_Group* buildBacking(int x, int y, int w, int h);
+    void buildPlayerPanel(unsigned k, int x, int y, int w, int h);
+    void loadPlayer(unsigned k);
+    void refreshPlayerPanel(unsigned k);
+    void applyPlayerRange(unsigned k);
+    void applyClickControls();
+    void updateBacking();
+    std::vector<size_t> visibleStrips() const;
     static void timerCb(void* self);
 
     AppConfig& cfg_;
@@ -304,6 +338,7 @@ private:
         LevelMeterBank* meter = nullptr;
         Fl_Box* db = nullptr;
         std::string dbText;
+        size_t global = 0;  // indice globale della striscia (MixerModel::strip)
     };
     std::vector<StripUi> strips_;
     struct StripCtx {
@@ -358,6 +393,7 @@ private:
         LevelMeterBank* meter = nullptr;
         Fl_Box* db = nullptr;
         std::string dbText;
+        size_t global = 0;
     };
     std::vector<MonStripUi> monStrips_;
     std::vector<std::unique_ptr<StripCtx>> monCtx_;
@@ -433,6 +469,42 @@ private:
     LevelMeterBank* recMeters_ = nullptr;
     unsigned recMeterIn_ = 0;
     std::chrono::steady_clock::time_point recSpaceAt_{};
+
+    // Schermata BACKING TRACK (Fase 8): 0 = base stereo, 1 = multitraccia.
+    struct PlayerUi {
+        BackingPlayer* player = nullptr;
+        Fl_Box* file = nullptr;
+        std::string fileText;
+        Fl_Box* tracks = nullptr;
+        std::string tracksText;
+        WaveformView* wave = nullptr;
+        LitButton* play = nullptr;
+        LitButton* loop = nullptr;
+        Fl_Box* time = nullptr;
+        std::string timeText;
+        Fl_Value_Input* start = nullptr;
+        Fl_Value_Input* end = nullptr;
+        std::thread waveThread;
+        std::atomic<bool> waveCancel{false};
+        std::atomic<bool> waveDone{false};
+        std::vector<float> wavePeaks;      // scritto dal thread, letto dopo waveDone
+        std::string waveError;
+    };
+    std::array<PlayerUi, 2> bt_{};
+    std::string btLastDir_;
+    std::vector<std::unique_ptr<StripCtx>> btCtx_;
+    std::array<std::string, kVirtualChannels> btAutoName_{};  // nomi dati dai file caricati
+    LitButton* ckOn_ = nullptr;
+    Fl_Value_Input* ckBpm_ = nullptr;
+    Fl_Choice* ckMeter_ = nullptr;
+    LitButton* ckAccent_ = nullptr;
+    LitButton* ckFollow_ = nullptr;
+    Fl_Value_Input* ckLevel_ = nullptr;
+    Fl_Value_Input* ckOffset_ = nullptr;
+    std::array<Fl_Box*, 12> ckBeat_{};
+    int ckShownBeat_ = -2;
+    std::vector<double> ckTaps_;
+    LevelMeterBank* btMeters_ = nullptr;
     uint64_t recFreeBytes_ = 0;
     bool recFreeKnown_ = false;
 };

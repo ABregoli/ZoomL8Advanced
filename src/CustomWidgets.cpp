@@ -658,14 +658,14 @@ RoutingMatrix::RoutingMatrix(int x, int y, int w, int h) : Fl_Widget(x, y, w, h)
 }
 
 int RoutingMatrix::rowH() const {
-    const int n = model_ ? static_cast<int>(model_->size()) : 0;
+    const int n = static_cast<int>(rows_.size());
     return n ? std::clamp((h() - kHeadH) / n, kMinRowH, 34) : 30;
 }
 
 MonitorSend* RoutingMatrix::sendAt(int row, int col) const {
     if (!model_ || row < 0 || col < 0 || col >= static_cast<int>(kMonitorBuses)) return nullptr;
-    auto& sends = model_->monitor(static_cast<size_t>(col)).sends;
-    return static_cast<size_t>(row) < sends.size() ? &sends[static_cast<size_t>(row)] : nullptr;
+    if (static_cast<size_t>(row) >= rows_.size() || rows_[static_cast<size_t>(row)] >= model_->stripCount()) return nullptr;
+    return &model_->monitorSend(static_cast<size_t>(col), rows_[static_cast<size_t>(row)]);
 }
 
 bool RoutingMatrix::cellAt(int mx, int my, int& row, int& col) const {
@@ -674,14 +674,14 @@ bool RoutingMatrix::cellAt(int mx, int my, int& row, int& col) const {
     if (mx < x() + kNameW || my < y() + kHeadH || cw <= 0) return false;
     col = (mx - x() - kNameW) / cw;
     row = (my - y() - kHeadH) / rowH();
-    return col >= 0 && col < static_cast<int>(kMonitorBuses) && row >= 0 && row < static_cast<int>(model_->size());
+    return col >= 0 && col < static_cast<int>(kMonitorBuses) && row >= 0 && row < static_cast<int>(rows_.size());
 }
 
 void RoutingMatrix::draw() {
     draw_box();
     if (!model_) return;
     fl_push_clip(x(), y(), w(), h());
-    const int n = static_cast<int>(model_->size());
+    const int n = static_cast<int>(rows_.size());
     const int cw = (w() - kNameW) / static_cast<int>(kMonitorBuses), rh = rowH();
     fl_font(FL_HELVETICA_BOLD, 13);
     for (unsigned b = 0; b < kMonitorBuses; ++b) {
@@ -693,14 +693,16 @@ void RoutingMatrix::draw() {
     }
     for (int r = 0; r < n; ++r) {
         const int ry = y() + kHeadH + r * rh;
+        const size_t g = rows_[static_cast<size_t>(r)];
+        if (g >= model_->stripCount()) continue;
+        const bool virt = g >= model_->size();
+        // Canali virtuali (basi, click) con il nome in azzurro.
         fl_rectf(x(), ry, kNameW - 2, rh - 1, r % 2 ? fl_rgb_color(34, 35, 38) : fl_rgb_color(40, 41, 45));
-        fl_color(fl_rgb_color(225, 225, 225));
+        fl_color(virt ? fl_rgb_color(110, 190, 240) : fl_rgb_color(225, 225, 225));
         fl_font(FL_HELVETICA_BOLD, 12);
-        fl_draw(model_->channel(static_cast<size_t>(r)).name.c_str(), x() + 6, ry, kNameW - 10, rh, FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+        fl_draw(model_->strip(g).name.c_str(), x() + 6, ry, kNameW - 10, rh, FL_ALIGN_LEFT | FL_ALIGN_CLIP);
         for (unsigned b = 0; b < kMonitorBuses; ++b) {
-            const auto& bus = model_->monitor(b);
-            if (static_cast<size_t>(r) >= bus.sends.size()) continue;
-            const auto& sd = bus.sends[static_cast<size_t>(r)];
+            const auto& sd = model_->monitorSend(b, g);
             const int cx = x() + kNameW + static_cast<int>(b) * cw;
             Fl_Color bg = fl_rgb_color(28, 29, 32);
             std::string text = "-";
@@ -782,6 +784,95 @@ int RoutingMatrix::handle(int event) {
     }
     case FL_ENTER:
     case FL_LEAVE:
+        return 1;
+    default:
+        return Fl_Widget::handle(event);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WaveformView (Fase 8)
+// ---------------------------------------------------------------------------
+WaveformView::WaveformView(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) {
+    box(FL_FLAT_BOX);
+    color(fl_rgb_color(18, 19, 21));
+}
+
+int WaveformView::xOf(double sec) const {
+    if (duration_ <= 0) return x();
+    return x() + static_cast<int>(std::lround(std::clamp(sec / duration_, 0.0, 1.0) * (w() - 1)));
+}
+
+void WaveformView::setPosition(double sec) {
+    if (xOf(sec) == xOf(position_)) {
+        position_ = sec;
+        return;
+    }
+    position_ = sec;
+    redraw();
+}
+
+void WaveformView::setRange(double startSec, double endSec, bool loop) {
+    if (startSec == start_ && endSec == end_ && loop == loop_) return;
+    start_ = startSec;
+    end_ = endSec;
+    loop_ = loop;
+    redraw();
+}
+
+void WaveformView::draw() {
+    draw_box();
+    fl_push_clip(x(), y(), w(), h());
+    const int mid = y() + h() / 2;
+    if (duration_ > 0) {
+        const int xs = xOf(start_), xe = xOf(end_ > 0 ? end_ : duration_);
+        // Zona riprodotta (inizio-fine); in loop più evidente.
+        fl_rectf(xs, y(), std::max(1, xe - xs), h(), loop_ ? fl_rgb_color(30, 44, 60) : fl_rgb_color(26, 28, 32));
+    }
+    const int xp = xOf(position_);
+    if (!peaks_.empty()) {
+        for (int px = 0; px < w(); ++px) {
+            const size_t a = static_cast<size_t>(px) * peaks_.size() / static_cast<size_t>(w());
+            const size_t b = std::max(a + 1, static_cast<size_t>(px + 1) * peaks_.size() / static_cast<size_t>(w()));
+            float pk = 0;
+            for (size_t k = a; k < b && k < peaks_.size(); ++k) pk = std::max(pk, peaks_[k]);
+            const int hh = static_cast<int>(pk * (h() / 2 - 2));
+            fl_color(x() + px < xp ? fl_rgb_color(240, 140, 40) : fl_rgb_color(120, 150, 170));
+            fl_yxline(x() + px, mid - hh, mid + hh);
+        }
+    } else {
+        fl_color(fl_rgb_color(60, 62, 68));
+        fl_xyline(x(), mid, x() + w());
+    }
+    if (duration_ > 0) {
+        fl_color(fl_rgb_color(90, 200, 120));  // inizio
+        fl_yxline(xOf(start_), y(), y() + h());
+        if (end_ > 0) {
+            fl_color(fl_rgb_color(230, 60, 60));  // fine
+            fl_yxline(xOf(end_), y(), y() + h());
+        }
+        fl_color(FL_WHITE);  // testina
+        fl_line_style(FL_SOLID, 2);
+        fl_yxline(xp, y(), y() + h());
+        fl_line_style(0);
+    }
+    if (!message_.empty()) {
+        fl_color(fl_rgb_color(170, 170, 170));
+        fl_font(FL_HELVETICA, 14);
+        fl_draw(message_.c_str(), x(), y(), w(), h(), FL_ALIGN_CENTER);
+    }
+    fl_pop_clip();
+}
+
+int WaveformView::handle(int event) {
+    switch (event) {
+    case FL_PUSH:
+    case FL_DRAG:
+        if (duration_ <= 0) return 1;
+        clicked_ = std::clamp(static_cast<double>(Fl::event_x() - x()) / std::max(1, w() - 1), 0.0, 1.0) * duration_;
+        return 1;
+    case FL_RELEASE:
+        do_callback();  // trascinando si sposta al rilascio
         return 1;
     default:
         return Fl_Widget::handle(event);
