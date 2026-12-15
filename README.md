@@ -63,6 +63,25 @@ cmake --build --preset windows-release   # oppure: linux-release
 ctest --preset windows-release           # oppure: linux-release
 ```
 
+### FLTK esterna (già compilata)
+
+Di norma FLTK 1.4.5 viene scaricata e compilata con il progetto. Per usare una
+FLTK propria già compilata basta impostare `ZL8_FLTK_DIR` sulla cartella che
+contiene `FLTKConfig.cmake` (albero di build o installazione):
+
+```bash
+cmake -S . -B build/mia -DZL8_FLTK_DIR="C:/percorso/fltk"
+```
+
+Il preset **windows-msvc-fltk-ab** ("Windows x64 (Visual Studio 2022) con
+FLTK di ABLib") punta già a
+`C:/AB_Project/ABLib/fltk-1.4.2_VS2022_X64/fltk-1.4.2_VS2022_X64`, con cartella
+di build `build/windows-fltk-ab` (build preset `windows-fltk-ab-release` /
+`windows-fltk-ab-debug`). Requisiti: FLTK 1.4.x statica, x64, runtime `/MD`
+(`FLTK_MSVC_RUNTIME_DLL=ON`), compilata in Debug e Release; RelWithDebInfo e
+MinSizeRel usano le librerie Release. Se la FLTK viene ricompilata con header
+diversi, ricompilare da zero anche ZoomL8Advanced.
+
 ## Avvio
 
 ```

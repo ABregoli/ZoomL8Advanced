@@ -30,22 +30,40 @@ include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 
 # --- FLTK 1.4 (GUI) -----------------------------------------------------------
-# Scaricato e compilato insieme al progetto: stessa versione su Windows e Linux.
-set(FLTK_BUILD_TEST          OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_EXAMPLES      OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_FLUID         OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_FLTK_OPTIONS  OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_GL            OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
-# Niente documentazione di FLTK: se Doxygen è installato, FLTK creerebbe il
-# progetto "html" che in Visual Studio fallisce con "convert_doxyfile" (MSB8066).
-set(FLTK_BUILD_HTML_DOCS     OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_PDF_DOCS      OFF CACHE BOOL "" FORCE)
-set(FLTK_BUILD_FLUID_DOCS    OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(fltk
-    GIT_REPOSITORY https://github.com/fltk/fltk.git
-    GIT_TAG        release-1.4.5
-    GIT_SHALLOW    TRUE)
+# Due possibilità:
+#  - ZL8_FLTK_DIR vuoto (predefinito): FLTK 1.4.5 scaricata e compilata insieme
+#    al progetto, stessa versione su Windows e Linux;
+#  - ZL8_FLTK_DIR = cartella di una FLTK già compilata (albero di build o
+#    installazione con FLTKConfig.cmake), es. la propria versione personalizzata.
+#    Deve essere 1.4.x, statica, con lo stesso runtime (/MD) e la stessa
+#    architettura del progetto; con Visual Studio servono Debug e/o Release.
+set(ZL8_FLTK_DIR "" CACHE PATH "FLTK esterna già compilata (vuoto = scarica FLTK 1.4.5)")
+if(ZL8_FLTK_DIR)
+    find_package(FLTK 1.4 CONFIG REQUIRED PATHS "${ZL8_FLTK_DIR}" NO_DEFAULT_PATH)
+    if(NOT TARGET fltk::fltk)
+        message(FATAL_ERROR "ZL8_FLTK_DIR=${ZL8_FLTK_DIR}: FLTKConfig.cmake trovato ma senza il target fltk::fltk")
+    endif()
+    # Le FLTK esterne hanno solo Debug e Release: le altre configurazioni usano Release.
+    set(CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release Debug)
+    set(CMAKE_MAP_IMPORTED_CONFIG_MINSIZEREL Release Debug)
+    message(STATUS "FLTK esterna ${FLTK_VERSION} da ${FLTK_DIR}")
+else()
+    set(FLTK_BUILD_TEST          OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_EXAMPLES      OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_FLUID         OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_FLTK_OPTIONS  OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_GL            OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
+    # Niente documentazione di FLTK: se Doxygen è installato, FLTK creerebbe il
+    # progetto "html" che in Visual Studio fallisce con "convert_doxyfile" (MSB8066).
+    set(FLTK_BUILD_HTML_DOCS     OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_PDF_DOCS      OFF CACHE BOOL "" FORCE)
+    set(FLTK_BUILD_FLUID_DOCS    OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(fltk
+        GIT_REPOSITORY https://github.com/fltk/fltk.git
+        GIT_TAG        release-1.4.5
+        GIT_SHALLOW    TRUE)
+endif()
 
 # --- nlohmann/json (configurazioni, profili, scene, scalette) ----------------
 FetchContent_Declare(nlohmann_json
@@ -94,7 +112,10 @@ FetchContent_Declare(stb
     GIT_TAG        21866938dc8288aec83f31bb02e655a0d3847cd7
     SOURCE_SUBDIR  zl8-no-cmake)
 
-FetchContent_MakeAvailable(fltk nlohmann_json rtaudio kissfft dr_libs stb)
+if(NOT ZL8_FLTK_DIR)
+    FetchContent_MakeAvailable(fltk)
+endif()
+FetchContent_MakeAvailable(nlohmann_json rtaudio kissfft dr_libs stb)
 
 add_library(zl8_kissfft STATIC
     ${kissfft_SOURCE_DIR}/kiss_fft.c
