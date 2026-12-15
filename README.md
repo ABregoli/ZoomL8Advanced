@@ -73,7 +73,9 @@ contiene `FLTKConfig.cmake` (albero di build o installazione):
 cmake -S . -B build/mia -DZL8_FLTK_DIR="C:/percorso/fltk"
 ```
 
-Il preset **windows-msvc-fltk-ab** ("Windows x64 (Visual Studio 2022) con
+Su Windows, se `C:/AB_Project/ABLib/fltk-1.4.2_VS2022_X64/fltk-1.4.2_VS2022_X64/FLTKConfig.cmake`
+esiste, viene usata in automatico (per tornare alla FLTK scaricata:
+`-DZL8_FLTK_DIR=""`). Il preset **windows-msvc-fltk-ab** ("Windows x64 (Visual Studio 2022) con
 FLTK di ABLib") punta già a
 `C:/AB_Project/ABLib/fltk-1.4.2_VS2022_X64/fltk-1.4.2_VS2022_X64`, con cartella
 di build `build/windows-fltk-ab` (build preset `windows-fltk-ab-release` /
@@ -81,6 +83,17 @@ di build `build/windows-fltk-ab` (build preset `windows-fltk-ab-release` /
 (`FLTK_MSVC_RUNTIME_DLL=ON`), compilata in Debug e Release; RelWithDebInfo e
 MinSizeRel usano le librerie Release. Se la FLTK viene ricompilata con header
 diversi, ricompilare da zero anche ZoomL8Advanced.
+
+### Soluzione di Visual Studio
+
+La soluzione generata contiene solo ciò che serve: **ZoomL8Advanced**
+(progetto di avvio) e **zl8_core**; in *Dipendenze* le librerie di terze parti
+compilate dai sorgenti (`zl8_rtaudio`, `zl8_kissfft`, `zl8_audiofile` e, solo
+senza FLTK esterna, i progetti `fltk*`); in *Strumenti* `zl8_tests`,
+`zl8_diag` e `zl8_gitinfo`; in *CMakePredefinedTargets* ALL_BUILD,
+ZERO_CHECK e RUN_TESTS di CMake. RtAudio non usa più il suo CMake, quindi
+spariscono `rtaudio_uninstall`, `Continuous`, `Experimental`, `Nightly`,
+`NightlyMemoryCheck` e `INSTALL`.
 
 ## Avvio
 

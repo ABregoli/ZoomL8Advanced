@@ -37,6 +37,11 @@ set(FETCHCONTENT_QUIET OFF)
 #    installazione con FLTKConfig.cmake), es. la propria versione personalizzata.
 #    Deve essere 1.4.x, statica, con lo stesso runtime (/MD) e la stessa
 #    architettura del progetto; con Visual Studio servono Debug e/o Release.
+# Su Windows, se esiste, si usa in automatico la FLTK di ABLib.
+set(_zl8_fltk_ab "C:/AB_Project/ABLib/fltk-1.4.2_VS2022_X64/fltk-1.4.2_VS2022_X64")
+if(WIN32 AND NOT DEFINED ZL8_FLTK_DIR AND EXISTS "${_zl8_fltk_ab}/FLTKConfig.cmake")
+    set(ZL8_FLTK_DIR "${_zl8_fltk_ab}" CACHE PATH "FLTK esterna già compilata (vuoto = scarica FLTK 1.4.5)")
+endif()
 set(ZL8_FLTK_DIR "" CACHE PATH "FLTK esterna già compilata (vuoto = scarica FLTK 1.4.5)")
 if(ZL8_FLTK_DIR)
     find_package(FLTK 1.4 CONFIG REQUIRED PATHS "${ZL8_FLTK_DIR}" NO_DEFAULT_PATH)
@@ -71,21 +76,16 @@ FetchContent_Declare(nlohmann_json
     FIND_PACKAGE_ARGS 3.11 CONFIG)
 
 # --- RtAudio 6 (I/O audio) -----------------------------------------------------
-# Windows: ASIO + WASAPI. Linux: ALSA sempre; PulseAudio e JACK se i pacchetti di
-# sviluppo sono installati (PipeWire li fornisce entrambi tramite compatibilità).
-set(RTAUDIO_BUILD_STATIC_LIBS   ON  CACHE BOOL "" FORCE)
-set(RTAUDIO_BUILD_TESTING       OFF CACHE BOOL "" FORCE)
-set(RTAUDIO_STATIC_MSVCRT       OFF CACHE BOOL "" FORCE) # stesso runtime /MD di FLTK
-set(RTAUDIO_TARGETNAME_UNINSTALL "rtaudio_uninstall" CACHE STRING "" FORCE)
-if(WIN32)
-    set(RTAUDIO_API_ASIO   ON  CACHE BOOL "" FORCE)
-    set(RTAUDIO_API_WASAPI ON  CACHE BOOL "" FORCE)
-    set(RTAUDIO_API_DS     OFF CACHE BOOL "" FORCE)
-endif()
+# Si scaricano solo i sorgenti e si compila RtAudio come zl8_rtaudio (più sotto):
+# niente progetti extra nella soluzione (rtaudio_uninstall, Continuous,
+# Experimental, Nightly..., INSTALL). Windows: ASIO + WASAPI. Linux: ALSA
+# sempre; PulseAudio e JACK se i pacchetti di sviluppo sono installati
+# (PipeWire li fornisce entrambi tramite compatibilità).
 FetchContent_Declare(rtaudio
     GIT_REPOSITORY https://github.com/thestk/rtaudio.git
     GIT_TAG        6.0.1
-    GIT_SHALLOW    TRUE)
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- KissFFT (Fase 4, analizzatori; licenza BSD-3) ---------------------------
 # Si scaricano solo i sorgenti (SOURCE_SUBDIR inesistente = niente CMake di
@@ -116,6 +116,47 @@ if(NOT ZL8_FLTK_DIR)
     FetchContent_MakeAvailable(fltk)
 endif()
 FetchContent_MakeAvailable(nlohmann_json rtaudio kissfft dr_libs stb)
+
+find_package(Threads REQUIRED)
+
+add_library(zl8_rtaudio STATIC ${rtaudio_SOURCE_DIR}/RtAudio.cpp ${rtaudio_SOURCE_DIR}/RtAudio.h)
+target_include_directories(zl8_rtaudio SYSTEM PUBLIC ${rtaudio_SOURCE_DIR})
+if(WIN32)
+    target_sources(zl8_rtaudio PRIVATE
+        ${rtaudio_SOURCE_DIR}/include/asio.cpp
+        ${rtaudio_SOURCE_DIR}/include/asiodrivers.cpp
+        ${rtaudio_SOURCE_DIR}/include/asiolist.cpp
+        ${rtaudio_SOURCE_DIR}/include/iasiothiscallresolver.cpp)
+    target_include_directories(zl8_rtaudio PRIVATE ${rtaudio_SOURCE_DIR}/include)
+    target_compile_definitions(zl8_rtaudio PRIVATE __WINDOWS_ASIO__ __WINDOWS_WASAPI__)
+    if(MSVC)
+        target_compile_definitions(zl8_rtaudio PRIVATE _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(zl8_rtaudio PRIVATE /W0)  # codice di terze parti
+    endif()
+    target_link_libraries(zl8_rtaudio PRIVATE ksuser mfplat mfuuid wmcodecdspuuid winmm ole32)
+elseif(APPLE)
+    target_compile_definitions(zl8_rtaudio PRIVATE __MACOSX_CORE__)
+    target_link_libraries(zl8_rtaudio PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
+else()
+    find_package(ALSA REQUIRED)
+    find_package(PkgConfig QUIET)
+    target_compile_definitions(zl8_rtaudio PRIVATE __LINUX_ALSA__ HAVE_GETTIMEOFDAY)
+    target_link_libraries(zl8_rtaudio PRIVATE ALSA::ALSA)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(ZL8_PULSE QUIET IMPORTED_TARGET libpulse-simple)
+        pkg_check_modules(ZL8_JACK QUIET IMPORTED_TARGET jack)
+    endif()
+    if(ZL8_PULSE_FOUND)
+        target_compile_definitions(zl8_rtaudio PRIVATE __LINUX_PULSE__)
+        target_link_libraries(zl8_rtaudio PRIVATE PkgConfig::ZL8_PULSE)
+    endif()
+    if(ZL8_JACK_FOUND)
+        target_compile_definitions(zl8_rtaudio PRIVATE __UNIX_JACK__)
+        target_link_libraries(zl8_rtaudio PRIVATE PkgConfig::ZL8_JACK)
+    endif()
+    target_compile_options(zl8_rtaudio PRIVATE -w)
+endif()
+target_link_libraries(zl8_rtaudio PRIVATE Threads::Threads)
 
 add_library(zl8_kissfft STATIC
     ${kissfft_SOURCE_DIR}/kiss_fft.c
@@ -150,7 +191,6 @@ else()
     set_source_files_properties(${stb_SOURCE_DIR}/stb_vorbis.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
-find_package(Threads REQUIRED)
 
 # --- Opzioni comuni di compilazione ------------------------------------------
 add_library(zl8_options INTERFACE)
@@ -170,7 +210,7 @@ add_library(zl8_core STATIC
     src/RecordingEngine.cpp
     src/ZoomL8Device.cpp)
 target_link_libraries(zl8_core PUBLIC zl8_options nlohmann_json::nlohmann_json
-                               PRIVATE rtaudio zl8_kissfft zl8_audiofile Threads::Threads)
+                               PRIVATE zl8_rtaudio zl8_kissfft zl8_audiofile Threads::Threads)
 target_compile_definitions(zl8_core PUBLIC
     ZL8_VERSION_STRING="${PROJECT_VERSION}")
 
@@ -227,3 +267,23 @@ if(ZL8_BUILD_TESTS)
     add_test(NAME default_config_valid
              COMMAND zl8_tests --check-config ${CMAKE_CURRENT_SOURCE_DIR}/config/default.json)
 endif()
+
+# --- Soluzione di Visual Studio ordinata -------------------------------------
+# Progetto di avvio = l'applicazione; librerie di terze parti e strumenti in
+# cartelle separate (ALL_BUILD, ZERO_CHECK, RUN_TESTS vanno in CMakePredefinedTargets).
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ZoomL8Advanced)
+foreach(t zl8_rtaudio zl8_kissfft zl8_audiofile fltk fltk_forms fltk_images fltk_jpeg fltk_png fltk_z uninstall)
+    if(TARGET ${t})
+        get_target_property(_aliased ${t} ALIASED_TARGET)
+        get_target_property(_imported ${t} IMPORTED)
+        if(NOT _aliased AND NOT _imported)
+            set_target_properties(${t} PROPERTIES FOLDER "Dipendenze")
+        endif()
+    endif()
+endforeach()
+foreach(t zl8_gitinfo zl8_diag zl8_tests)
+    if(TARGET ${t})
+        set_target_properties(${t} PROPERTIES FOLDER "Strumenti")
+    endif()
+endforeach()
