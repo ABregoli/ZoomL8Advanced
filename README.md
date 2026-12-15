@@ -5,15 +5,16 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Stato attuale: Fase 8 completata.** Funzionano il motore audio (RtAudio,
+> **Stato attuale: Fasi 1-10 completate** (la Fase 11, test e ottimizzazione
+> sul sistema reale, non è stata svolta). Funzionano il motore audio (RtAudio,
 > Zoom L-8, DEMO, meter, tono di prova, misura di latenza, riconnessione,
 > `zl8_diag`), **MIXER**, **SPECTRUM** (un analizzatore FFT per ingresso),
 > **MONITOR 1-4** (4 mix indipendenti dal Master, matrice di routing, preset)
 > **EQUALIZER** (20 bande per uscita, anti-Larsen assistito o automatico),
-> **RECORDING** (WAV multitraccia sincronizzato, sessioni con preset e
-> configurazione) e **BACKING TRACK** (base stereo, multitraccia sincronizzata,
-> loop, click). Profili, scene e scalette arrivano nella Fase 9: ogni
-> schermata non ancora pronta lo dice esplicitamente.
+> **RECORDING** (WAV multitraccia sincronizzato, sessioni), **BACKING TRACK**
+> (base stereo, multitraccia sincronizzata, loop, click), **SONG PROFILES**,
+> **SCENES**, **SETLIST** (profili per brano, scene, scalette con precarico) e
+> **LIVE** (schermata per il concerto con pulsanti grandi e tastiera).
 > Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
 
 ## Requisiti
@@ -141,7 +142,50 @@ azzurro): volume, pan e invio a ciascun monitor si regolano in MIXER e
 MONITOR 1-4. Il **CLICK** (BPM, TAP, metrica, accento, volume) segue la
 posizione della base, quindi resta a tempo anche dopo spostamenti e loop,
 oppure gira da solo; parte in MUTE nel Master, così si sente solo in cuffia.
-Le basi caricate non vengono ancora salvate: arriveranno nei profili (Fase 9).
+Le basi caricate (file, punti, loop) si salvano nel profilo del brano.
+
+### Profili, scene e scalette (SONG PROFILES, SCENES, SETLIST)
+
+Un **profilo** memorizza tutto il brano: canali e Master, monitor, routing,
+EQ e notch, basi (file, inizio, fine, loop), click, FFT, anti-Larsen e
+impostazioni di registrazione. In SONG PROFILES: **CARICA** (o doppio clic),
+**SALVA**, **NUOVO** (dallo stato attuale), **SALVA CON NOME**, **DUPLICA**,
+**RINOMINA**, **ELIMINA** (il file va in `Backup/`, recuperabile),
+**ESPORTA** (cartella con profilo e basi copiate in `Audio/`), **IMPORTA** e
+**LOCK** (nessun salvataggio, rinomina o eliminazione). Ogni salvataggio
+lascia una copia del file precedente in `Profiles/Songs/Backup/` (ultime 20
+per brano). Con il **salvataggio automatico** il profilo modificato si salva
+da solo dopo l'intervallo scelto, cambiando brano e in chiusura; senza, al
+cambio di brano viene chiesto. **Transizione** (50, 100, 250, 500 ms): durata
+del passaggio dei volumi al cambio di scena o di brano. **Base in AUTOPLAY**:
+la base del brano parte da sola quando il brano viene richiamato (di norma no).
+
+Le **scene** (SCENES) sono parti del brano (intro, strofa, ritornello...):
+NUOVA memorizza lo stato attuale, AGGIORNA lo sostituisce, RICHIAMA (o i
+pulsanti grandi, o SCENA PRECEDENTE/SUCCESSIVA) lo applica con la transizione.
+Una scena ricorda mixer, monitor, routing, EQ, click e punti delle basi; i file
+delle basi sono del brano. Le scene si salvano nel profilo.
+
+Le **scalette** (SETLIST) elencano i profili per nome, senza copiarli: la
+stessa canzone può stare in più scalette. NEXT/PREV SONG, CARICA e doppio clic
+richiamano un brano; il **brano successivo viene precaricato** (basi aperte e
+già in coda) mentre suona quello attuale, senza toccare l'audio in corso.
+ESPORTA PROGETTO copia scaletta, profili e basi in una cartella.
+
+### LIVE
+
+Schermata per il concerto: brano attuale e successivo (con lo stato del
+precarico), scena, stato e tempo della base, click, registrazione, uscite dei
+4 monitor, meter del Master e dei monitor. Pulsanti grandi PREV SONG,
+NEXT SONG, LOAD, PLAY/PAUSA, STOP, RESTART, PREV/NEXT SCENE, anche da
+tastiera: **PagGiù/PagSu** brano, **Invio** LOAD, **Spazio** PLAY/PAUSA,
+**Fine** STOP, **Home** RESTART, **frecce giù/su** scena.
+
+Al cambio di brano le basi nuove entrano dallo slot di riserva del motore e
+quelle vecchie si dissolvono nella durata della transizione (poi restano in
+pausa): niente click né interruzioni; mixer e monitor cambiano con rampe della
+stessa durata. Gli EQ passano gradualmente con il loro inseguimento interno
+(qualche decina di ms), non con la durata scelta.
 
 ### Analizzatori (SPECTRUM)
 
