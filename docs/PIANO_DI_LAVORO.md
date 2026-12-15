@@ -191,16 +191,45 @@ CMake aggiornato, istruzioni, test e documentazione.
   durante accensione/salti/spegnimento, modello (indipendenza dal Master,
   mono, solo, mute, avviso di anello, JSON v1/v2, preset), mixing ed EQ nel
   motore, nessuna allocazione nel callback con 4 bus e tutte le bande accese.
-- Rimandato alla Fase 6: modifica delle bande trascinandole sul grafico.
+- Modifica delle bande trascinandole sul grafico: fatta nella Fase 6.
 
-### Fase 6 – Anti-Larsen
-- Analisi spettrale delle uscite, rilevamento di picchi persistenti e stretti
-  (persistenza nel tempo, rapporto picco/media, crescita, esclusione di armonici musicali).
-- Suggerimento frequenza/Q, applicazione manuale, modalità automatica opzionale
-  con limiti di numero filtri e attenuazione massima.
-- Grafico EQ con curva, bande e notch modificabili sul grafico.
-- Test: feedback simulato rilevato; accordo musicale non scambiato per feedback.
-- Limite dichiarato: nessun sistema automatico garantisce l'assenza di Larsen.
+### Fase 6 – Anti-Larsen ✅ (da provare con il sistema reale)
+- Analisi continua dello spettro delle 4 uscite monitor (thread di analisi
+  della Fase 4, spettro dopo l'EQ). Il rilevatore (`FeedbackDetector`) segue
+  nel tempo i 12 picchi più forti di ogni uscita e li considera possibile
+  Larsen quando, tutti insieme:
+  - superano la mediana dello spettro circostante (±1/3 di ottava) di
+    22/17/12 dB (sensibilità bassa/media/alta);
+  - restano presenti per 2,0/1,4/0,8 s;
+  - non si spostano più di 25 cent;
+  - non calano più di 3 dB/s (una nota che si spegne non è Larsen);
+  - non fanno parte di una serie armonica: armonica superiore di un picco più
+    basso non molto più debole, o fondamentale con almeno due armoniche.
+    Un Larsen che cade per caso su un multiplo di una nota è molto più forte
+    dell'armonica attesa e non viene escluso.
+- Modalità **Spento / Assistito / Automatico** (salvata in `user.json`,
+  sezione `antiLarsen`). Assistito: frequenze sospette in rosso sul grafico,
+  nella barra di stato e sul selettore dell'uscita, con pulsanti che
+  applicano un notch (Q 20, -6 dB; ripetuto sulla stessa frequenza scende di
+  3 dB). Automatico: crea notch nelle bande Notch libere, al massimo
+  *Notch auto* per uscita, e li approfondisce di 3 dB al secondo finché il
+  picco resta, fino ad *Att. max*. I notch dell'utente non vengono toccati;
+  quelli automatici sono marcati "A" sul grafico e si tolgono con *Togli auto*.
+- Grafico EQ modificabile: trascina un punto (frequenza e guadagno), rotella
+  sul punto (Q), doppio clic (ON/OFF).
+- I notch fanno parte dell'EQ dell'uscita: salvati in `mixer.json` e nei
+  preset monitor (nei profili dalla Fase 9).
+- Test: Larsen simulato (2637 Hz che cresce, in mezzo a musica che cambia e
+  rumore) trovato e nessuna nota scambiata; accordo d'organo tenuto 5 s e nota
+  senza armoniche che si spegne non segnalati; notch suggeriti (stessa banda,
+  approfondimento, limite, nessuna banda libera); modalità automatica (limite
+  di numero e attenuazione, notch dell'utente intatti, nessuna azione in
+  assistito, rimozione); configurazione.
+- **Limite dichiarato**: nessun sistema automatico garantisce l'assenza di
+  Larsen. Una nota pura senza armoniche tenuta a lungo (es. un synth sinusoidale)
+  può essere segnalata; un Larsen che nasce e cresce in meno del tempo di
+  persistenza viene visto solo dopo. La modalità automatica va usata con limiti
+  prudenti e il controllo dei volumi resta al fonico.
 
 ### Fase 7 – Registrazione
 - Dipendenza: **libsndfile**.

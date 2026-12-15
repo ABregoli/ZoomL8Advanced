@@ -23,5 +23,11 @@
     "fftSize": 4096,
     "averagingMs": 300,
     "peakHoldSec": 2
+  },
+  "antiLarsen": {
+    "mode": "assist",
+    "sensitivity": 0.5,
+    "maxAutoFilters": 4,
+    "maxCutDb": -12
   }
 }

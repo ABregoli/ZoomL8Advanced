@@ -143,16 +143,30 @@ private:
 
 // Grafico dell'EQ di un'uscita (Fase 5): spettro del bus sullo sfondo, curva
 // di risposta complessiva (scala ±24 dB a destra) e posizione delle bande.
+// Fase 6: le bande si modificano sul grafico (trascina = frequenza e
+// guadagno, rotella = Q, doppio clic = ON/OFF; ogni modifica chiama la
+// callback, il nuovo EQ è in eq()); frequenze sospette di Larsen in rosso.
 class EqGraph : public SpectrumView {
 public:
     EqGraph(int x, int y, int w, int h);
     void setEq(const EqSettings& eq, double sampleRate);
+    const EqSettings& eq() const { return eq_; }
+    int editedBand() const { return edited_; }
     float curveDbToY(float db) const;
+    float yToCurveDb(float py) const;
+    void setSuspects(const std::vector<FeedbackCandidate>& s);
+    void setAutoBands(const std::vector<unsigned>& bands);
+    int handle(int event) override;
 
 protected:
     void drawOverlay() override;
 
 private:
+    int bandAt(int mx, int my) const;
+    void bandPos(unsigned i, int& bx, int& by) const;
+    std::vector<FeedbackCandidate> suspects_;
+    std::vector<unsigned> autoBands_;
+    int drag_ = -1, edited_ = -1;
     EqSettings eq_;
     double sampleRate_ = 48000;
     std::vector<float> curve_;  // risposta per colonna di pixel (cache)
@@ -232,6 +246,10 @@ private:
     Fl_Group* buildEqualizer(int x, int y, int w, int h);
     void refreshEqPanel();
     void selectEqBus(unsigned bus);
+    void applyEqFromGraph();
+    void updateAntiLarsen();
+    void refreshSuspectButtons();
+    void applyAntiLarsenControls();
     static void timerCb(void* self);
 
     AppConfig& cfg_;
@@ -364,6 +382,25 @@ private:
     };
     std::array<EqRowUi, kEqBands> eqRows_{};
     std::vector<std::unique_ptr<StripCtx>> eqCtx_;
+
+    // Anti-Larsen (Fase 6): un rilevatore e una modalità automatica per uscita.
+    std::array<FeedbackDetector, kMonitorBuses> fbDetect_{};
+    std::array<FeedbackAutoNotcher, kMonitorBuses> fbAuto_{};
+    std::array<uint64_t, kMonitorBuses> fbSerial_{};
+    std::array<std::vector<FeedbackCandidate>, kMonitorBuses> fbSuspects_{};
+    std::array<float, kMonitorBuses> fbAnnounced_{};   // ultima frequenza segnalata in barra di stato
+    std::chrono::steady_clock::time_point fbStart_ = std::chrono::steady_clock::now();
+    Fl_Choice* alMode_ = nullptr;
+    Fl_Choice* alSens_ = nullptr;
+    Fl_Choice* alMaxFilters_ = nullptr;
+    Fl_Choice* alMaxCut_ = nullptr;
+    Fl_Box* alInfo_ = nullptr;
+    std::string alInfoText_;
+    static constexpr unsigned kSuspectButtons = 4;
+    std::array<Fl_Button*, kSuspectButtons> alApply_{};
+    std::array<std::string, kSuspectButtons> alApplyText_{};
+    std::array<float, kSuspectButtons> alApplyHz_{};
+    std::array<bool, kSuspectButtons> alFits_{};
 };
 
 } // namespace zl8::gui

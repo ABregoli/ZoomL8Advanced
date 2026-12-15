@@ -494,6 +494,100 @@ float EqGraph::curveDbToY(float db) const {
     return plotY() + plotH() * (1.0f - t);
 }
 
+float EqGraph::yToCurveDb(float py) const {
+    const float t = 1.0f - (py - plotY()) / static_cast<float>(plotH());
+    return std::clamp(t * 2.0f * kEqRangeDb - kEqRangeDb, -kEqRangeDb, kEqRangeDb);
+}
+
+void EqGraph::setSuspects(const std::vector<FeedbackCandidate>& s) {
+    bool same = s.size() == suspects_.size();
+    for (size_t i = 0; same && i < s.size(); ++i) same = std::fabs(s[i].hz - suspects_[i].hz) < 0.5f;
+    suspects_ = s;
+    if (!same) redraw();
+}
+
+void EqGraph::setAutoBands(const std::vector<unsigned>& bands) {
+    if (bands != autoBands_) {
+        autoBands_ = bands;
+        redraw();
+    }
+}
+
+void EqGraph::bandPos(unsigned i, int& bx, int& by) const {
+    const auto& b = eq_.bands[i];
+    const bool pass = b.type == EqType::HighPass || b.type == EqType::LowPass;
+    bx = static_cast<int>(hzToX(b.freq));
+    by = static_cast<int>(curveDbToY(pass ? 0.0f : b.gainDb));
+}
+
+int EqGraph::bandAt(int mx, int my) const {
+    // La banda più vicina entro 10 px; a parità vince quella accesa.
+    int best = -1, bestD = 101;
+    for (unsigned i = 0; i < kEqBands; ++i) {
+        int bx = 0, by = 0;
+        bandPos(i, bx, by);
+        const int d = (bx - mx) * (bx - mx) + (by - my) * (by - my) - (eq_.bands[i].enabled ? 20 : 0);
+        if (d < bestD) { bestD = d; best = static_cast<int>(i); }
+    }
+    return best;
+}
+
+int EqGraph::handle(int event) {
+    switch (event) {
+    case FL_PUSH: {
+        drag_ = bandAt(Fl::event_x(), Fl::event_y());
+        if (drag_ < 0) return 1;
+        edited_ = drag_;
+        auto& b = eq_.bands[static_cast<size_t>(drag_)];
+        if (Fl::event_clicks()) { // doppio clic: ON/OFF
+            Fl::event_clicks(0);
+            b.enabled = !b.enabled;
+            drag_ = -1;
+            dirty_ = true;
+            redraw();
+            do_callback();
+        }
+        return 1;
+    }
+    case FL_DRAG: {
+        if (drag_ < 0) return 1;
+        auto& b = eq_.bands[static_cast<size_t>(drag_)];
+        b.freq = std::clamp(xToHz(static_cast<float>(Fl::event_x())), kSpectrumMinHz, kSpectrumMaxHz);
+        if (b.type != EqType::HighPass && b.type != EqType::LowPass)
+            b.gainDb = std::round(yToCurveDb(static_cast<float>(Fl::event_y())) * 2.0f) / 2.0f; // passi di 0,5 dB
+        b.enabled = true; // trascinare una banda la accende
+        sanitizeEq(eq_);
+        dirty_ = true;
+        redraw();
+        do_callback();
+        return 1;
+    }
+    case FL_RELEASE:
+        drag_ = -1;
+        return 1;
+    case FL_MOUSEWHEEL: {
+        const int i = bandAt(Fl::event_x(), Fl::event_y());
+        if (i < 0) return 0;
+        int bx = 0, by = 0;
+        bandPos(static_cast<unsigned>(i), bx, by);
+        if (std::abs(bx - Fl::event_x()) > 12 || std::abs(by - Fl::event_y()) > 12) return 0;
+        edited_ = i;
+        auto& b = eq_.bands[static_cast<size_t>(i)];
+        b.q = static_cast<float>(b.q * std::pow(1.15, -Fl::event_dy()));
+        sanitizeEq(eq_);
+        dirty_ = true;
+        redraw();
+        do_callback();
+        return 1;
+    }
+    case FL_ENTER:
+    case FL_LEAVE:
+        return 1;
+    default:
+        return SpectrumView::handle(event);
+    }
+}
+
 void EqGraph::drawOverlay() {
     const int px = plotX(), py = plotY(), pw = plotW(), ph = plotH();
     if (dirty_ || curveW_ != pw) {
@@ -533,11 +627,24 @@ void EqGraph::drawOverlay() {
         if (b.enabled) fl_pie(bx - 6, by - 6, 12, 12, 0, 360);
         else fl_arc(bx - 5, by - 5, 10, 10, 0, 360);
         if (b.enabled) {
+            const bool isAuto = std::find(autoBands_.begin(), autoBands_.end(), i) != autoBands_.end();
             char t[8];
-            std::snprintf(t, sizeof t, "%u", i + 1);
+            std::snprintf(t, sizeof t, isAuto ? "%uA" : "%u", i + 1);
             fl_color(FL_WHITE);
-            fl_draw(t, bx - 10, by - 22, 20, 14, FL_ALIGN_CENTER);
+            fl_draw(t, bx - 12, by - 22, 24, 14, FL_ALIGN_CENTER);
         }
+    }
+    // Frequenze sospette di Larsen: linea rossa tratteggiata con etichetta.
+    fl_font(FL_HELVETICA_BOLD, 12);
+    for (const auto& s : suspects_) {
+        const int sx = static_cast<int>(hzToX(s.hz));
+        fl_color(fl_rgb_color(255, 60, 50));
+        fl_line_style(FL_DASH, 2);
+        fl_line(sx, py, sx, py + ph);
+        fl_line_style(0);
+        char t[32];
+        std::snprintf(t, sizeof t, "LARSEN? %.0f Hz", s.hz);
+        fl_draw(t, sx + 4, py + 4, 140, 16, FL_ALIGN_LEFT);
     }
     fl_pop_clip();
 }
