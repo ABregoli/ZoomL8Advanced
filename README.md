@@ -5,13 +5,14 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Stato attuale: Fase 7 completata.** Funzionano il motore audio (RtAudio,
+> **Stato attuale: Fase 8 completata.** Funzionano il motore audio (RtAudio,
 > Zoom L-8, DEMO, meter, tono di prova, misura di latenza, riconnessione,
 > `zl8_diag`), **MIXER**, **SPECTRUM** (un analizzatore FFT per ingresso),
 > **MONITOR 1-4** (4 mix indipendenti dal Master, matrice di routing, preset)
-> **EQUALIZER** (20 bande per uscita, anti-Larsen assistito o automatico) e
+> **EQUALIZER** (20 bande per uscita, anti-Larsen assistito o automatico),
 > **RECORDING** (WAV multitraccia sincronizzato, sessioni con preset e
-> configurazione). Basi e profili arrivano nelle fasi successive: ogni
+> configurazione) e **BACKING TRACK** (base stereo, multitraccia sincronizzata,
+> loop, click). Profili, scene e scalette arrivano nella Fase 9: ogni
 > schermata non ancora pronta lo dice esplicitamente.
 > Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
 
@@ -23,7 +24,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 | CMake | ≥ 3.24 (incluso in VS 2022) | ≥ 3.24 |
 | Altro | Git (per scaricare le dipendenze) | Git, Ninja, pacchetti di sviluppo X11 (vedi sotto) |
 
-Le dipendenze (FLTK 1.4.5, nlohmann/json 3.12, RtAudio 6.0.1, KissFFT, dr_libs) vengono
+Le dipendenze (FLTK 1.4.5, nlohmann/json 3.12, RtAudio 6.0.1, KissFFT, dr_libs, stb_vorbis) vengono
 scaricate e compilate automaticamente da CMake al primo avvio (serve connessione
 Internet). Su Windows RtAudio viene compilato con **ASIO** e **WASAPI**; su
 Linux con **ALSA** e, se i pacchetti di sviluppo sono presenti, **PulseAudio**
@@ -116,6 +117,32 @@ approfonditi da soli, entro *Notch auto* e *Att. max*. Il rilevatore esclude
 le frequenze che si spostano, che si spengono o che fanno parte di una serie
 armonica (note musicali), ma **non garantisce l'assenza di Larsen**.
 
+### Registrazione (RECORDING)
+
+**REC** avvia la registrazione delle tracce scelte (ingressi, Mix Master,
+mix monitor, basi, click) in WAV 16/24/32 bit o 32 bit float; **PAUSA** e
+**STOP** agiscono su tutte le tracce insieme, sullo stesso campione. Ogni
+sessione è una cartella `Recordings/Nome/` con `Audio/`, `Preset/`,
+`Configurazione/` e `InfoSessione.json`. La schermata mostra MB al minuto,
+spazio libero e autonomia stimata; se il disco non tiene il passo i campioni
+persi vengono contati e mostrati (le tracce restano allineate).
+
+### Basi e click (BACKING TRACK)
+
+**BASE STEREO**: un file WAV, AIFF, FLAC, MP3 o OGG (mono o stereo).
+**MULTITRACCIA**: più file che partono insieme, sincronizzati al campione
+(fino a 8 canali in tutto: ogni file mono occupa una TRACCIA, ogni stereo due).
+Per entrambi: PLAY/PAUSA, STOP (torna all'inizio), |< , clic sulla forma
+d'onda per spostarsi, punti di **Inizio** e **Fine** (pulsanti *qui* = posizione
+attuale) e **LOOP**. I file con frequenza diversa da quella del motore vengono
+ricampionati (interpolazione cubica).
+Le basi e il click sono canali del mixer (BASE L/R, TRACCIA 1-8, CLICK, in
+azzurro): volume, pan e invio a ciascun monitor si regolano in MIXER e
+MONITOR 1-4. Il **CLICK** (BPM, TAP, metrica, accento, volume) segue la
+posizione della base, quindi resta a tempo anche dopo spostamenti e loop,
+oppure gira da solo; parte in MUTE nel Master, così si sente solo in cuffia.
+Le basi caricate non vengono ancora salvate: arriveranno nei profili (Fase 9).
+
 ### Analizzatori (SPECTRUM)
 
 Ogni ingresso ha il suo analizzatore: **ON** attiva o spegne l'analisi del
@@ -163,13 +190,13 @@ ZoomL8Advanced/
 │   ├── main.cpp            avvio, argomenti, caricamento configurazione
 │   ├── MixerModel.cpp      configurazione JSON, cartelle; poi mixer/profili/scene
 │   ├── AudioEngine.cpp     motore audio, DEMO, meter, limiter, latenza
-│   ├── DSPProcessor.cpp    (Fase 4-6) FFT, EQ, anti-Larsen
-│   ├── RecordingEngine.cpp (Fase 7) registrazione
+│   ├── DSPProcessor.cpp    (Fase 4-8) FFT, EQ, anti-Larsen, click
+│   ├── RecordingEngine.cpp (Fase 7-8) registrazione, lettura basi
 │   ├── ZoomL8Device.cpp    dispositivi audio, riconoscimento L-8, nomi canali
 │   ├── DiagTool.cpp        strumento diagnostico zl8_diag
 │   ├── MainWindow.cpp      finestra e schermate
 │   └── CustomWidgets.cpp   tema e controlli stile L-8
-├── tests/test_main.cpp     test funzionali (CTest)
+├── tests/test_main.cpp     test funzionali (CTest); tests/data: file audio di prova
 ├── config/default.json
 ├── Profiles/  Setlists/  Recordings/
 ```

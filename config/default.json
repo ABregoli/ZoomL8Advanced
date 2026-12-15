@@ -37,5 +37,14 @@
     "monitors": false,
     "backing": true,
     "click": false
+  },
+  "click": {
+    "enabled": false,
+    "bpm": 120,
+    "beatsPerBar": 4,
+    "accent": true,
+    "levelDb": -6,
+    "followPlayer": true,
+    "offsetSec": 0
   }
 }

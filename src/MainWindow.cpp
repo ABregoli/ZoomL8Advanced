@@ -12,6 +12,8 @@
 // hold, freeze, attivazione per canale, vista singola o a griglia).
 // Fase 7: schermata RECORDING (REC/PAUSA/STOP, sessioni, formato, tracce,
 // spazio libero, meter).
+// Fase 8: schermata BACKING TRACK (base stereo, multitraccia, forma d'onda,
+// loop, click) e strisce dei canali virtuali in MIXER e MONITOR.
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
@@ -56,7 +58,7 @@ constexpr ScreenInfo kScreens[] = {
     {"SPECTRUM", 4, "Analizzatori FFT individuali per ogni ingresso, 20 Hz - 20 kHz."},
     {"MONITOR 1-4", 5, "Quattro mix monitor indipendenti dal Master e matrice di routing."},
     {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor e anti-Larsen (Fase 6)."},
-    {"BACKING TRACK", 8, "Lettore basi stereo e multitraccia, click e metronomo."},
+    {"BACKING TRACK", 8, "Base stereo, multitraccia sincronizzata, loop e click."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sincronizzata, con sessioni."},
     {"SONG PROFILES", 9, "Profili per brano: salvataggio e richiamo di tutte le impostazioni."},
     {"SCENES", 9, "Scene all'interno di ogni brano (intro, strofa, ritornello...)."},
@@ -138,6 +140,7 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
                       : sc == Screen::Monitor   ? buildMonitor(0, cy, W, ch)
                       : sc == Screen::Equalizer ? buildEqualizer(0, cy, W, ch)
                       : sc == Screen::Recording ? buildRecording(0, cy, W, ch)
+                      : sc == Screen::BackingTrack ? buildBacking(0, cy, W, ch)
                                                 : buildScreen(sc, 0, cy, W, ch);
     }
     tabs_->end();
@@ -169,6 +172,10 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
 MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
+    for (auto& ui : bt_) {
+        ui.waveCancel = true;
+        if (ui.waveThread.joinable()) ui.waveThread.join();
+    }
     if (recording_) {
         // Chiusura dell'app: i file e InfoSessione.json vengono completati.
         recording_ = false;
@@ -455,22 +462,26 @@ void MainWindow::rebuildMixerStrips() {
     mixerArea_->clear(); // elimina le strisce precedenti (non le barre di scorrimento)
     strips_.clear();
     stripCtx_.clear();
-    const int n = static_cast<int>(mixer_.size());
+    const auto rows = visibleStrips();
+    const int n = static_cast<int>(rows.size());
     const int sw = std::clamp(n ? (mixerArea_->w() - 20) / n : kStripMaxW, kStripMinW, kStripMaxW);
     const bool overflow = n * sw + 20 > mixerArea_->w();
     const int x0 = mixerArea_->x() + 10, y0 = mixerArea_->y() + 6;
     const int h0 = mixerArea_->h() - 12 - (overflow ? Fl::scrollbar_size() + 2 : 0);
     mixerArea_->begin();
     for (int i = 0; i < n; ++i) {
-        const auto& ch = mixer_.channel(static_cast<size_t>(i));
-        auto ctx = std::make_unique<StripCtx>(StripCtx{this, static_cast<size_t>(i)});
+        const size_t g = rows[static_cast<size_t>(i)];
+        const auto& ch = mixer_.strip(g);
+        const bool virt = g >= mixer_.size();
+        auto ctx = std::make_unique<StripCtx>(StripCtx{this, g});
         void* ud = ctx.get();
         stripCtx_.push_back(std::move(ctx));
         StripUi ui;
         const int sx = x0 + i * sw, inner = sw - 6;
         auto* bg = new Fl_Box(sx, y0, inner, h0);
         bg->box(FL_FLAT_BOX);
-        bg->color(fl_rgb_color(30, 30, 33));
+        // Canali virtuali (basi, click): sfondo azzurrato.
+        bg->color(virt ? fl_rgb_color(26, 34, 44) : fl_rgb_color(30, 30, 33));
 
         ui.name = new Fl_Input(sx + 4, y0 + 6, inner - 8, 26);
         ui.name->value(ch.name.c_str());
@@ -481,7 +492,7 @@ void MainWindow::rebuildMixerStrips() {
         ui.name->when(FL_WHEN_CHANGED);
         ui.name->callback([](Fl_Widget* w, void* d) {
             auto* c = static_cast<StripCtx*>(d);
-            c->win->mixer_.channel(c->index).name = static_cast<Fl_Input*>(w)->value();
+            c->win->mixer_.strip(c->index).name = static_cast<Fl_Input*>(w)->value();
         }, ud);
 
         ui.pan = new PanKnob(sx + inner / 2 - 26, y0 + 38, 52, 52);
@@ -489,7 +500,7 @@ void MainWindow::rebuildMixerStrips() {
         ui.pan->tooltip("PAN (doppio clic = centro)");
         ui.pan->callback([](Fl_Widget* w, void* d) {
             auto* c = static_cast<StripCtx*>(d);
-            c->win->mixer_.channel(c->index).pan = static_cast<float>(static_cast<PanKnob*>(w)->value());
+            c->win->mixer_.strip(c->index).pan = static_cast<float>(static_cast<PanKnob*>(w)->value());
             c->win->publishMixer();
         }, ud);
 
@@ -497,14 +508,14 @@ void MainWindow::rebuildMixerStrips() {
         ui.solo->value(ch.solo);
         ui.solo->callback([](Fl_Widget* w, void* d) {
             auto* c = static_cast<StripCtx*>(d);
-            c->win->mixer_.channel(c->index).solo = static_cast<LitButton*>(w)->value() != 0;
+            c->win->mixer_.strip(c->index).solo = static_cast<LitButton*>(w)->value() != 0;
             c->win->publishMixer();
         }, ud);
         ui.mute = new LitButton(sx + 6, y0 + 128, inner - 12, 28, "MUTE", fl_rgb_color(230, 40, 40));
         ui.mute->value(ch.mute);
         ui.mute->callback([](Fl_Widget* w, void* d) {
             auto* c = static_cast<StripCtx*>(d);
-            c->win->mixer_.channel(c->index).mute = static_cast<LitButton*>(w)->value() != 0;
+            c->win->mixer_.strip(c->index).mute = static_cast<LitButton*>(w)->value() != 0;
             c->win->publishMixer();
         }, ud);
 
@@ -515,7 +526,7 @@ void MainWindow::rebuildMixerStrips() {
         ui.fader->tooltip("Doppio clic = 0 dB, Shift = movimento fine");
         ui.fader->callback([](Fl_Widget* w, void* d) {
             auto* c = static_cast<StripCtx*>(d);
-            c->win->mixer_.channel(c->index).faderDb = static_cast<L8Fader*>(w)->db();
+            c->win->mixer_.strip(c->index).faderDb = static_cast<L8Fader*>(w)->db();
             c->win->publishMixer();
         }, ud);
         ui.meter = new LevelMeterBank(sx + inner - meterW - 2, fy, meterW, fh);
@@ -525,6 +536,7 @@ void MainWindow::rebuildMixerStrips() {
         ui.db = new Fl_Box(sx, fy + fh + 4, inner, 22);
         ui.db->labelsize(12);
         ui.db->labelfont(FL_COURIER_BOLD);
+        ui.global = g;
         strips_.push_back(std::move(ui));
     }
     mixerArea_->end();
@@ -558,10 +570,10 @@ void MainWindow::publishMixer() {
     };
     for (size_t i = 0; i < strips_.size(); ++i) {
         auto& ui = strips_[i];
-        ui.dbText = fmt(mixer_.channel(i).faderDb);
+        ui.dbText = fmt(mixer_.strip(ui.global).faderDb);
         ui.db->label(ui.dbText.c_str());
         // Canale non udibile per effetto del SOLO di un altro: nome attenuato.
-        ui.name->color(mixer_.audible(i) ? fl_rgb_color(225, 225, 225) : fl_rgb_color(110, 110, 110));
+        ui.name->color(mixer_.audible(ui.global) ? fl_rgb_color(225, 225, 225) : fl_rgb_color(110, 110, 110));
         ui.name->redraw();
         ui.db->redraw();
     }
@@ -720,9 +732,19 @@ void MainWindow::onTimer() {
     for (unsigned c = 0; c < meterIn_; ++c) {
         auto m = engine_.readInputMeter(c); // una sola lettura per entrambe le schermate
         inMeters_->update(c, m.peak, m.rms, m.clip, dt);
-        if (c < strips_.size()) strips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
-        if (c < monStrips_.size()) monStrips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
+        if (c < strips_.size() && strips_[c].global == c) strips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
+        if (c < monStrips_.size() && monStrips_[c].global == c) monStrips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
         if (c < recMeterIn_) recMeters_->update(c, m.peak, m.rms, m.clip, dt);
+    }
+    // Canali virtuali: una lettura per meter, poi le strisce che li mostrano.
+    for (unsigned v = 0; v < kVirtualChannels; ++v) {
+        auto m = engine_.readVirtualMeter(v);
+        const size_t g = mixer_.size() + v;
+        for (size_t k = mixer_.size(); k < strips_.size(); ++k)
+            if (strips_[k].global == g) strips_[k].meter->update(0, m.peak, m.rms, m.clip, dt);
+        for (size_t k = mixer_.size(); k < monStrips_.size(); ++k)
+            if (monStrips_[k].global == g) monStrips_[k].meter->update(0, m.peak, m.rms, m.clip, dt);
+        if (btMeters_) btMeters_->update(v, m.peak, m.rms, m.clip, dt);
     }
     for (unsigned c = 0; c < meterOut_; ++c) {
         auto m = engine_.readOutputMeter(c);
@@ -753,6 +775,7 @@ void MainWindow::onTimer() {
     }
     updateAntiLarsen();
     updateRecording();
+    updateBacking();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
         eqGraph_->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
         if (engine_.analyzer().read(kMonitorSourceBase + eqSel_, specFrame_)) eqGraph_->setFrame(specFrame_);
@@ -1215,7 +1238,8 @@ void MainWindow::rebuildMonitorStrips() {
     monStrips_.clear();
     monCtx_.clear();
     matrix_ = nullptr;
-    const int n = static_cast<int>(mixer_.size());
+    const auto rows = visibleStrips();
+    const int n = static_cast<int>(rows.size());
     monArea_->type(matrixBtn_->value() ? Fl_Scroll::VERTICAL : Fl_Scroll::HORIZONTAL);
     monArea_->begin();
     if (matrixBtn_->value()) {
@@ -1225,6 +1249,7 @@ void MainWindow::rebuildMonitorStrips() {
         matrix_ = new RoutingMatrix(monArea_->x() + 10, monArea_->y() + 4,
                                     monArea_->w() - 20 - (mh > avail ? Fl::scrollbar_size() : 0), mh);
         matrix_->setModel(&mixer_);
+        matrix_->setRows(visibleStrips());
         matrix_->setHighlight(static_cast<int>(monSel_));
         matrix_->tooltip("Trascina o usa la rotella per il livello, doppio clic = 0 dB / spento, clic destro = MUTE");
         matrix_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->publishMonitors(); }, this);
@@ -1239,8 +1264,9 @@ void MainWindow::rebuildMonitorStrips() {
         const int x0 = monArea_->x() + 10, y0 = monArea_->y() + 4;
         const int h0 = monArea_->h() - 10 - (overflow ? Fl::scrollbar_size() + 2 : 0);
         for (int i = 0; i < n; ++i) {
-            const auto& sd = bus.sends[static_cast<size_t>(i)];
-            auto ctx = std::make_unique<StripCtx>(StripCtx{this, static_cast<size_t>(i)});
+            const size_t g = rows[static_cast<size_t>(i)];
+            const auto& sd = mixer_.monitorSend(monSel_, g);
+            auto ctx = std::make_unique<StripCtx>(StripCtx{this, g});
             void* ud = ctx.get();
             monCtx_.push_back(std::move(ctx));
             MonStripUi ui;
@@ -1249,9 +1275,9 @@ void MainWindow::rebuildMonitorStrips() {
             bg->box(FL_FLAT_BOX);
             bg->color(fl_rgb_color(30, 30, 33));
             auto* name = new Fl_Box(sx + 4, y0 + 6, inner - 8, 26);
-            name->copy_label(mixer_.channel(static_cast<size_t>(i)).name.c_str());
+            name->copy_label(mixer_.strip(g).name.c_str());
             name->box(FL_FLAT_BOX);
-            name->color(fl_rgb_color(225, 225, 225));
+            name->color(g >= mixer_.size() ? fl_rgb_color(150, 205, 240) : fl_rgb_color(225, 225, 225));
             name->labelcolor(fl_rgb_color(15, 15, 15));
             name->labelfont(FL_HELVETICA_BOLD);
             name->labelsize(13);
@@ -1262,7 +1288,7 @@ void MainWindow::rebuildMonitorStrips() {
             ui.pan->tooltip(bus.mono ? "PAN (ignorato: monitor mono)" : "PAN (doppio clic = centro)");
             ui.pan->callback([](Fl_Widget* w, void* d) {
                 auto* c = static_cast<StripCtx*>(d);
-                c->win->mixer_.monitor(c->win->monSel_).sends[c->index].pan = static_cast<float>(static_cast<PanKnob*>(w)->value());
+                c->win->mixer_.monitorSend(c->win->monSel_, c->index).pan = static_cast<float>(static_cast<PanKnob*>(w)->value());
                 c->win->publishMonitors();
             }, ud);
             ui.solo = new LitButton(sx + 6, y0 + 96, inner - 12, 28, "SOLO", fl_rgb_color(240, 200, 40));
@@ -1270,14 +1296,14 @@ void MainWindow::rebuildMonitorStrips() {
             ui.solo->tooltip("Solo all'interno di questo monitor");
             ui.solo->callback([](Fl_Widget* w, void* d) {
                 auto* c = static_cast<StripCtx*>(d);
-                c->win->mixer_.monitor(c->win->monSel_).sends[c->index].solo = static_cast<LitButton*>(w)->value() != 0;
+                c->win->mixer_.monitorSend(c->win->monSel_, c->index).solo = static_cast<LitButton*>(w)->value() != 0;
                 c->win->publishMonitors();
             }, ud);
             ui.mute = new LitButton(sx + 6, y0 + 128, inner - 12, 28, "MUTE", fl_rgb_color(230, 40, 40));
             ui.mute->value(sd.mute);
             ui.mute->callback([](Fl_Widget* w, void* d) {
                 auto* c = static_cast<StripCtx*>(d);
-                c->win->mixer_.monitor(c->win->monSel_).sends[c->index].mute = static_cast<LitButton*>(w)->value() != 0;
+                c->win->mixer_.monitorSend(c->win->monSel_, c->index).mute = static_cast<LitButton*>(w)->value() != 0;
                 c->win->publishMonitors();
             }, ud);
             const int fy = y0 + 166, fh = h0 - 166 - 30;
@@ -1287,7 +1313,7 @@ void MainWindow::rebuildMonitorStrips() {
             ui.fader->tooltip("Mandata verso il monitor (doppio clic = 0 dB)");
             ui.fader->callback([](Fl_Widget* w, void* d) {
                 auto* c = static_cast<StripCtx*>(d);
-                c->win->mixer_.monitor(c->win->monSel_).sends[c->index].levelDb = static_cast<L8Fader*>(w)->db();
+                c->win->mixer_.monitorSend(c->win->monSel_, c->index).levelDb = static_cast<L8Fader*>(w)->db();
                 c->win->publishMonitors();
             }, ud);
             ui.meter = new LevelMeterBank(sx + inner - meterW - 2, fy, meterW, fh);
@@ -1296,6 +1322,7 @@ void MainWindow::rebuildMonitorStrips() {
             ui.db = new Fl_Box(sx, fy + fh + 4, inner, 22);
             ui.db->labelsize(12);
             ui.db->labelfont(FL_COURIER_BOLD);
+            ui.global = g;
             monStrips_.push_back(std::move(ui));
         }
     }
@@ -1322,9 +1349,10 @@ void MainWindow::publishMonitors() {
     engine_.setMonitors(mixer_.monitorSnapshot());
     const auto& bus = mixer_.monitor(monSel_);
     const bool solo = mixer_.monitorAnySolo(monSel_);
-    for (size_t i = 0; i < monStrips_.size() && i < bus.sends.size(); ++i) {
+    for (size_t i = 0; i < monStrips_.size(); ++i) {
         auto& ui = monStrips_[i];
-        const auto& sd = bus.sends[i];
+        if (ui.global >= mixer_.stripCount()) continue;
+        const auto& sd = mixer_.monitorSend(monSel_, ui.global);
         ui.dbText = dbLabel(sd.levelDb);
         ui.db->label(ui.dbText.c_str());
         // Mandata non udibile per il SOLO di un altro ingresso: valore attenuato.
@@ -1804,16 +1832,13 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h) {
     recInputs_ = new Fl_Check_Button(lx + 130, y + 352, 470, 26, "Ingressi (una traccia mono per ingresso)");
     recMaster_ = new Fl_Check_Button(lx + 130, y + 380, 470, 26, "Mix Master del programma (stereo, dopo il fader, prima del limiter)");
     recMonitors_ = new Fl_Check_Button(lx + 130, y + 408, 470, 26, "Mix monitor 1-4 (stereo, dopo EQ e fader)");
-    recBacking_ = new Fl_Check_Button(lx + 130, y + 436, 470, 26, "Basi (Fase 8)");
-    recClick_ = new Fl_Check_Button(lx + 130, y + 464, 470, 26, "Click (Fase 8)");
+    recBacking_ = new Fl_Check_Button(lx + 130, y + 436, 470, 26, "Basi caricate (base stereo e ogni traccia della multitraccia)");
+    recClick_ = new Fl_Check_Button(lx + 130, y + 464, 470, 26, "Click (mono)");
     recInputs_->value(cfg_.recording.inputs);
     recMaster_->value(cfg_.recording.master);
     recMonitors_->value(cfg_.recording.monitors);
     recBacking_->value(cfg_.recording.backing);
     recClick_->value(cfg_.recording.click);
-    // Le basi e il click esistono dalla Fase 8.
-    recBacking_->deactivate();
-    recClick_->deactivate();
     auto saveRec = [](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         auto& r = self->cfg_.recording;
@@ -1859,6 +1884,14 @@ std::vector<RecordSource> MainWindow::recordingSources() const {
     if (r.master) v.push_back({TapKind::Master, 0, 2, "Mix Master"});
     if (r.monitors)
         for (unsigned b = 0; b < kMonitorBuses; ++b) v.push_back({TapKind::Monitor, b, 2, mixer_.monitor(b).name});
+    if (r.backing) {
+        // Solo i lettori con file caricati: tracce già sincronizzate con gli ingressi.
+        auto& bp = engine_.backing();
+        if (!bp.tracks().empty()) v.push_back({TapKind::Virtual, kVirtBackingL, 2, "Base " + bp.tracks().front().name});
+        for (const auto& t : engine_.multitrack().tracks())
+            v.push_back({TapKind::Virtual, kVirtMultiFirst + t.firstChannel, t.channels, "Traccia " + t.name});
+    }
+    if (r.click && cfg_.click.enabled) v.push_back({TapKind::Virtual, kVirtClick, 1, "Click"});
     return v;
 }
 
@@ -1951,7 +1984,8 @@ void MainWindow::stopRecording(const char* reason) {
 void MainWindow::refreshRecordingControls() {
     recFolderText_ = recRoot_.string();
     recFolder_->label(recFolderText_.c_str());
-    for (Fl_Widget* wd : std::initializer_list<Fl_Widget*>{recName_, recFolderBtn_, recFormat_, recInputs_, recMaster_, recMonitors_}) {
+    for (Fl_Widget* wd : std::initializer_list<Fl_Widget*>{recName_, recFolderBtn_, recFormat_, recInputs_, recMaster_, recMonitors_,
+                                                            recBacking_, recClick_}) {
         if (recording_) wd->deactivate();
         else wd->activate();
     }
@@ -2033,6 +2067,411 @@ void MainWindow::updateRecording() {
         recInfoBox_->redraw();
     }
     recMeters_->redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Schermata BACKING TRACK (Fase 8)
+// ---------------------------------------------------------------------------
+namespace {
+std::string clockText(double sec) {
+    const double s = std::max(0.0, sec);
+    const auto t = static_cast<long long>(s);
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%02lld:%02lld.%d", t / 60, t % 60, static_cast<int>((s - static_cast<double>(t)) * 10));
+    return buf;
+}
+} // namespace
+
+std::vector<size_t> MainWindow::visibleStrips() const {
+    std::vector<size_t> v;
+    for (size_t i = 0; i < mixer_.size(); ++i) v.push_back(i);
+    const size_t base = mixer_.size();
+    v.push_back(base + kVirtBackingL);
+    v.push_back(base + kVirtBackingR);
+    // Tracce della multitraccia: solo i canali in uso.
+    unsigned used = 0;
+    for (const auto& t : engine_.multitrack().tracks()) used = std::max(used, t.firstChannel + t.channels);
+    for (unsigned k = 0; k < used; ++k) v.push_back(base + kVirtMultiFirst + k);
+    v.push_back(base + kVirtClick);
+    return v;
+}
+
+Fl_Group* MainWindow::buildBacking(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::BackingTrack)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    bt_[0].player = &engine_.backing();
+    bt_[1].player = &engine_.multitrack();
+    btLastDir_ = paths_.root.string();
+
+    const int rw = 300;                       // colonna destra: click e meter
+    const int lw = w - rw - 30;
+    const int ph = (h - 16) / 2;
+    buildPlayerPanel(0, x + 10, y + 6, lw, ph);
+    buildPlayerPanel(1, x + 10, y + 10 + ph, lw, ph);
+
+    // --- Click -------------------------------------------------------------
+    const int cx = x + w - rw - 10;
+    sectionTitle(cx, y + 6, rw, "CLICK");
+    const auto& ck = cfg_.click;
+    ckOn_ = new LitButton(cx, y + 36, 90, 34, "CLICK", fl_rgb_color(90, 200, 120));
+    ckOn_->value(ck.enabled);
+    ckOn_->tooltip("Accende il click (canale CLICK del mixer: di norma solo nei monitor)");
+    ckFollow_ = new LitButton(cx + 98, y + 36, 200, 34, "SEGUE LA BASE", fl_rgb_color(110, 170, 240));
+    ckFollow_->value(ck.followPlayer);
+    ckFollow_->tooltip("Battiti agganciati alla posizione della base (anche dopo spostamenti e loop).\n"
+                       "Spento: il click gira da solo dal momento in cui lo accendi.");
+    ckBpm_ = new Fl_Value_Input(cx + 70, y + 80, 80, 30, "BPM");
+    ckBpm_->range(30, 300);
+    ckBpm_->step(0.5);
+    ckBpm_->value(ck.bpm);
+    ckBpm_->textsize(16);
+    auto* tap = new Fl_Button(cx + 160, y + 80, 70, 30, "TAP");
+    tap->tooltip("Batti a tempo (almeno 2 volte) per impostare i BPM");
+    tap->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto& t = self->ckTaps_;
+        if (!t.empty() && now - t.back() > 2.0) t.clear();  // pausa lunga: si ricomincia
+        t.push_back(now);
+        if (t.size() > 8) t.erase(t.begin());
+        if (t.size() >= 2) {
+            const double bpm = 60.0 * static_cast<double>(t.size() - 1) / (t.back() - t.front());
+            self->ckBpm_->value(std::clamp(std::round(bpm * 2) / 2, 30.0, 300.0));
+            self->applyClickControls();
+        }
+    }, this);
+    ckMeter_ = new Fl_Choice(cx + 70, y + 118, 80, 30, "Metrica");
+    for (unsigned k = 1; k <= 12; ++k) ckMeter_->add(menuText(std::to_string(k) + "/4").c_str());
+    ckMeter_->value(static_cast<int>(std::clamp(ck.beatsPerBar, 1u, 12u)) - 1);
+    ckAccent_ = new LitButton(cx + 160, y + 118, 138, 30, "ACCENTO 1°", fl_rgb_color(240, 200, 40));
+    ckAccent_->value(ck.accent);
+    ckLevel_ = new Fl_Value_Input(cx + 70, y + 156, 80, 30, "Volume");
+    ckLevel_->range(-40, 0);
+    ckLevel_->step(1);
+    ckLevel_->value(ck.levelDb);
+    ckLevel_->tooltip("Livello del click in dBFS (poi fader e mandate del canale CLICK)");
+    auto* db = new Fl_Box(cx + 152, y + 156, 30, 30, "dB");
+    db->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    ckOffset_ = new Fl_Value_Input(cx + 70, y + 194, 80, 30, "Offset");
+    ckOffset_->range(0, 10);
+    ckOffset_->step(0.001);
+    ckOffset_->value(ck.offsetSec);
+    ckOffset_->tooltip("Posizione del primo battito nella base, in secondi");
+    auto* s = new Fl_Box(cx + 152, y + 194, 30, 30, "s");
+    s->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    for (Fl_Widget* wd : std::initializer_list<Fl_Widget*>{ckOn_, ckFollow_, ckBpm_, ckMeter_, ckAccent_, ckLevel_, ckOffset_})
+        wd->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->applyClickControls(); }, this);
+    for (size_t k = 0; k < ckBeat_.size(); ++k) {
+        auto* b = new Fl_Box(cx + static_cast<int>(k) * 25, y + 234, 22, 22);
+        b->box(FL_FLAT_BOX);
+        b->color(fl_rgb_color(45, 46, 50));
+        ckBeat_[k] = b;
+    }
+
+    sectionTitle(cx, y + 266, rw, "LIVELLI");
+    btMeters_ = new LevelMeterBank(cx, y + 294, rw, std::max(150, h - 294 - 70));
+    std::vector<std::string> names;
+    for (unsigned v = 0; v < kVirtualChannels; ++v) {
+        std::string n = virtualChannelDefaultName(v);
+        if (v >= kVirtMultiFirst && v < kVirtClick) n = "T" + std::to_string(v - kVirtMultiFirst + 1);
+        if (v == kVirtBackingL) n = "B L";
+        if (v == kVirtBackingR) n = "B R";
+        if (v == kVirtClick) n = "CLK";
+        names.push_back(n);
+    }
+    btMeters_->setChannels(names);
+    auto* note = new Fl_Box(cx, y + h - 66, rw, 60,
+                            "Volumi, pan e invio ai monitor: canali BASE L/R,\n"
+                            "TRACCIA 1-8 e CLICK in MIXER e MONITOR 1-4.\n"
+                            "Il click parte in MUTE nel Master.");
+    note->labelsize(12);
+    note->labelcolor(fl_rgb_color(170, 170, 170));
+    note->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    g->resizable(nullptr);
+    g->end();
+    applyClickControls();
+    refreshPlayerPanel(0);
+    refreshPlayerPanel(1);
+    return g;
+}
+
+void MainWindow::buildPlayerPanel(unsigned k, int x, int y, int w, int h) {
+    auto& ui = bt_[k];
+    const bool multi = k == 1;
+    sectionTitle(x, y, 220, multi ? "MULTITRACCIA" : "BASE STEREO");
+    auto* load = new Fl_Button(x + 230, y, 150, 28, multi ? "Carica tracce..." : "Carica base...");
+    load->tooltip(multi ? "Più file (WAV, AIFF, FLAC, MP3, OGG) che partono insieme; fino a 8 canali"
+                        : "Un file WAV, AIFF, FLAC, MP3 o OGG (mono o stereo)");
+    auto* unload = new Fl_Button(x + 386, y, 80, 28, "Togli");
+    ui.file = new Fl_Box(x + 476, y, w - 476, 28);
+    ui.file->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+    ui.file->labelsize(13);
+    const int extra = multi ? 44 : 0;
+    const int wh = std::max(60, h - 34 - 48 - extra - 8);
+    ui.wave = new WaveformView(x, y + 34, w, wh);
+    ui.wave->tooltip("Clic: sposta la riproduzione");
+    const int ty = y + 34 + wh + 6;
+    auto* restart = new Fl_Button(x, ty, 56, 40, "@|<");
+    restart->tooltip("Torna al punto di inizio");
+    ui.play = new LitButton(x + 62, ty, 110, 40, "@>  PLAY", fl_rgb_color(70, 190, 90));
+    ui.play->labelsize(15);
+    ui.play->tooltip("PLAY / PAUSA");
+    auto* stop = new Fl_Button(x + 178, ty, 90, 40, "@square  STOP");
+    stop->labelfont(FL_HELVETICA_BOLD);
+    ui.time = new Fl_Box(x + 276, ty, 300, 40);
+    ui.time->box(FL_FLAT_BOX);
+    ui.time->color(fl_rgb_color(18, 18, 20));
+    ui.time->labelfont(FL_COURIER_BOLD);
+    ui.time->labelsize(16);
+    ui.time->labelcolor(fl_rgb_color(235, 235, 235));
+    ui.loop = new LitButton(x + 584, ty, 80, 40, "LOOP", fl_rgb_color(110, 170, 240));
+    ui.start = new Fl_Value_Input(x + 724, ty + 6, 80, 28, "Inizio");
+    auto* setStart = new Fl_Button(x + 806, ty + 6, 42, 28, "qui");
+    setStart->tooltip("Inizio = posizione attuale");
+    ui.end = new Fl_Value_Input(x + 890, ty + 6, 80, 28, "Fine");
+    auto* setEnd = new Fl_Button(x + 972, ty + 6, 42, 28, "qui");
+    setEnd->tooltip("Fine = posizione attuale (0 = fine del brano)");
+    for (auto* v : {ui.start, ui.end}) {
+        v->range(0, 36000);
+        v->step(0.01);
+        v->value(0);
+        v->labelsize(12);
+    }
+    if (multi) {
+        ui.tracks = new Fl_Box(x, ty + 46, w, extra - 4);
+        ui.tracks->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
+        ui.tracks->labelsize(12);
+        ui.tracks->labelcolor(fl_rgb_color(170, 200, 225));
+    }
+
+    // Callback: finestra e indice del lettore in un contesto (come le strisce).
+    btCtx_.push_back(std::make_unique<StripCtx>(StripCtx{this, k}));
+    void* ud = btCtx_.back().get();
+    struct Cb {
+        static MainWindow* win(void* d) { return static_cast<StripCtx*>(d)->win; }
+        static unsigned idx(void* d) { return static_cast<unsigned>(static_cast<StripCtx*>(d)->index); }
+    };
+    load->callback([](Fl_Widget*, void* d) { Cb::win(d)->loadPlayer(Cb::idx(d)); }, ud);
+    unload->callback([](Fl_Widget*, void* d) {
+        auto* self = Cb::win(d);
+        const auto kk = Cb::idx(d);
+        auto& u = self->bt_[kk];
+        u.waveCancel = true;
+        if (u.waveThread.joinable()) u.waveThread.join();
+        u.player->unload();
+        u.wave->setPeaks({});
+        self->refreshPlayerPanel(kk);
+        self->rebuildMixerStrips();
+        self->rebuildMonitorStrips();
+    }, ud);
+    restart->callback([](Fl_Widget*, void* d) {
+        auto& u = Cb::win(d)->bt_[Cb::idx(d)];
+        u.player->seek(u.player->startPoint());
+    }, ud);
+    ui.play->callback([](Fl_Widget*, void* d) {
+        auto& u = Cb::win(d)->bt_[Cb::idx(d)];
+        if (u.player->state() == BackingPlayer::State::Playing) u.player->pause();
+        else u.player->play();
+    }, ud);
+    stop->callback([](Fl_Widget*, void* d) { Cb::win(d)->bt_[Cb::idx(d)].player->stop(); }, ud);
+    ui.wave->callback([](Fl_Widget*, void* d) {
+        auto& u = Cb::win(d)->bt_[Cb::idx(d)];
+        u.player->seek(u.wave->clickedSeconds());
+    }, ud);
+    for (Fl_Widget* wd : std::initializer_list<Fl_Widget*>{ui.loop, ui.start, ui.end}) {
+        wd->callback([](Fl_Widget*, void* d) { Cb::win(d)->applyPlayerRange(Cb::idx(d)); }, ud);
+    }
+    setStart->callback([](Fl_Widget*, void* d) {
+        auto* self = Cb::win(d);
+        auto& u = self->bt_[Cb::idx(d)];
+        u.start->value(std::round(u.player->position() * 100) / 100);
+        self->applyPlayerRange(Cb::idx(d));
+    }, ud);
+    setEnd->callback([](Fl_Widget*, void* d) {
+        auto* self = Cb::win(d);
+        auto& u = self->bt_[Cb::idx(d)];
+        u.end->value(std::round(u.player->position() * 100) / 100);
+        self->applyPlayerRange(Cb::idx(d));
+    }, ud);
+}
+
+void MainWindow::loadPlayer(unsigned k) {
+    auto& ui = bt_[k];
+    Fl_Native_File_Chooser fc;
+    fc.title(k == 1 ? "Tracce della multitraccia" : "Base stereo");
+    fc.type(k == 1 ? Fl_Native_File_Chooser::BROWSE_MULTI_FILE : Fl_Native_File_Chooser::BROWSE_FILE);
+    fc.filter("File audio\t*.{wav,wave,aif,aiff,aifc,flac,mp3,ogg,oga,WAV,AIF,AIFF,FLAC,MP3,OGG}");
+    fc.directory(btLastDir_.c_str());
+    if (fc.show() != 0) return;
+    std::vector<std::filesystem::path> files;
+    for (int i = 0; i < fc.count(); ++i)
+        if (fc.filename(i) && *fc.filename(i)) files.emplace_back(fc.filename(i));
+    if (files.empty()) return;
+    std::sort(files.begin(), files.end());  // ordine stabile delle tracce
+    btLastDir_ = files.front().parent_path().string();
+    std::string err, warn;
+    if (!ui.player->load(files, err, &warn)) {
+        setStatus("Base non caricata: " + err);
+        return;
+    }
+    // Nomi delle strisce TRACCIA: dal nome del file, se l'utente non li ha cambiati.
+    if (k == 1) {
+        for (const auto& t : ui.player->tracks())
+            for (unsigned c = 0; c < t.channels; ++c) {
+                const unsigned v = kVirtMultiFirst + t.firstChannel + c;
+                auto& strip = mixer_.virtualChannel(v);
+                // Rinominate solo se hanno il nome predefinito o quello dato
+                // da un caricamento precedente (mai un nome scelto dall'utente).
+                if (strip.name == virtualChannelDefaultName(v) || strip.name == btAutoName_[v]) {
+                    std::string n = t.name.substr(0, 12);
+                    if (t.channels == 2) n += c ? " R" : " L";
+                    strip.name = n;
+                    btAutoName_[v] = n;
+                    if (t.channels == 2) strip.pan = c ? 1.0f : -1.0f;
+                }
+            }
+    }
+    // Forma d'onda in un thread (la decodifica completa può richiedere secondi).
+    ui.waveCancel = true;
+    if (ui.waveThread.joinable()) ui.waveThread.join();
+    ui.waveCancel = false;
+    ui.waveDone = false;
+    ui.wave->setPeaks({});
+    ui.wave->setMessage("Calcolo della forma d'onda...");
+    ui.waveThread = std::thread([&ui, files] {
+        std::vector<float> all;
+        std::string err;
+        for (const auto& f : files) {
+            std::vector<float> p;
+            if (!computeWaveform(f, 2000, p, err, &ui.waveCancel)) continue;
+            // Le tracce più corte occupano solo la loro parte del brano.
+            AudioFileReader r;
+            std::string e2;
+            const double dur = r.open(f, e2) ? r.info().seconds() : 0.0;
+            const double total = ui.player->duration();
+            const size_t used = total > 0 ? std::min<size_t>(2000, static_cast<size_t>(2000 * dur / total + 0.5)) : 2000;
+            if (all.empty()) all.assign(2000, 0.0f);
+            for (size_t i = 0; i < used; ++i) all[i] = std::max(all[i], p[std::min<size_t>(1999, i * 2000 / std::max<size_t>(1, used))]);
+        }
+        ui.wavePeaks = std::move(all);
+        ui.waveDone = true;
+    });
+    refreshPlayerPanel(k);
+    rebuildMixerStrips();
+    rebuildMonitorStrips();
+    setStatus(std::string(k == 1 ? "Multitraccia caricata: " : "Base caricata: ") +
+              std::to_string(ui.player->tracks().size()) + " file" + (warn.empty() ? "" : "  | " + warn));
+}
+
+void MainWindow::refreshPlayerPanel(unsigned k) {
+    auto& ui = bt_[k];
+    const auto tracks = ui.player->tracks();
+    if (tracks.empty()) {
+        ui.fileText = k == 1 ? "Nessuna traccia (fino a 8 canali: mono o stereo)" : "Nessuna base";
+        ui.wave->setMessage(k == 1 ? "Carica le tracce: partono insieme, sincronizzate al campione"
+                                   : "Carica una base: WAV, AIFF, FLAC, MP3, OGG");
+    } else {
+        const auto& i0 = tracks.front().info;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "  (%s, %u Hz%s, %s)", i0.format.c_str(), i0.sampleRate,
+                      i0.sampleRate != engine_.status().sampleRate && engine_.isActive() ? " ricampionata" : "",
+                      clockText(ui.player->duration()).c_str());
+        ui.fileText = (k == 1 ? std::to_string(tracks.size()) + " tracce" : tracks.front().name) + buf;
+        ui.wave->setMessage("");
+    }
+    ui.file->label(ui.fileText.c_str());
+    if (ui.tracks) {
+        ui.tracksText.clear();
+        for (const auto& t : tracks) {
+            if (!ui.tracksText.empty()) ui.tracksText += "   ";
+            ui.tracksText += "TRACCIA " + std::to_string(t.firstChannel + 1) +
+                             (t.channels == 2 ? "-" + std::to_string(t.firstChannel + 2) : "") + ": " + t.name + " (" +
+                             t.info.format + ")";
+        }
+        ui.tracks->label(ui.tracksText.c_str());
+    }
+    ui.wave->setDuration(ui.player->duration());
+    ui.loop->value(ui.player->loop());
+    ui.start->value(ui.player->startPoint());
+    ui.end->value(ui.player->endPoint() < ui.player->duration() - 1e-6 ? ui.player->endPoint() : 0.0);
+    redraw();
+}
+
+void MainWindow::applyPlayerRange(unsigned k) {
+    auto& ui = bt_[k];
+    ui.player->setRange(ui.start->value(), ui.end->value(), ui.loop->value() != 0);
+    // Valori corretti dal lettore (limiti del brano).
+    ui.start->value(ui.player->startPoint());
+    ui.end->value(ui.player->endPoint() < ui.player->duration() - 1e-6 ? ui.player->endPoint() : 0.0);
+}
+
+void MainWindow::applyClickControls() {
+    auto& ck = cfg_.click;
+    ck.enabled = ckOn_->value() != 0;
+    ck.followPlayer = ckFollow_->value() != 0;
+    ck.bpm = static_cast<float>(std::clamp(ckBpm_->value(), 30.0, 300.0));
+    ck.beatsPerBar = static_cast<unsigned>(std::max(0, ckMeter_->value()) + 1);
+    ck.accent = ckAccent_->value() != 0;
+    ck.levelDb = static_cast<float>(std::clamp(ckLevel_->value(), -40.0, 0.0));
+    ck.offsetSec = static_cast<float>(std::clamp(ckOffset_->value(), 0.0, 10.0));
+    ckBpm_->value(ck.bpm);
+    ckLevel_->value(ck.levelDb);
+    ckOffset_->value(ck.offsetSec);
+    engine_.click().setSettings(ck);
+    for (size_t b = 0; b < ckBeat_.size(); ++b) {
+        if (b < ck.beatsPerBar) ckBeat_[b]->show();
+        else ckBeat_[b]->hide();
+    }
+    ckShownBeat_ = -2;
+    std::string err;
+    if (!saveConfig(paths_.userConfig, cfg_, err)) setStatus("Impostazioni del click non salvate: " + err);
+}
+
+// Thread GUI, a ogni tick.
+void MainWindow::updateBacking() {
+    for (unsigned k = 0; k < 2; ++k) {
+        auto& ui = bt_[k];
+        if (ui.waveDone.exchange(false)) {
+            if (ui.waveThread.joinable()) ui.waveThread.join();
+            ui.wave->setPeaks(std::move(ui.wavePeaks));
+            ui.wave->setMessage("");
+        }
+    }
+    if (tabs_->value() != screens_[static_cast<size_t>(Screen::BackingTrack)]) return;
+    for (unsigned k = 0; k < 2; ++k) {
+        auto& ui = bt_[k];
+        auto* p = ui.player;
+        const auto st = p->state();
+        const double pos = p->position(), dur = p->duration();
+        std::string t = st == BackingPlayer::State::Empty
+                            ? "--:--.- / --:--.-"
+                            : clockText(pos) + " / " + clockText(dur) + "  -" + clockText(p->endPoint() - pos);
+        if (t != ui.timeText) {
+            ui.timeText = t;
+            ui.time->label(ui.timeText.c_str());
+            ui.time->redraw();
+        }
+        const bool playing = st == BackingPlayer::State::Playing;
+        if ((ui.play->value() != 0) != playing) {
+            ui.play->value(playing);
+            ui.play->label(playing ? "@||  PAUSA" : "@>  PLAY");
+            ui.play->redraw();
+        }
+        ui.wave->setPosition(pos);
+        ui.wave->setRange(p->startPoint(), p->endPoint() < dur - 1e-6 ? p->endPoint() : 0.0, p->loop());
+    }
+    const int beat = cfg_.click.enabled ? engine_.click().currentBeat() : -1;
+    if (beat != ckShownBeat_) {
+        ckShownBeat_ = beat;
+        for (int b = 0; b < static_cast<int>(ckBeat_.size()); ++b) {
+            ckBeat_[static_cast<size_t>(b)]->color(b == beat ? (b == 0 && cfg_.click.accent ? fl_rgb_color(240, 200, 40)
+                                                                                           : fl_rgb_color(90, 200, 120))
+                                                             : fl_rgb_color(45, 46, 50));
+            ckBeat_[static_cast<size_t>(b)]->redraw();
+        }
+    }
+    btMeters_->redraw();
 }
 
 } // namespace zl8::gui
