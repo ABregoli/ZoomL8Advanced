@@ -8,6 +8,9 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -111,6 +114,15 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg) {
         fixes.push_back("click.offsetSec fuori range (0..10), uso 0");
         ck.offsetSec = 0.0f;
     }
+    auto& lv = cfg.live;
+    if (lv.transitionMs != 50 && lv.transitionMs != 100 && lv.transitionMs != 250 && lv.transitionMs != 500) {
+        fixes.push_back("live.transitionMs deve essere 50, 100, 250 o 500: uso 100");
+        lv.transitionMs = 100;
+    }
+    if (lv.autosaveSec < 15 || lv.autosaveSec > 600) {
+        fixes.push_back("live.autosaveSec fuori range (15..600), uso 60");
+        lv.autosaveSec = 60;
+    }
     PathSettings def;
     if (cfg.paths.profiles.empty()) cfg.paths.profiles = def.profiles;
     if (cfg.paths.setlists.empty()) cfg.paths.setlists = def.setlists;
@@ -206,6 +218,13 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         readField(*it, "followPlayer", cfg.click.followPlayer, r.warnings, "click");
         readField(*it, "offsetSec", cfg.click.offsetSec, r.warnings, "click");
     }
+    if (auto it = j.find("live"); it != j.end() && it->is_object()) {
+        readField(*it, "transitionMs", cfg.live.transitionMs, r.warnings, "live");
+        readField(*it, "autosave", cfg.live.autosave, r.warnings, "live");
+        readField(*it, "autosaveSec", cfg.live.autosaveSec, r.warnings, "live");
+        readField(*it, "lastProfile", cfg.live.lastProfile, r.warnings, "live");
+        readField(*it, "lastSetlist", cfg.live.lastSetlist, r.warnings, "live");
+    }
     cfg.version = kConfigVersion;
     auto fixes = sanitizeConfig(cfg);
     r.warnings.insert(r.warnings.end(), fixes.begin(), fixes.end());
@@ -266,6 +285,12 @@ std::string configToJson(const AppConfig& cfg) {
           {"levelDb", cfg.click.levelDb},
           {"followPlayer", cfg.click.followPlayer},
           {"offsetSec", cfg.click.offsetSec}}},
+        {"live",
+         {{"transitionMs", cfg.live.transitionMs},
+          {"autosave", cfg.live.autosave},
+          {"autosaveSec", cfg.live.autosaveSec},
+          {"lastProfile", cfg.live.lastProfile},
+          {"lastSetlist", cfg.live.lastSetlist}}},
     };
     return j.dump(2) + "\n";
 }
@@ -836,6 +861,610 @@ void MixerModel::fitOutputs(unsigned outputs) {
     }
     fit(master_.outLeft, 0, fitL_);
     fit(master_.outRight, outputs > 1 ? 1 : 0, fitR_);
+}
+
+// ===========================================================================
+// FASE 9 - Profili, scene, scalette
+// ===========================================================================
+namespace {
+json clickJson(const ClickSettings& c) {
+    return {{"enabled", c.enabled}, {"bpm", c.bpm}, {"beatsPerBar", c.beatsPerBar}, {"accent", c.accent},
+            {"levelDb", c.levelDb}, {"followPlayer", c.followPlayer}, {"offsetSec", c.offsetSec}};
+}
+void clickFrom(const json& j, ClickSettings& c) {
+    if (!j.is_object()) return;
+    c.enabled = j.value("enabled", c.enabled);
+    c.bpm = std::clamp(j.value("bpm", c.bpm), 30.0f, 300.0f);
+    c.beatsPerBar = std::clamp(j.value("beatsPerBar", c.beatsPerBar), 1u, 12u);
+    c.accent = j.value("accent", c.accent);
+    c.levelDb = std::clamp(j.value("levelDb", c.levelDb), -40.0f, 0.0f);
+    c.followPlayer = j.value("followPlayer", c.followPlayer);
+    c.offsetSec = std::clamp(j.value("offsetSec", c.offsetSec), 0.0f, 10.0f);
+}
+
+std::string pathForJson(const fs::path& p, const fs::path& baseDir) {
+    if (!baseDir.empty()) {
+        std::error_code ec;
+        const auto a = fs::weakly_canonical(p, ec);
+        const auto b = fs::weakly_canonical(baseDir, ec);
+        if (!ec) {
+            const auto rel = a.lexically_relative(b);
+            if (!rel.empty() && *rel.begin() != "..") return rel.generic_string();
+        }
+    }
+    return p.generic_string();
+}
+
+fs::path pathFromJson(const std::string& s, const fs::path& baseDir) {
+    fs::path p(std::u8string(s.begin(), s.end()));
+    if (p.is_relative() && !baseDir.empty()) p = baseDir / p;
+    return p.lexically_normal();
+}
+
+json playerJson(const PlayerSetup& ps, const fs::path& baseDir, bool withFiles) {
+    json j = {{"startSec", ps.startSec}, {"endSec", ps.endSec}, {"loop", ps.loop}};
+    if (withFiles) {
+        json f = json::array();
+        for (const auto& x : ps.files) f.push_back(pathForJson(x, baseDir));
+        j["files"] = f;
+    }
+    return j;
+}
+void playerFrom(const json& j, const fs::path& baseDir, PlayerSetup& ps) {
+    if (!j.is_object()) return;
+    ps.startSec = std::max(0.0, j.value("startSec", ps.startSec));
+    ps.endSec = std::max(0.0, j.value("endSec", ps.endSec));
+    ps.loop = j.value("loop", ps.loop);
+    if (auto it = j.find("files"); it != j.end() && it->is_array()) {
+        ps.files.clear();
+        for (const auto& f : *it)
+            if (f.is_string()) ps.files.push_back(pathFromJson(f.get<std::string>(), baseDir));
+    }
+}
+
+json parseMixer(const std::string& text) {
+    if (text.empty()) return nullptr;
+    return json::parse(text, nullptr, false);
+}
+
+bool writeText(const fs::path& file, const std::string& text, std::string& error) {
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    fs::path tmp = file;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << text;
+        if (!out.flush()) {
+            error = "impossibile scrivere " + tmp.string();
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    fs::rename(tmp, file, ec);
+    if (ec && fs::exists(file)) {
+        std::error_code rm;
+        if (fs::remove(file, rm)) fs::rename(tmp, file, ec);
+    }
+    if (ec) {
+        error = "impossibile sostituire " + file.string() + ": " + ec.message();
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+bool readText(const fs::path& file, std::string& text, std::string& error) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        error = "file non trovato: " + file.string();
+        return false;
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    text = ss.str();
+    return true;
+}
+
+std::string stamp() {
+    // 2026-12-15T10:20:30 -> 20261215-102030, più millisecondi per l'unicità.
+    std::string t = localTimeIso();
+    std::string out;
+    for (char c : t)
+        if (std::isdigit(static_cast<unsigned char>(c))) out += c;
+    if (out.size() >= 8) out.insert(8, "-");
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count() % 1000;
+    char buf[8];
+    std::snprintf(buf, sizeof buf, "%03lld", static_cast<long long>(ms));
+    return out + "-" + buf;
+}
+
+// Copia i file delle basi in audioDir (nomi resi unici) e aggiorna i percorsi.
+bool copyPlayerFiles(PlayerSetup& ps, const fs::path& audioDir, std::vector<std::string>& used, std::string& error) {
+    std::error_code ec;
+    fs::create_directories(audioDir, ec);
+    for (auto& f : ps.files) {
+        std::string name = f.filename().string();
+        for (int k = 2; std::find(used.begin(), used.end(), name) != used.end(); ++k)
+            name = f.stem().string() + "_" + std::to_string(k) + f.extension().string();
+        used.push_back(name);
+        const auto dst = audioDir / fs::path(std::u8string(name.begin(), name.end()));
+        fs::copy_file(f, dst, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            error = "impossibile copiare " + f.string() + ": " + ec.message();
+            return false;
+        }
+        f = dst;
+    }
+    return true;
+}
+} // namespace
+
+std::string profileToJson(const SongProfile& p, const fs::path& baseDir) {
+    json scenes = json::array();
+    for (const auto& sc : p.scenes)
+        scenes.push_back({{"name", sc.name},
+                          {"mixer", parseMixer(sc.mixerJson)},
+                          {"click", clickJson(sc.click)},
+                          {"backing", playerJson(sc.backing, baseDir, false)},
+                          {"multitrack", playerJson(sc.multitrack, baseDir, false)}});
+    json j = {{"format", "ZoomL8Advanced.SongProfile"},
+              {"version", SongProfile::kVersion},
+              {"name", p.name},
+              {"locked", p.locked},
+              {"autoPlay", p.autoPlay},
+              {"modified", p.modified},
+              {"mixer", parseMixer(p.mixerJson)},
+              {"analyzer", {{"fftSize", p.analyzer.fftSize}, {"averagingMs", p.analyzer.averagingMs},
+                            {"peakHoldSec", p.analyzer.peakHoldSec}}},
+              {"antiLarsen", {{"mode", antiLarsenModeName(p.antiLarsen.mode)}, {"sensitivity", p.antiLarsen.sensitivity},
+                              {"maxAutoFilters", p.antiLarsen.maxAutoFilters}, {"maxCutDb", p.antiLarsen.maxCutDb}}},
+              {"recording", {{"format", sampleFormatName(p.recording.format)}, {"inputs", p.recording.inputs},
+                             {"master", p.recording.master}, {"monitors", p.recording.monitors},
+                             {"backing", p.recording.backing}, {"click", p.recording.click}}},
+              {"click", clickJson(p.click)},
+              {"backing", playerJson(p.backing, baseDir, true)},
+              {"multitrack", playerJson(p.multitrack, baseDir, true)},
+              {"scenes", scenes},
+              {"activeScene", p.activeScene}};
+    return j.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+}
+
+bool profileFromJson(std::string_view text, const fs::path& baseDir, SongProfile& out, std::string& error,
+                     std::vector<std::string>* warnings) {
+    json j = json::parse(text.begin(), text.end(), nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        error = "JSON non valido";
+        return false;
+    }
+    if (j.value("format", std::string()) != "ZoomL8Advanced.SongProfile") {
+        error = "non è un profilo di brano";
+        return false;
+    }
+    const int v = j.value("version", 0);
+    if (v < 1 || v > SongProfile::kVersion) {
+        error = "versione del profilo non supportata: " + std::to_string(v);
+        return false;
+    }
+    SongProfile p;
+    try {
+        p.name = j.value("name", std::string());
+        p.locked = j.value("locked", false);
+        p.autoPlay = j.value("autoPlay", false);
+        p.modified = j.value("modified", std::string());
+        if (auto it = j.find("mixer"); it != j.end() && it->is_object()) p.mixerJson = it->dump();
+        if (auto it = j.find("analyzer"); it != j.end() && it->is_object()) {
+            p.analyzer.fftSize = it->value("fftSize", p.analyzer.fftSize);
+            p.analyzer.averagingMs = it->value("averagingMs", p.analyzer.averagingMs);
+            p.analyzer.peakHoldSec = it->value("peakHoldSec", p.analyzer.peakHoldSec);
+        }
+        if (auto it = j.find("antiLarsen"); it != j.end() && it->is_object()) {
+            const std::string mode = it->value("mode", std::string("assist"));
+            p.antiLarsen.mode = mode == "off" ? AntiLarsenMode::Off : mode == "auto" ? AntiLarsenMode::Auto : AntiLarsenMode::Assist;
+            p.antiLarsen.sensitivity = it->value("sensitivity", p.antiLarsen.sensitivity);
+            p.antiLarsen.maxAutoFilters = it->value("maxAutoFilters", p.antiLarsen.maxAutoFilters);
+            p.antiLarsen.maxCutDb = it->value("maxCutDb", p.antiLarsen.maxCutDb);
+        }
+        if (auto it = j.find("recording"); it != j.end() && it->is_object()) {
+            sampleFormatFromName(it->value("format", std::string("pcm24")), p.recording.format);
+            p.recording.inputs = it->value("inputs", p.recording.inputs);
+            p.recording.master = it->value("master", p.recording.master);
+            p.recording.monitors = it->value("monitors", p.recording.monitors);
+            p.recording.backing = it->value("backing", p.recording.backing);
+            p.recording.click = it->value("click", p.recording.click);
+        }
+        if (auto it = j.find("click"); it != j.end()) clickFrom(*it, p.click);
+        if (auto it = j.find("backing"); it != j.end()) playerFrom(*it, baseDir, p.backing);
+        if (auto it = j.find("multitrack"); it != j.end()) playerFrom(*it, baseDir, p.multitrack);
+        if (auto it = j.find("scenes"); it != j.end() && it->is_array()) {
+            for (const auto& sj : *it) {
+                if (!sj.is_object()) continue;
+                SceneData sc;
+                sc.name = sj.value("name", std::string("SCENA"));
+                if (auto m = sj.find("mixer"); m != sj.end() && m->is_object()) sc.mixerJson = m->dump();
+                sc.click = p.click;
+                if (auto c = sj.find("click"); c != sj.end()) clickFrom(*c, sc.click);
+                if (auto b = sj.find("backing"); b != sj.end()) playerFrom(*b, baseDir, sc.backing);
+                if (auto b = sj.find("multitrack"); b != sj.end()) playerFrom(*b, baseDir, sc.multitrack);
+                p.scenes.push_back(std::move(sc));
+            }
+        }
+        p.activeScene = std::clamp(j.value("activeScene", -1), -1, static_cast<int>(p.scenes.size()) - 1);
+    } catch (const json::exception& e) {
+        error = std::string("valore non valido: ") + e.what();
+        return false;
+    }
+    // Le impostazioni passano dagli stessi controlli della configurazione.
+    AppConfig tmp;
+    tmp.analyzer = p.analyzer;
+    tmp.antiLarsen = p.antiLarsen;
+    tmp.click = p.click;
+    for (const auto& f : sanitizeConfig(tmp))
+        if (warnings) warnings->push_back(f);
+    p.analyzer = tmp.analyzer;
+    p.antiLarsen = tmp.antiLarsen;
+    p.click = tmp.click;
+    if (warnings)
+        for (const auto& f : missingFiles(p)) warnings->push_back("file mancante: " + f.string());
+    out = std::move(p);
+    return true;
+}
+
+std::vector<fs::path> missingFiles(const SongProfile& p) {
+    std::vector<fs::path> v;
+    std::error_code ec;
+    for (const auto* ps : {&p.backing, &p.multitrack})
+        for (const auto& f : ps->files)
+            if (!fs::is_regular_file(f, ec)) v.push_back(f);
+    return v;
+}
+
+// --- ProfileStore -------------------------------------------------------------
+ProfileStore::ProfileStore(fs::path dir) : dir_(std::move(dir)) {}
+
+fs::path ProfileStore::fileOf(const std::string& name) const {
+    const std::string n = sanitizeSessionName(name) + ".json";
+    return dir_ / fs::path(std::u8string(n.begin(), n.end()));
+}
+
+std::vector<std::string> ProfileStore::list() const {
+    std::vector<std::string> v;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && it->path().extension() == ".json") {
+            const auto u = it->path().stem().u8string();
+            v.emplace_back(u.begin(), u.end());
+        }
+    std::sort(v.begin(), v.end());
+    return v;
+}
+
+bool ProfileStore::exists(const std::string& name) const {
+    std::error_code ec;
+    return !sanitizeSessionName(name).empty() && fs::is_regular_file(fileOf(name), ec);
+}
+
+bool ProfileStore::load(const std::string& name, SongProfile& out, std::string& error,
+                        std::vector<std::string>* warnings) const {
+    std::string text;
+    if (!readText(fileOf(name), text, error)) return false;
+    if (!profileFromJson(text, dir_, out, error, warnings)) {
+        error = name + ": " + error;
+        return false;
+    }
+    const auto u = fileOf(name).stem().u8string();
+    out.name = std::string(u.begin(), u.end());  // il nome è quello del file
+    return true;
+}
+
+bool ProfileStore::writeFile(const SongProfile& p, const fs::path& file, std::string& error) const {
+    return writeText(file, profileToJson(p, file.parent_path()), error);
+}
+
+void ProfileStore::backup(const std::string& name) const {
+    std::error_code ec;
+    const auto src = fileOf(name);
+    if (!fs::is_regular_file(src, ec)) return;
+    const auto bdir = dir_ / "Backup";
+    fs::create_directories(bdir, ec);
+    const std::string base = sanitizeSessionName(name) + "__";
+    const std::string fn = base + stamp() + ".json";
+    fs::copy_file(src, bdir / fs::path(std::u8string(fn.begin(), fn.end())), fs::copy_options::overwrite_existing, ec);
+    auto all = backups(name);
+    while (all.size() > kKeepBackups) {
+        fs::remove(all.front(), ec);
+        all.erase(all.begin());
+    }
+}
+
+std::vector<fs::path> ProfileStore::backups(const std::string& name) const {
+    std::vector<fs::path> v;
+    const std::string base = sanitizeSessionName(name) + "__";
+    std::error_code ec;
+    for (fs::directory_iterator it(dir_ / "Backup", ec), end; !ec && it != end; it.increment(ec)) {
+        const auto u = it->path().filename().u8string();
+        const std::string fn(u.begin(), u.end());
+        if (fn.rfind(base, 0) == 0 && fn.size() > base.size() && std::isdigit(static_cast<unsigned char>(fn[base.size()])))
+            v.push_back(it->path());
+    }
+    std::sort(v.begin(), v.end());  // il nome contiene data e ora: ordine cronologico
+    return v;
+}
+
+std::string ProfileStore::uniqueName(const std::string& base) const {
+    std::string b = sanitizeSessionName(base);
+    if (b.empty()) b = "Brano";
+    if (!exists(b)) return b;
+    for (int k = 2;; ++k)
+        if (!exists(b + "_" + std::to_string(k))) return b + "_" + std::to_string(k);
+}
+
+bool ProfileStore::save(const SongProfile& p, std::string& error, bool force) {
+    const std::string name = sanitizeSessionName(p.name);
+    if (name.empty()) {
+        error = "nome del profilo non valido";
+        return false;
+    }
+    if (!force) {
+        SongProfile disk;
+        std::string e;
+        if ((exists(name) && load(name, disk, e) && disk.locked) || p.locked) {
+            error = "il profilo " + name + " è bloccato (LOCK): sbloccalo per salvare";
+            return false;
+        }
+    }
+    backup(name);
+    SongProfile copy = p;
+    copy.name = name;
+    copy.modified = localTimeIso();
+    return writeFile(copy, fileOf(name), error);
+}
+
+bool ProfileStore::saveAs(SongProfile& p, const std::string& newName, std::string& error) {
+    const std::string n = sanitizeSessionName(newName);
+    if (n.empty()) {
+        error = "nome del profilo non valido";
+        return false;
+    }
+    if (exists(n)) {
+        error = "esiste già un profilo chiamato " + n;
+        return false;
+    }
+    SongProfile copy = p;
+    copy.name = n;
+    copy.locked = false;
+    copy.modified = localTimeIso();
+    if (!writeFile(copy, fileOf(n), error)) return false;
+    p = copy;
+    return true;
+}
+
+bool ProfileStore::duplicate(const std::string& name, const std::string& newName, std::string& error) {
+    SongProfile p;
+    if (!load(name, p, error)) return false;
+    return saveAs(p, newName, error);
+}
+
+bool ProfileStore::rename(const std::string& name, const std::string& newName, std::string& error) {
+    SongProfile p;
+    if (!load(name, p, error)) return false;
+    if (p.locked) {
+        error = "il profilo " + name + " è bloccato (LOCK)";
+        return false;
+    }
+    const std::string n = sanitizeSessionName(newName);
+    if (n.empty() || n == sanitizeSessionName(name)) {
+        error = "nome non valido o uguale al precedente";
+        return false;
+    }
+    if (exists(n)) {
+        error = "esiste già un profilo chiamato " + n;
+        return false;
+    }
+    p.name = n;
+    if (!writeFile(p, fileOf(n), error)) return false;
+    std::error_code ec;
+    fs::remove(fileOf(name), ec);
+    return true;
+}
+
+bool ProfileStore::remove(const std::string& name, std::string& error) {
+    SongProfile p;
+    if (!load(name, p, error)) return false;
+    if (p.locked) {
+        error = "il profilo " + name + " è bloccato (LOCK)";
+        return false;
+    }
+    std::error_code ec;
+    const auto bdir = dir_ / "Backup";
+    fs::create_directories(bdir, ec);
+    const std::string fn = sanitizeSessionName(name) + "__eliminato-" + stamp() + ".json";
+    fs::rename(fileOf(name), bdir / fs::path(std::u8string(fn.begin(), fn.end())), ec);
+    if (ec) {
+        error = "impossibile eliminare " + name + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+bool ProfileStore::setLocked(const std::string& name, bool locked, std::string& error) {
+    SongProfile p;
+    if (!load(name, p, error)) return false;
+    p.locked = locked;
+    return save(p, error, true);
+}
+
+bool ProfileStore::exportTo(const std::string& name, const fs::path& destDir, fs::path& outDir,
+                            std::string& error) const {
+    SongProfile p;
+    if (!load(name, p, error)) return false;
+    const auto miss = missingFiles(p);
+    if (!miss.empty()) {
+        error = "file delle basi mancanti: " + miss.front().string();
+        return false;
+    }
+    std::error_code ec;
+    std::string base = sanitizeSessionName(name);
+    outDir = destDir / fs::path(std::u8string(base.begin(), base.end()));
+    for (int k = 2; fs::exists(outDir, ec); ++k) {
+        const std::string b = base + "_" + std::to_string(k);
+        outDir = destDir / fs::path(std::u8string(b.begin(), b.end()));
+    }
+    fs::create_directories(outDir, ec);
+    if (ec) {
+        error = "impossibile creare " + outDir.string() + ": " + ec.message();
+        return false;
+    }
+    std::vector<std::string> used;
+    if (!copyPlayerFiles(p.backing, outDir / "Audio", used, error)) return false;
+    if (!copyPlayerFiles(p.multitrack, outDir / "Audio", used, error)) return false;
+    const std::string fn = base + ".json";
+    return writeText(outDir / fs::path(std::u8string(fn.begin(), fn.end())), profileToJson(p, outDir), error);
+}
+
+bool ProfileStore::importFrom(const fs::path& file, std::string& nameOut, std::string& error) {
+    std::string text;
+    if (!readText(file, text, error)) return false;
+    SongProfile p;
+    if (!profileFromJson(text, file.parent_path(), p, error)) return false;
+    const auto u = file.stem().u8string();
+    nameOut = uniqueName(p.name.empty() ? std::string(u.begin(), u.end()) : p.name);
+    const auto miss = missingFiles(p);
+    if (!miss.empty()) {
+        error = "file delle basi mancanti accanto al profilo: " + miss.front().string();
+        return false;
+    }
+    std::vector<std::string> used;
+    const auto audio = dir_ / "Audio" / fs::path(std::u8string(nameOut.begin(), nameOut.end()));
+    if (!copyPlayerFiles(p.backing, audio, used, error)) return false;
+    if (!copyPlayerFiles(p.multitrack, audio, used, error)) return false;
+    p.name = nameOut;
+    return writeFile(p, fileOf(nameOut), error);
+}
+
+// --- Scalette -----------------------------------------------------------------
+std::string setlistToJson(const Setlist& s) {
+    json songs = json::array();
+    for (const auto& x : s.songs) songs.push_back({{"profile", x}});
+    json j = {{"format", "ZoomL8Advanced.Setlist"}, {"version", Setlist::kVersion}, {"name", s.name}, {"songs", songs}};
+    return j.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+}
+
+bool setlistFromJson(std::string_view text, Setlist& out, std::string& error) {
+    json j = json::parse(text.begin(), text.end(), nullptr, false);
+    if (j.is_discarded() || !j.is_object() || j.value("format", std::string()) != "ZoomL8Advanced.Setlist") {
+        error = "non è una scaletta";
+        return false;
+    }
+    const int v = j.value("version", 0);
+    if (v < 1 || v > Setlist::kVersion) {
+        error = "versione della scaletta non supportata: " + std::to_string(v);
+        return false;
+    }
+    Setlist s;
+    s.name = j.value("name", std::string());
+    if (auto it = j.find("songs"); it != j.end() && it->is_array())
+        for (const auto& x : *it) {
+            if (x.is_object() && x.contains("profile") && x["profile"].is_string()) s.songs.push_back(x["profile"].get<std::string>());
+            else if (x.is_string()) s.songs.push_back(x.get<std::string>());
+        }
+    out = std::move(s);
+    return true;
+}
+
+SetlistStore::SetlistStore(fs::path dir) : dir_(std::move(dir)) {}
+
+std::vector<std::string> SetlistStore::list() const {
+    std::vector<std::string> v;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && it->path().extension() == ".json") {
+            const auto u = it->path().stem().u8string();
+            v.emplace_back(u.begin(), u.end());
+        }
+    std::sort(v.begin(), v.end());
+    return v;
+}
+
+bool SetlistStore::load(const std::string& name, Setlist& out, std::string& error) const {
+    const std::string fn = sanitizeSessionName(name) + ".json";
+    std::string text;
+    if (!readText(dir_ / fs::path(std::u8string(fn.begin(), fn.end())), text, error)) return false;
+    if (!setlistFromJson(text, out, error)) return false;
+    out.name = sanitizeSessionName(name);
+    return true;
+}
+
+bool SetlistStore::save(const Setlist& s, std::string& error) {
+    const std::string n = sanitizeSessionName(s.name);
+    if (n.empty()) {
+        error = "nome della scaletta non valido";
+        return false;
+    }
+    Setlist copy = s;
+    copy.name = n;
+    const std::string fn = n + ".json";
+    return writeText(dir_ / fs::path(std::u8string(fn.begin(), fn.end())), setlistToJson(copy), error);
+}
+
+bool SetlistStore::rename(const std::string& name, const std::string& newName, std::string& error) {
+    Setlist s;
+    if (!load(name, s, error)) return false;
+    const std::string n = sanitizeSessionName(newName);
+    std::error_code ec;
+    const std::string fn = n + ".json";
+    if (n.empty() || fs::exists(dir_ / fs::path(std::u8string(fn.begin(), fn.end())), ec)) {
+        error = "nome non valido o già usato";
+        return false;
+    }
+    s.name = n;
+    if (!save(s, error)) return false;
+    return remove(name, error);
+}
+
+bool SetlistStore::remove(const std::string& name, std::string& error) {
+    const std::string fn = sanitizeSessionName(name) + ".json";
+    std::error_code ec;
+    if (!fs::remove(dir_ / fs::path(std::u8string(fn.begin(), fn.end())), ec)) {
+        error = "impossibile eliminare la scaletta " + name;
+        return false;
+    }
+    return true;
+}
+
+bool SetlistStore::exportProject(const Setlist& s, const ProfileStore& profiles, const fs::path& destDir,
+                                 fs::path& outDir, std::string& error) const {
+    std::error_code ec;
+    std::string base = sanitizeSessionName(s.name.empty() ? "Progetto" : s.name);
+    outDir = destDir / fs::path(std::u8string(base.begin(), base.end()));
+    for (int k = 2; fs::exists(outDir, ec); ++k) {
+        const std::string b = base + "_" + std::to_string(k);
+        outDir = destDir / fs::path(std::u8string(b.begin(), b.end()));
+    }
+    fs::create_directories(outDir / "Profiles", ec);
+    std::vector<std::string> done;
+    for (const auto& song : s.songs) {
+        if (std::find(done.begin(), done.end(), song) != done.end()) continue;  // stesso brano due volte
+        done.push_back(song);
+        fs::path pdir;
+        if (!profiles.exportTo(song, outDir / "Profiles", pdir, error)) {
+            error = song + ": " + error;
+            return false;
+        }
+    }
+    const std::string fn = base + ".json";
+    return writeText(outDir / fs::path(std::u8string(fn.begin(), fn.end())), setlistToJson(s), error);
+}
+
+int setlistNext(const Setlist& s, int current) {
+    if (s.songs.empty()) return -1;
+    return std::clamp(current + 1, 0, static_cast<int>(s.songs.size()) - 1);
+}
+
+int setlistPrevious(const Setlist& s, int current) {
+    if (s.songs.empty()) return -1;
+    return std::clamp(current - 1, 0, static_cast<int>(s.songs.size()) - 1);
 }
 
 } // namespace zl8

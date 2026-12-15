@@ -225,7 +225,7 @@ struct AudioEngine::Impl {
     MonitorSnapshot monTarget;
     MonitorSnapshot monScratch;           // lettura dal TripleBuffer (niente copie sullo stack)
     std::array<std::array<float, kMaxChannels>, kMonitorBuses> monStartL{}, monStartR{};
-    unsigned monRampPos = 480;
+    unsigned monRampPos = 480, monRampLen = 480;
     std::array<EqProcessor, kMonitorBuses> monEq;
     std::vector<float> monBuf;            // kMonitorBuses x (L, R) x maxFrames
     std::vector<float> monSum;            // somma mono per l'analizzatore
@@ -237,8 +237,19 @@ struct AudioEngine::Impl {
     std::array<const float*, kMaxChannels> inPtrs{};
 
     // Basi e click (Fase 8): canali virtuali agli indici kVirtualBase...
-    BackingPlayer backing{BackingPlayer::Mode::Stereo};
-    BackingPlayer multi{BackingPlayer::Mode::Multi};
+    // Fase 9: due "slot" di lettori (brano attivo e brano precaricato). Il
+    // cambio di slot dissolve in uscita il brano precedente.
+    BackingPlayer backingA{BackingPlayer::Mode::Stereo}, backingB{BackingPlayer::Mode::Stereo};
+    BackingPlayer multiA{BackingPlayer::Mode::Multi}, multiB{BackingPlayer::Mode::Multi};
+    BackingPlayer* backingSlot[2] = {&backingA, &backingB};
+    BackingPlayer* multiSlot[2] = {&multiA, &multiB};
+    std::atomic<int> activeSlot{0};
+    std::atomic<float> slotFadeSec{0.1f};
+    int audioSlot = 0;                             // slot visto dal callback
+    int fadeFrom = -1;                             // slot in dissolvenza (-1 = nessuno)
+    unsigned fadePos = 0, fadeLen = 1;
+    std::vector<float> fadeBuf;                    // kVirtClick canali x maxFrames (slot uscente)
+    std::array<float*, kVirtualChannels> fadePtr{};
     ClickGenerator click;
     std::vector<float> virtBuf;                    // kVirtualChannels x maxFrames
     std::vector<int64_t> posBacking, posMulti;     // posizione delle basi per campione
@@ -328,8 +339,14 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.posBacking.assign(m.maxFrames, -1);
     m.posMulti.assign(m.maxFrames, -1);
     for (unsigned v = 0; v < kVirtualChannels; ++v) m.virtPtr[v] = m.virtBuf.data() + static_cast<size_t>(v) * m.maxFrames;
-    m.backing.setOutputRate(sampleRate);
-    m.multi.setOutputRate(sampleRate);
+    for (int k = 0; k < 2; ++k) {
+        m.backingSlot[k]->setOutputRate(sampleRate);
+        m.multiSlot[k]->setOutputRate(sampleRate);
+    }
+    m.fadeBuf.assign(static_cast<size_t>(kVirtualChannels) * m.maxFrames, 0.0f);
+    for (unsigned v = 0; v < kVirtualChannels; ++v) m.fadePtr[v] = m.fadeBuf.data() + static_cast<size_t>(v) * m.maxFrames;
+    m.audioSlot = m.activeSlot.load();
+    m.fadeFrom = -1;
     m.click.prepare(sampleRate);
     for (auto& mt : m.virtMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
     { MonitorSnapshot pending; if (m.monIn.read(pending)) m.monTarget = pending; }
@@ -342,6 +359,7 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     }
     for (auto& mt : m.monMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
     m.rampLen = std::max(1u, static_cast<unsigned>(kMixRampSec * sampleRate));
+    m.monRampLen = m.rampLen;
     // All'avvio il mixer parte dal silenzio e sale in rampa (10 ms) verso
     // l'ultimo snapshot ricevuto: nessun click all'apertura dello stream.
     { MixerSnapshot pending; if (m.mixerIn.read(pending)) m.mixTarget = pending; }
@@ -401,8 +419,40 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     }
 
     // 1b. Canali virtuali (Fase 8): base stereo, multitraccia, click.
-    m.backing.render(m.virtPtr.data() + kVirtBackingL, frames, m.posBacking.data());
-    m.multi.render(m.virtPtr.data() + kVirtMultiFirst, frames, m.posMulti.data());
+    {
+        const int slot = m.activeSlot.load(std::memory_order_acquire) & 1;
+        if (slot != m.audioSlot) {
+            // Cambio di brano: il vecchio slot si dissolve, il nuovo entra subito
+            // (di norma è fermo: la nuova base non parte da sola).
+            m.fadeFrom = m.audioSlot;
+            m.audioSlot = slot;
+            m.fadePos = 0;
+            m.fadeLen = std::max(1u, static_cast<unsigned>(m.slotFadeSec.load() * m.sampleRate));
+        }
+        m.backingSlot[slot]->render(m.virtPtr.data() + kVirtBackingL, frames, m.posBacking.data());
+        m.multiSlot[slot]->render(m.virtPtr.data() + kVirtMultiFirst, frames, m.posMulti.data());
+        if (m.fadeFrom >= 0) {
+            auto* ob = m.backingSlot[m.fadeFrom];
+            auto* om = m.multiSlot[m.fadeFrom];
+            ob->render(m.fadePtr.data() + kVirtBackingL, frames, nullptr);
+            om->render(m.fadePtr.data() + kVirtMultiFirst, frames, nullptr);
+            for (unsigned v = 0; v < kVirtClick; ++v) {
+                float* y = m.virtPtr[v];
+                const float* x = m.fadePtr[v];
+                for (unsigned i = 0; i < frames; ++i) {
+                    const float g = 1.0f - std::min(1.0f, static_cast<float>(m.fadePos + i) / m.fadeLen);
+                    y[i] += x[i] * g;
+                }
+            }
+            m.fadePos += frames;
+            if (m.fadePos >= m.fadeLen) {
+                // Fine della dissolvenza: il brano precedente resta in pausa.
+                ob->pause();
+                om->pause();
+                m.fadeFrom = -1;
+            }
+        }
+    }
     {
         // Il click segue la base stereo se suona, altrimenti la multitraccia.
         const int64_t* pos = m.posBacking[0] >= 0 || m.posBacking[frames ? frames - 1 : 0] >= 0 ? m.posBacking.data()
@@ -450,6 +500,9 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
             m.startMaster += (m.mixTarget.masterGain - m.startMaster) * t;
             m.mixTarget = fresh;
             m.rampPos = 0;
+            // Durata della rampa scelta da chi pubblica (10 ms, o la
+            // transizione di un cambio di profilo/scena: 50-500 ms).
+            m.rampLen = std::max(1u, static_cast<unsigned>(std::clamp(fresh.rampSec, 0.001f, 2.0f) * m.sampleRate));
         }
     }
     float* mL = m.masterL.data();
@@ -517,7 +570,7 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         static_assert(std::is_trivially_copyable_v<MonitorSnapshot>);
         if (m.monIn.read(m.monScratch)) fresh = &m.monScratch;
         if (fresh) {
-            const float t = static_cast<float>(std::min(m.monRampPos, m.rampLen)) / m.rampLen;
+            const float t = static_cast<float>(std::min(m.monRampPos, m.monRampLen)) / m.monRampLen;
             for (unsigned b = 0; b < kMonitorBuses; ++b) {
                 for (unsigned c = 0; c < kMaxChannels; ++c) {
                     m.monStartL[b][c] += (m.monTarget.bus[b].gainL[c] - m.monStartL[b][c]) * t;
@@ -527,9 +580,11 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
             }
             m.monTarget = *fresh;
             m.monRampPos = 0;
+            m.monRampLen = std::max(1u, static_cast<unsigned>(std::clamp(fresh->rampSec, 0.001f, 2.0f) * m.sampleRate));
         }
     }
-    const bool monRamping = m.monRampPos < m.rampLen;
+    const bool monRamping = m.monRampPos < m.monRampLen;
+    const float monInvLen = 1.0f / static_cast<float>(m.monRampLen);
     const unsigned nMon = std::min(nIn, m.monTarget.channels);
     for (unsigned b = 0; b < kMonitorBuses; ++b) {
         const auto& tb = m.monTarget.bus[b];
@@ -551,7 +606,7 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
             } else {
                 const float sL = m.monStartL[b][c], sR = m.monStartR[b][c];
                 for (unsigned i = 0; i < frames; ++i) {
-                    const float k = std::min(1.0f, static_cast<float>(m.monRampPos + i + 1) * invLen);
+                    const float k = std::min(1.0f, static_cast<float>(m.monRampPos + i + 1) * monInvLen);
                     bL[i] += x[i] * (sL + (tL - sL) * k);
                     bR[i] += x[i] * (sR + (tR - sR) * k);
                 }
@@ -580,8 +635,8 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     }
     if (monRamping) {
         m.monRampPos += frames;
-        if (m.monRampPos >= m.rampLen) {
-            m.monRampPos = m.rampLen;
+        if (m.monRampPos >= m.monRampLen) {
+            m.monRampPos = m.monRampLen;
             for (unsigned b = 0; b < kMonitorBuses; ++b)
                 for (unsigned c = 0; c < kMaxChannels; ++c) {
                     m.monStartL[b][c] = m.monTarget.bus[b].gainL[c];
@@ -1062,8 +1117,15 @@ void AudioEngine::setMixer(const MixerSnapshot& snapshot) {
 }
 
 Recorder& AudioEngine::recorder() { return impl_->recorder; }
-BackingPlayer& AudioEngine::backing() { return impl_->backing; }
-BackingPlayer& AudioEngine::multitrack() { return impl_->multi; }
+BackingPlayer& AudioEngine::backing() { return *impl_->backingSlot[impl_->activeSlot.load() & 1]; }
+BackingPlayer& AudioEngine::multitrack() { return *impl_->multiSlot[impl_->activeSlot.load() & 1]; }
+BackingPlayer& AudioEngine::backingSlot(int slot) { return *impl_->backingSlot[slot & 1]; }
+BackingPlayer& AudioEngine::multitrackSlot(int slot) { return *impl_->multiSlot[slot & 1]; }
+int AudioEngine::activeSlot() const { return impl_->activeSlot.load() & 1; }
+void AudioEngine::setActiveSlot(int slot, float fadeSec) {
+    impl_->slotFadeSec.store(std::clamp(fadeSec, 0.001f, 2.0f));
+    impl_->activeSlot.store(slot & 1, std::memory_order_release);
+}
 ClickGenerator& AudioEngine::click() { return impl_->click; }
 
 SpectrumAnalyzer& AudioEngine::analyzer() { return impl_->analyzer; }

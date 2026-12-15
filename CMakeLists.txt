@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.8.0
+    VERSION 0.10.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 

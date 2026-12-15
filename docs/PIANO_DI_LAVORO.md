@@ -301,19 +301,63 @@ CMake aggiornato, istruzioni, test e documentazione.
   svuota la coda). Gli MP3 vengono scansionati all'apertura per conoscerne la
   durata (qualche decimo di secondo per file lunghi). Ricampionamento cubico:
   buono per l'ascolto, non di qualità mastering. I file caricati non vengono
-  ricordati alla riapertura: arriveranno con i profili (Fase 9).
+  ricordati alla riapertura: arrivano con i profili (Fase 9).
 
-### Fase 9 – Profili, scene, scalette
-- Song Profile JSON versionati (LOAD, SAVE, SAVE AS, DUPLICATE, DELETE,
-  RENAME, EXPORT, IMPORT, LOCK), salvataggio automatico e backup.
-- Scene per brano, scalette che puntano ai profili, NEXT/PREVIOUS.
-- Precaricamento del brano successivo, doppio buffer, applicazione atomica,
-  transizioni 50/100/250/500 ms, export progetto con le basi.
-- Test: round-trip JSON, cambio scena/profilo senza discontinuità.
+### Fase 9 – Profili, scene, scalette ✅ (da provare con il sistema reale)
+- **Song Profile** JSON versionati (`ZoomL8Advanced.SongProfile` v1) in
+  `Profiles/Songs/<Nome>.json`: mixer completo (canali, Master, monitor,
+  routing, EQ e notch, canali virtuali), FFT, anti-Larsen, registrazione,
+  click, basi e multitraccia (file, inizio, fine, loop), scene, AUTOPLAY, LOCK.
+  Percorsi delle basi relativi se dentro la cartella dei profili, assoluti
+  altrimenti; file mancanti segnalati (il profilo si apre lo stesso e un
+  salvataggio non li perde).
+- CARICA, SALVA, NUOVO, SALVA CON NOME (mai sovrascrive), DUPLICA, RINOMINA,
+  ELIMINA (spostato in `Backup/`), ESPORTA (profilo + basi in `Audio/`),
+  IMPORTA (basi copiate in `Audio/<Nome>/`, nome reso unico), LOCK.
+  Scrittura su file temporaneo + rinomina; copia di sicurezza a ogni
+  salvataggio (ultime 20). Salvataggio automatico configurabile (15-600 s),
+  modifiche riconosciute confrontando lo stato catturato con quello salvato.
+- **Scene** nel profilo: NUOVA, AGGIORNA, RICHIAMA, RINOMINA, ELIMINA,
+  SU/GIÙ, 8 pulsanti grandi, scena precedente/successiva.
+- **Scalette** (`Setlists/<Nome>.json`, `ZoomL8Advanced.Setlist` v1) che
+  puntano ai profili per nome; NUOVA, APRI, SALVA, RINOMINA, ELIMINA,
+  AGGIUNGI/TOGLI/SU/GIÙ, NEXT/PREV SONG, ESPORTA PROGETTO (scaletta + profili
+  + basi). Ultimo profilo e ultima scaletta riaperti all'avvio (`live`).
+- **Motore**: due slot di lettori (base e multitraccia). Il brano successivo
+  si precarica nello slot non attivo (nessun effetto sull'audio); al cambio
+  lo slot diventa attivo con un solo scambio atomico e il vecchio si dissolve
+  in 50/100/250/500 ms, poi va in pausa. Mixer e monitor arrivano come
+  snapshot (TripleBuffer, già dalla Fase 3) con la durata della rampa
+  (`rampSec`). La nuova base non parte da sola salvo AUTOPLAY.
+- Test: JSON con percorsi relativi/assoluti e scene, formati e versioni
+  sbagliate, valori corretti, file mancanti; archivio (copie, potatura a 20,
+  salva con nome, duplica, rinomina, LOCK che blocca salvataggio/rinomina/
+  eliminazione, eliminazione recuperabile, export/import con le basi);
+  scalette (JSON, navigazione, archivio, export progetto); configurazione
+  `live`; rampe a 50/100/250/500 ms di Master e monitor (valore esatto alla
+  fine, passo massimo da rampa lineare); cambio di brano con dissolvenza
+  campione per campione, slot nuovo fermo, vecchio in pausa, nessuna
+  allocazione nel callback.
+- **Limiti**: il precarico apre i file e riempie la coda della base (1 s);
+  il profilo stesso si legge al momento del cambio (pochi ms). Il precarico
+  parte 1,5 s dopo un cambio (lo slot di riserva deve aver finito la
+  dissolvenza). Gli EQ seguono i nuovi valori con il loro inseguimento
+  (decine di ms), non con la durata della transizione. Richiamare una scena
+  ricostruisce le strisce del mixer (un attimo di ridisegno). I dialoghi
+  (nomi, conferme, cartelle) sono finestre modali.
 
-### Fase 10 – Interfaccia stile L-8
-- Completamento dei controlli personalizzati (manopole, pulsanti illuminati,
-  VU analogici), aspetto del pannello hardware, schermata LIVE con pulsanti grandi.
+### Fase 10 – Interfaccia stile L-8 ✅ (da provare con il sistema reale)
+- Controlli personalizzati derivati da FLTK già introdotti dalle fasi 3-8:
+  fader `L8Fader` con scala in dB e cappuccio, manopole `PanKnob`, pulsanti
+  illuminati `LitButton`, meter a LED con picco e clip, pannello scuro.
+- **Schermata LIVE**: brano attuale e successivo (con stato del precarico),
+  scena attiva, stato e tempo della base, click (BPM, metrica, battito),
+  registrazione, uscite e mute dei 4 monitor, meter di Master e monitor.
+  Pulsanti grandi PREV SONG, NEXT SONG, LOAD, PLAY/PAUSA, STOP, RESTART,
+  PREV/NEXT SCENE e scorciatoie da tastiera (solo in LIVE).
+- **Limiti**: i meter sono a LED (picco + RMS), non VU analogici ad ago.
+  Layout pensato per 1600×900 e oltre; con finestre più piccole alcune etichette
+  si accorciano.
 
 ### Fase 11 – Test e ottimizzazione
 - Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità

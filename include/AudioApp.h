@@ -106,6 +106,15 @@ struct ClickSettings {
     float offsetSec = 0.0f;      // posizione del primo battito nella base (0..10 s)
 };
 
+// Profili e scalette (Fase 9): preferenze dal vivo.
+struct LiveSettings {
+    unsigned transitionMs = 100;    // 50, 100, 250 o 500 ms
+    bool autosave = true;           // salva da solo il profilo modificato (se non bloccato)
+    unsigned autosaveSec = 60;      // 15..600 s
+    std::string lastProfile;        // riaperto all'avvio
+    std::string lastSetlist;
+};
+
 struct AppConfig {
     int version = kConfigVersion;
     AudioSettings audio;
@@ -115,6 +124,7 @@ struct AppConfig {
     AntiLarsenSettings antiLarsen;
     RecordingSettings recording;
     ClickSettings click;
+    LiveSettings live;
 };
 
 // Esito di un'operazione di caricamento/validazione: gli avvisi non bloccano,
@@ -413,6 +423,7 @@ struct MixerSnapshot {
     float masterGain = 1.0f;
     int outLeft = -1;
     int outRight = -1;
+    float rampSec = 0.01f;             // durata della rampa verso questi valori (Fase 9: 0,05-0,5 s)
 };
 
 // ===========================================================================
@@ -519,6 +530,7 @@ struct MonitorSnapshot {
     };
     unsigned channels = 0;
     Bus bus[kMonitorBuses];
+    float rampSec = 0.01f;
 };
 
 // Modello del mixer (thread GUI). Non conosce FLTK né RtAudio.
@@ -1040,6 +1052,118 @@ private:
     std::atomic<int> beat_{-1};
 };
 
+// ===========================================================================
+// FASE 9 - Profili per brano, scene e scalette (MixerModel.cpp)
+// ===========================================================================
+// File JSON versionati. I percorsi delle basi dentro la cartella del profilo
+// (o sotto di essa) vengono salvati relativi, gli altri assoluti: un profilo
+// esportato con le sue basi resta valido ovunque venga copiato.
+struct PlayerSetup {
+    std::vector<std::filesystem::path> files;  // assoluti dopo il caricamento
+    double startSec = 0, endSec = 0;           // fine 0 = fine del brano
+    bool loop = false;
+};
+
+// Una scena memorizza lo stato completo di mixer e monitor (volumi, pan,
+// mute, solo, routing, EQ e notch, basi e click) più click e punti di
+// riproduzione: richiamarla applica tutto con la transizione scelta.
+struct SceneData {
+    std::string name;
+    std::string mixerJson;          // MixerModel::toJson()
+    ClickSettings click;
+    PlayerSetup backing;            // solo punti e loop (i file sono del profilo)
+    PlayerSetup multitrack;
+};
+
+struct SongProfile {
+    static constexpr int kVersion = 1;
+    std::string name;
+    bool locked = false;
+    bool autoPlay = false;          // la base parte da sola al cambio di brano
+    std::string modified;           // data e ora dell'ultimo salvataggio
+    std::string mixerJson;          // canali, Master, monitor, routing, EQ, notch, basi, click
+    AnalyzerSettings analyzer;
+    AntiLarsenSettings antiLarsen;
+    RecordingSettings recording;
+    ClickSettings click;
+    PlayerSetup backing;
+    PlayerSetup multitrack;
+    std::vector<SceneData> scenes;
+    int activeScene = -1;
+};
+
+// baseDir: cartella del file del profilo (per i percorsi relativi).
+std::string profileToJson(const SongProfile& p, const std::filesystem::path& baseDir);
+bool profileFromJson(std::string_view text, const std::filesystem::path& baseDir, SongProfile& out,
+                     std::string& error, std::vector<std::string>* warnings = nullptr);
+// File delle basi mancanti (da segnalare, il profilo si carica lo stesso).
+std::vector<std::filesystem::path> missingFiles(const SongProfile& p);
+
+// Profili in una cartella (Profiles/Songs): un file "Nome.json" per brano,
+// copie di sicurezza in Backup/ (ultime kKeepBackups per profilo).
+class ProfileStore {
+public:
+    static constexpr size_t kKeepBackups = 20;
+    explicit ProfileStore(std::filesystem::path dir);
+    const std::filesystem::path& dir() const { return dir_; }
+    std::vector<std::string> list() const;                 // nomi in ordine alfabetico
+    bool exists(const std::string& name) const;
+    std::filesystem::path fileOf(const std::string& name) const;
+    bool load(const std::string& name, SongProfile& out, std::string& error,
+              std::vector<std::string>* warnings = nullptr) const;
+    // Salva (backup del file precedente). Rifiuta se il profilo su disco è
+    // bloccato, salvo force (usato da LOCK/UNLOCK).
+    bool save(const SongProfile& p, std::string& error, bool force = false);
+    bool saveAs(SongProfile& p, const std::string& newName, std::string& error);  // non sovrascrive
+    bool duplicate(const std::string& name, const std::string& newName, std::string& error);
+    bool rename(const std::string& name, const std::string& newName, std::string& error);
+    // Elimina spostando il file in Backup/ (recuperabile); rifiuta se bloccato.
+    bool remove(const std::string& name, std::string& error);
+    bool setLocked(const std::string& name, bool locked, std::string& error);
+    // Esporta in destDir/Nome/: profilo + basi copiate in Audio/ (percorsi relativi).
+    bool exportTo(const std::string& name, const std::filesystem::path& destDir, std::filesystem::path& outDir,
+                  std::string& error) const;
+    // Importa un profilo esportato: copia JSON e basi (in Audio/Nome/), nome
+    // reso unico se esiste già. Restituisce il nome usato.
+    bool importFrom(const std::filesystem::path& file, std::string& nameOut, std::string& error);
+    std::vector<std::filesystem::path> backups(const std::string& name) const;
+
+private:
+    bool writeFile(const SongProfile& p, const std::filesystem::path& file, std::string& error) const;
+    void backup(const std::string& name) const;
+    std::string uniqueName(const std::string& base) const;
+    std::filesystem::path dir_;
+};
+
+// Scaletta: riferimenti ai profili per nome (nessuna copia).
+struct Setlist {
+    static constexpr int kVersion = 1;
+    std::string name;
+    std::vector<std::string> songs;
+};
+std::string setlistToJson(const Setlist& s);
+bool setlistFromJson(std::string_view text, Setlist& out, std::string& error);
+
+class SetlistStore {
+public:
+    explicit SetlistStore(std::filesystem::path dir);
+    std::vector<std::string> list() const;
+    bool load(const std::string& name, Setlist& out, std::string& error) const;
+    bool save(const Setlist& s, std::string& error);
+    bool rename(const std::string& name, const std::string& newName, std::string& error);
+    bool remove(const std::string& name, std::string& error);
+    // Esporta un progetto completo: scaletta + profili + basi in destDir/Nome/.
+    bool exportProject(const Setlist& s, const ProfileStore& profiles, const std::filesystem::path& destDir,
+                       std::filesystem::path& outDir, std::string& error) const;
+
+private:
+    std::filesystem::path dir_;
+};
+
+// Navigazione nella scaletta (indice -1 = nessun brano). Non esce dai limiti.
+int setlistNext(const Setlist& s, int current);
+int setlistPrevious(const Setlist& s, int current);
+
 class AudioEngine {
 public:
     static constexpr unsigned kMaxChannels = kMixerMaxChannels;
@@ -1083,8 +1207,15 @@ public:
     Recorder& recorder();
 
     // Fase 8: lettori di basi e click, sui canali virtuali del mixer.
-    BackingPlayer& backing();       // BASE L/R
-    BackingPlayer& multitrack();    // TRACCIA 1-8
+    BackingPlayer& backing();       // BASE L/R (slot attivo)
+    BackingPlayer& multitrack();    // TRACCIA 1-8 (slot attivo)
+    // Fase 9: due slot di lettori. Il brano successivo si precarica nello slot
+    // non attivo (nessun effetto sull'audio); setActiveSlot lo rende attivo e
+    // dissolve il precedente in fadeSec, poi lo mette in pausa.
+    BackingPlayer& backingSlot(int slot);
+    BackingPlayer& multitrackSlot(int slot);
+    int activeSlot() const;
+    void setActiveSlot(int slot, float fadeSec);
     ClickGenerator& click();        // CLICK
     MeterReading readVirtualMeter(unsigned v);
 

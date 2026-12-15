@@ -46,5 +46,12 @@
     "levelDb": -6,
     "followPlayer": true,
     "offsetSec": 0
+  },
+  "live": {
+    "transitionMs": 100,
+    "autosave": true,
+    "autosaveSec": 60,
+    "lastProfile": "",
+    "lastSetlist": ""
   }
 }
