@@ -1,11 +1,14 @@
 // ZOOM L-8 ADVANCED - modello dati e persistenza JSON.
 // Fase 1: configurazione generale e cartelle dati.
-// Fase 3 e 9: modello del mixer, routing, profili, scene e scalette.
+// Fase 3: modello del mixer (canali, Master, uscite), legge di pan, scala del
+//         fader, snapshot per il motore audio, salvataggio JSON.
+// Fase 9: profili, scene e scalette.
 #include "AudioApp.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <system_error>
@@ -85,11 +88,14 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         r.error = "la radice del file non è un oggetto JSON";
         return r;
     }
-    if (j.value("format", std::string()) != kConfigFormat) {
+    // Campi di intestazione letti senza eccezioni anche se hanno il tipo sbagliato.
+    const auto fmt = j.find("format");
+    if (fmt == j.end() || !fmt->is_string() || fmt->get<std::string>() != kConfigFormat) {
         r.error = "formato non riconosciuto (atteso \"" + std::string(kConfigFormat) + "\")";
         return r;
     }
-    int version = j.value("version", 0);
+    const auto ver = j.find("version");
+    const int version = (ver != j.end() && ver->is_number_integer()) ? ver->get<int>() : 0;
     if (version < 1) {
         r.error = "numero di versione mancante o non valido";
         return r;
@@ -178,15 +184,19 @@ bool saveConfig(const fs::path& file, const AppConfig& cfg, std::string& error) 
             return false;
         }
     }
+    // std::filesystem::rename sostituisce il file esistente sia su Windows sia
+    // su Linux. Se fallisce, il file precedente resta intatto.
     fs::rename(tmp, file, ec);
+    if (ec && fs::exists(file)) {
+        // File system che non sostituiscono con rename: si rimuove e si riprova
+        // (non atomico, ma il nuovo contenuto è già completo nel temporaneo).
+        std::error_code rmEc;
+        if (fs::remove(file, rmEc)) fs::rename(tmp, file, ec);
+    }
     if (ec) {
-        // Su alcuni filesystem rename non sovrascrive: rimuovi e riprova.
-        fs::remove(file, ec);
-        fs::rename(tmp, file, ec);
-        if (ec) {
-            error = "impossibile sostituire " + file.string() + ": " + ec.message();
-            return false;
-        }
+        error = "impossibile sostituire " + file.string() + ": " + ec.message();
+        fs::remove(tmp, ec);
+        return false;
     }
     return true;
 }
@@ -250,6 +260,214 @@ ConfigResult loadEffectiveConfig(const AppPaths& paths, AppConfig& out) {
     result.ok = true;
     result.error.clear();
     return result;
+}
+
+// ===========================================================================
+// FASE 3 - Mixer
+// ===========================================================================
+
+float dbToGain(float db) {
+    if (db <= kFaderMinDb) return 0.0f;
+    return std::pow(10.0f, db / 20.0f);
+}
+
+float gainToDb(float gain) {
+    if (gain <= 0.0f) return kFaderMinDb;
+    return std::max(kFaderMinDb, 20.0f * std::log10(gain));
+}
+
+void panGains(float pan, float& left, float& right) {
+    const float p = std::clamp(pan, -1.0f, 1.0f);
+    const float angle = (p + 1.0f) * 0.25f * 3.14159265358979f; // 0 .. pi/2
+    left = std::cos(angle);
+    right = std::sin(angle);
+}
+
+namespace {
+// Punti della scala del fader: corsa (0..1) -> dB. Tra due punti si interpola
+// linearmente in dB. 0 dB a circa 3/4 della corsa, come sui mixer reali.
+struct FaderPoint {
+    float pos, db;
+};
+constexpr FaderPoint kFaderScale[] = {
+    {0.00f, kFaderMinDb}, {0.04f, -60.0f}, {0.10f, -50.0f}, {0.18f, -40.0f}, {0.28f, -30.0f},
+    {0.40f, -20.0f},      {0.53f, -10.0f}, {0.64f, -5.0f},  {0.76f, 0.0f},   {0.88f, 5.0f},
+    {1.00f, kFaderMaxDb},
+};
+} // namespace
+
+float faderPosToDb(float pos) {
+    pos = std::clamp(pos, 0.0f, 1.0f);
+    for (size_t i = 1; i < std::size(kFaderScale); ++i) {
+        const auto& a = kFaderScale[i - 1];
+        const auto& b = kFaderScale[i];
+        if (pos <= b.pos) {
+            return a.db + (b.db - a.db) * (pos - a.pos) / (b.pos - a.pos);
+        }
+    }
+    return kFaderMaxDb;
+}
+
+float faderDbToPos(float db) {
+    if (db <= kFaderMinDb) return 0.0f;
+    db = std::min(db, kFaderMaxDb);
+    for (size_t i = 1; i < std::size(kFaderScale); ++i) {
+        const auto& a = kFaderScale[i - 1];
+        const auto& b = kFaderScale[i];
+        if (db <= b.db) {
+            return a.pos + (b.pos - a.pos) * (db - a.db) / (b.db - a.db);
+        }
+    }
+    return 1.0f;
+}
+
+void MixerModel::setChannels(const std::vector<std::string>& names, bool zoomL8) {
+    const size_t n = std::min<size_t>(names.size(), kMixerMaxChannels);
+    const size_t old = channels_.size();
+    if (n < old) {
+        // I canali che spariscono restano da parte (prima di quelli già nascosti).
+        hidden_.insert(hidden_.begin(), channels_.begin() + static_cast<std::ptrdiff_t>(n), channels_.end());
+        channels_.resize(n);
+        return;
+    }
+    channels_.resize(n);
+    size_t reused = 0;
+    for (size_t i = old; i < n; ++i) {
+        if (reused < hidden_.size()) { // impostazioni salvate per questo canale
+            channels_[i] = hidden_[reused++];
+            continue;
+        }
+        ChannelStrip c;
+        c.name = names[i];
+        if (zoomL8) {
+            // MASTER L/R: rischio di anello, partono in MUTE e panoramicati.
+            if (i == 0 || i == 1) c.mute = true;
+            // Canali stereo 7 e 8: L a sinistra, R a destra.
+            if (i == 0 || i == 8 || i == 10) c.pan = -1.0f;
+            if (i == 1 || i == 9 || i == 11) c.pan = 1.0f;
+        }
+        channels_[i] = c;
+    }
+    hidden_.erase(hidden_.begin(), hidden_.begin() + static_cast<std::ptrdiff_t>(reused));
+}
+
+bool MixerModel::anySolo() const {
+    return std::any_of(channels_.begin(), channels_.end(), [](const ChannelStrip& c) { return c.solo; });
+}
+
+bool MixerModel::audible(size_t i) const {
+    const auto& c = channels_.at(i);
+    if (c.mute) return false;
+    return !anySolo() || c.solo;
+}
+
+MixerSnapshot MixerModel::snapshot() const {
+    MixerSnapshot s;
+    s.channels = static_cast<unsigned>(channels_.size());
+    const bool solo = anySolo();
+    for (size_t i = 0; i < channels_.size(); ++i) {
+        const auto& c = channels_[i];
+        const bool on = !c.mute && (!solo || c.solo);
+        float l = 0, r = 0;
+        panGains(c.pan, l, r);
+        const float g = on ? dbToGain(c.faderDb) : 0.0f;
+        s.gainL[i] = g * l;
+        s.gainR[i] = g * r;
+    }
+    s.masterGain = master_.mute ? 0.0f : dbToGain(master_.faderDb);
+    s.outLeft = master_.outLeft;
+    s.outRight = master_.outRight;
+    return s;
+}
+
+std::string MixerModel::toJson() const {
+    json chans = json::array();
+    for (const auto* list : {&channels_, &hidden_})
+        for (const auto& c : *list)
+            chans.push_back({{"name", c.name}, {"faderDb", c.faderDb}, {"pan", c.pan}, {"mute", c.mute}, {"solo", c.solo}});
+    json j = {{"format", "ZoomL8Advanced.Mixer"},
+              {"version", kFormatVersion},
+              {"channels", chans},
+              {"master",
+               {{"faderDb", master_.faderDb},
+                {"mute", master_.mute},
+                {"outLeft", master_.outLeft},
+                {"outRight", master_.outRight}}}};
+    return j.dump(2) + "\n";
+}
+
+bool MixerModel::fromJson(std::string_view text, std::string& error) {
+    json j;
+    try {
+        j = json::parse(text.begin(), text.end());
+    } catch (const json::parse_error& e) {
+        error = std::string("JSON non valido: ") + e.what();
+        return false;
+    }
+    const auto fmt = j.is_object() ? j.find("format") : j.end();
+    if (!j.is_object() || fmt == j.end() || !fmt->is_string() || fmt->get<std::string>() != "ZoomL8Advanced.Mixer") {
+        error = "formato del mixer non riconosciuto";
+        return false;
+    }
+    const auto ver = j.find("version");
+    const int v = (ver != j.end() && ver->is_number_integer()) ? ver->get<int>() : 0;
+    if (v < 1 || v > kFormatVersion) {
+        error = "versione del mixer non supportata: " + std::to_string(v);
+        return false;
+    }
+    // Si lavora su una copia: in caso di errore il mixer resta com'era.
+    std::vector<ChannelStrip> chans = channels_;
+    std::vector<ChannelStrip> hidden = hidden_;
+    MasterStrip master = master_;
+    try {
+        if (auto it = j.find("channels"); it != j.end() && it->is_array()) {
+            // I canali oltre quelli del dispositivo attuale vengono conservati a parte.
+            const size_t total = std::min<size_t>(it->size(), kMixerMaxChannels);
+            if (total > chans.size() && total - chans.size() > hidden.size())
+                hidden.resize(total - chans.size()); // conserva i nascosti oltre il file
+            for (size_t i = 0; i < total; ++i) {
+                const auto& c = (*it)[i];
+                if (!c.is_object()) continue;
+                auto& d = i < chans.size() ? chans[i] : hidden[i - chans.size()];
+                d.name = c.value("name", d.name);
+                d.faderDb = std::clamp(c.value("faderDb", d.faderDb), kFaderMinDb, kFaderMaxDb);
+                d.pan = std::clamp(c.value("pan", d.pan), -1.0f, 1.0f);
+                d.mute = c.value("mute", d.mute);
+                d.solo = c.value("solo", d.solo);
+            }
+        }
+        if (auto it = j.find("master"); it != j.end() && it->is_object()) {
+            master.faderDb = std::clamp(it->value("faderDb", master.faderDb), kFaderMinDb, kFaderMaxDb);
+            master.mute = it->value("mute", master.mute);
+            master.outLeft = std::clamp(it->value("outLeft", master.outLeft), -1, static_cast<int>(kMixerMaxChannels) - 1);
+            master.outRight = std::clamp(it->value("outRight", master.outRight), -1, static_cast<int>(kMixerMaxChannels) - 1);
+        }
+    } catch (const json::exception& e) {
+        error = std::string("valore non valido: ") + e.what();
+        return false;
+    }
+    channels_ = std::move(chans);
+    hidden_ = std::move(hidden);
+    master_ = master;
+    return true;
+}
+
+void MixerModel::fitOutputs(unsigned outputs) {
+    // Uscite salvate per un altro dispositivo: si torna alle prime due.
+    const int n = static_cast<int>(outputs);
+    auto fit = [n](int& o, int def, OutFit& st) {
+        if (st.parked != -2 && o != st.applied) st.parked = -2; // cambiata a mano: si dimentica
+        if (st.parked != -2 && st.parked < n) {
+            o = st.parked; // l'uscita voluta è di nuovo disponibile
+            st.parked = -2;
+        } else if (o >= n) {
+            if (st.parked == -2) st.parked = o;
+            o = def < n ? def : -1;
+        }
+        st.applied = o;
+    };
+    fit(master_.outLeft, 0, fitL_);
+    fit(master_.outRight, outputs > 1 ? 1 : 0, fitR_);
 }
 
 } // namespace zl8

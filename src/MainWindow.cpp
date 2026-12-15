@@ -3,21 +3,28 @@
 // schermata indica in modo esplicito in quale fase diventerà operativa.
 // Fase 2: schermata SETTINGS (dispositivi, frequenza, buffer, DEMO, tono di
 // prova, misura di latenza, meter di ingresso e uscita).
+// Fase 3: schermata MIXER (strisce di canale con nome, pan, mute, solo,
+// fader e meter; Master con uscite selezionabili). Stato in config/mixer.json.
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
+#include <FL/fl_ask.H>
 #include <FL/Fl_Box.H>
 #include <FL/Fl_Button.H>
 #include <FL/Fl_Check_Button.H>
 #include <FL/Fl_Choice.H>
 #include <FL/Fl_Group.H>
+#include <FL/Fl_Input.H>
 #include <FL/Fl_Light_Button.H>
+#include <FL/Fl_Scroll.H>
 #include <FL/Fl_Tabs.H>
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <sstream>
 
 namespace zl8::gui {
 
@@ -114,7 +121,9 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
     const int ch = H - cy - kStatusH;
     for (size_t i = 0; i < screens_.size(); ++i) {
         const auto sc = static_cast<Screen>(i);
-        screens_[i] = sc == Screen::Settings ? buildSettings(0, cy, W, ch) : buildScreen(sc, 0, cy, W, ch);
+        screens_[i] = sc == Screen::Settings ? buildSettings(0, cy, W, ch)
+                      : sc == Screen::Mixer  ? buildMixer(0, cy, W, ch)
+                                             : buildScreen(sc, 0, cy, W, ch);
     }
     tabs_->end();
 
@@ -130,10 +139,45 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
     showScreen(screenFromName(cfg_.ui.startScreen));
     refreshDevices();
+
+    // Stato del mixer salvato all'ultima chiusura (applicato quando i canali
+    // del dispositivo sono noti).
+    if (std::ifstream in{paths_.root / "config" / "mixer.json", std::ios::binary}) {
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        pendingMixerJson_ = ss.str();
+    }
     Fl::add_timeout(kTimerSec, timerCb, this);
 }
 
-MainWindow::~MainWindow() { Fl::remove_timeout(timerCb, this); }
+MainWindow::~MainWindow() {
+    Fl::remove_timeout(timerCb, this);
+    saveMixerState();
+}
+
+void MainWindow::saveMixerState() {
+    if (mixer_.size() == 0) return;
+    const auto file = paths_.root / "config" / "mixer.json";
+    const auto tmp = paths_.root / "config" / "mixer.json.tmp";
+    bool written = false;
+    {
+        std::error_code dirEc;
+        std::filesystem::create_directories(file.parent_path(), dirEc);
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << mixer_.toJson();
+        out.flush();
+        written = static_cast<bool>(out);
+    }
+    // Il file precedente viene sostituito solo se la scrittura è riuscita
+    // (rename atomico); altrimenti resta intatto e il temporaneo si elimina.
+    std::error_code ec;
+    if (written) std::filesystem::rename(tmp, file, ec);
+    if (!written || ec) {
+        std::filesystem::remove(tmp, ec);
+        // Siamo in chiusura: la barra di stato non si vedrebbe più.
+        fl_alert("Impossibile salvare lo stato del mixer in %s", file.string().c_str());
+    }
+}
 
 Fl_Group* MainWindow::buildScreen(Screen s, int x, int y, int w, int h) {
     const auto& info = kScreens[static_cast<size_t>(s)];
@@ -288,6 +332,217 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     return g;
 }
 
+// ---------------------------------------------------------------------------
+// Schermata MIXER (Fase 3)
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int kMasterW = 230;
+constexpr int kStripMaxW = 130;
+constexpr int kStripMinW = 96;
+} // namespace
+
+Fl_Group* MainWindow::buildMixer(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Mixer)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+
+    mixerNote_ = new Fl_Box(x + 10, y + h - 26, w - kMasterW - 20, 22);
+    mixerNote_->labelsize(12);
+    mixerNote_->labelcolor(fl_rgb_color(170, 170, 170));
+    mixerNote_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+
+    // Area delle strisce: ricostruita quando cambia il dispositivo.
+    // Area delle strisce scorrevole: con molti canali o finestra stretta le
+    // strisce non finiscono sotto il pannello Master.
+    mixerArea_ = new Fl_Scroll(x, y, w - kMasterW, h - 30);
+    mixerArea_->type(Fl_Scroll::HORIZONTAL);
+    mixerArea_->end();
+
+    // Master a destra.
+    const int mx = x + w - kMasterW, mw = kMasterW - 10;
+    auto* panel = new Fl_Group(mx, y + 6, mw, h - 12);
+    panel->box(FL_FLAT_BOX);
+    panel->color(fl_rgb_color(30, 30, 33));
+    auto* title = new Fl_Box(mx, y + 12, mw, 26, "MASTER");
+    title->labelfont(FL_HELVETICA_BOLD);
+    title->labelsize(16);
+    title->labelcolor(fl_rgb_color(240, 130, 30));
+    masterOutL_ = new Fl_Choice(mx + 70, y + 46, mw - 80, 26, "Uscita L");
+    masterOutR_ = new Fl_Choice(mx + 70, y + 76, mw - 80, 26, "Uscita R");
+    masterOutL_->labelsize(12);
+    masterOutR_->labelsize(12);
+    auto outCb = [](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->mixer_.master().outLeft = self->masterOutL_->value() - 1; // voce 0 = nessuna
+        self->mixer_.master().outRight = self->masterOutR_->value() - 1;
+        self->publishMixer();
+    };
+    masterOutL_->callback(outCb, this);
+    masterOutR_->callback(outCb, this);
+    masterMute_ = new LitButton(mx + 20, y + 112, mw - 40, 30, "MUTE", fl_rgb_color(230, 40, 40));
+    masterMute_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->mixer_.master().mute = self->masterMute_->value() != 0;
+        self->publishMixer();
+    }, this);
+    const int fy = y + 152, fh = h - 12 - (fy - y) - 40;
+    masterFader_ = new L8Fader(mx + 10, fy, 110, fh);
+    masterFader_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->mixer_.master().faderDb = self->masterFader_->db();
+        self->publishMixer();
+    }, this);
+    masterMeter_ = new LevelMeterBank(mx + 125, fy, mw - 130, fh);
+    masterMeter_->setChannels({"L", "R"});
+    masterDb_ = new Fl_Box(mx + 10, fy + fh + 4, 110, 22);
+    masterDb_->labelsize(13);
+    masterDb_->labelfont(FL_COURIER_BOLD);
+    panel->end();
+    panel->resizable(masterFader_);
+
+    g->resizable(mixerArea_);
+    g->end();
+    return g;
+}
+
+void MainWindow::rebuildMixerStrips() {
+    // Nomi dei canali dal motore; il modello conserva le impostazioni esistenti.
+    std::vector<std::string> names;
+    for (unsigned c = 0; c < meterIn_; ++c) names.push_back(engine_.inputChannelName(c));
+    mixer_.setChannels(names, meterL8_);
+    // Lo stato salvato si applica solo quando ci sono canali: con 0 ingressi
+    // (dispositivo non ancora pronto) resta in attesa.
+    if (!pendingMixerJson_.empty() && mixer_.size() > 0) {
+        std::string err;
+        if (!mixer_.fromJson(pendingMixerJson_, err)) {
+            // Copia di sicurezza: il salvataggio in chiusura sovrascrive mixer.json.
+            const auto bad = paths_.root / "config" / "mixer.invalid.json";
+            std::ofstream out{bad, std::ios::binary | std::ios::trunc};
+            out << pendingMixerJson_;
+            setStatus("mixer.json ignorato (" + err + "), copia in config/mixer.invalid.json");
+        }
+        pendingMixerJson_.clear();
+    }
+
+    mixerArea_->scroll_to(0, 0);
+    mixerArea_->clear(); // elimina le strisce precedenti (non le barre di scorrimento)
+    strips_.clear();
+    stripCtx_.clear();
+    const int n = static_cast<int>(mixer_.size());
+    const int sw = std::clamp(n ? (mixerArea_->w() - 20) / n : kStripMaxW, kStripMinW, kStripMaxW);
+    const bool overflow = n * sw + 20 > mixerArea_->w();
+    const int x0 = mixerArea_->x() + 10, y0 = mixerArea_->y() + 6;
+    const int h0 = mixerArea_->h() - 12 - (overflow ? Fl::scrollbar_size() + 2 : 0);
+    mixerArea_->begin();
+    for (int i = 0; i < n; ++i) {
+        const auto& ch = mixer_.channel(static_cast<size_t>(i));
+        auto ctx = std::make_unique<StripCtx>(StripCtx{this, static_cast<size_t>(i)});
+        void* ud = ctx.get();
+        stripCtx_.push_back(std::move(ctx));
+        StripUi ui;
+        const int sx = x0 + i * sw, inner = sw - 6;
+        auto* bg = new Fl_Box(sx, y0, inner, h0);
+        bg->box(FL_FLAT_BOX);
+        bg->color(fl_rgb_color(30, 30, 33));
+
+        ui.name = new Fl_Input(sx + 4, y0 + 6, inner - 8, 26);
+        ui.name->value(ch.name.c_str());
+        ui.name->textsize(13);
+        ui.name->textfont(FL_HELVETICA_BOLD);
+        ui.name->color(fl_rgb_color(225, 225, 225));
+        ui.name->textcolor(fl_rgb_color(15, 15, 15));
+        ui.name->when(FL_WHEN_CHANGED);
+        ui.name->callback([](Fl_Widget* w, void* d) {
+            auto* c = static_cast<StripCtx*>(d);
+            c->win->mixer_.channel(c->index).name = static_cast<Fl_Input*>(w)->value();
+        }, ud);
+
+        ui.pan = new PanKnob(sx + inner / 2 - 26, y0 + 38, 52, 52);
+        ui.pan->value(ch.pan);
+        ui.pan->tooltip("PAN (doppio clic = centro)");
+        ui.pan->callback([](Fl_Widget* w, void* d) {
+            auto* c = static_cast<StripCtx*>(d);
+            c->win->mixer_.channel(c->index).pan = static_cast<float>(static_cast<PanKnob*>(w)->value());
+            c->win->publishMixer();
+        }, ud);
+
+        ui.solo = new LitButton(sx + 6, y0 + 96, inner - 12, 28, "SOLO", fl_rgb_color(240, 200, 40));
+        ui.solo->value(ch.solo);
+        ui.solo->callback([](Fl_Widget* w, void* d) {
+            auto* c = static_cast<StripCtx*>(d);
+            c->win->mixer_.channel(c->index).solo = static_cast<LitButton*>(w)->value() != 0;
+            c->win->publishMixer();
+        }, ud);
+        ui.mute = new LitButton(sx + 6, y0 + 128, inner - 12, 28, "MUTE", fl_rgb_color(230, 40, 40));
+        ui.mute->value(ch.mute);
+        ui.mute->callback([](Fl_Widget* w, void* d) {
+            auto* c = static_cast<StripCtx*>(d);
+            c->win->mixer_.channel(c->index).mute = static_cast<LitButton*>(w)->value() != 0;
+            c->win->publishMixer();
+        }, ud);
+
+        const int fy = y0 + 166, fh = h0 - 166 - 30;
+        const int meterW = std::max(14, inner / 7);
+        ui.fader = new L8Fader(sx + 2, fy, inner - meterW - 4, fh);
+        ui.fader->setDb(ch.faderDb);
+        ui.fader->tooltip("Doppio clic = 0 dB, Shift = movimento fine");
+        ui.fader->callback([](Fl_Widget* w, void* d) {
+            auto* c = static_cast<StripCtx*>(d);
+            c->win->mixer_.channel(c->index).faderDb = static_cast<L8Fader*>(w)->db();
+            c->win->publishMixer();
+        }, ud);
+        ui.meter = new LevelMeterBank(sx + inner - meterW - 2, fy, meterW, fh);
+        ui.meter->setChannels({""});
+        ui.meter->setCompact(true);
+
+        ui.db = new Fl_Box(sx, fy + fh + 4, inner, 22);
+        ui.db->labelsize(12);
+        ui.db->labelfont(FL_COURIER_BOLD);
+        strips_.push_back(std::move(ui));
+    }
+    mixerArea_->end();
+
+    // Master e menu delle uscite (uscite salvate per un altro dispositivo
+    // vengono riportate su uscite esistenti, così menu e audio coincidono).
+    mixer_.fitOutputs(meterOut_);
+    std::vector<std::string> outs = {"(nessuna)"};
+    for (unsigned c = 0; c < meterOut_; ++c) outs.push_back(engine_.outputChannelName(c));
+    fillChoice(masterOutL_, outs, mixer_.master().outLeft + 1);
+    fillChoice(masterOutR_, outs, mixer_.master().outRight + 1);
+    masterFader_->setDb(mixer_.master().faderDb);
+    masterMute_->value(mixer_.master().mute);
+
+    mixerNoteText_ = meterL8_ ? "Zoom L-8: il Master del software esce su USB1-2 (canale 7 del mixer). "
+                                "MASTER L/R partono in MUTE per evitare un anello audio."
+                              : "Il Master del software esce sulle uscite scelte a destra.";
+    mixerNote_->label(mixerNoteText_.c_str());
+    publishMixer();
+    redraw();
+}
+
+void MainWindow::publishMixer() {
+    engine_.setMixer(mixer_.snapshot());
+    // Valori in dB sotto i fader.
+    auto fmt = [](float db) {
+        char buf[16];
+        if (db <= kFaderMinDb) std::snprintf(buf, sizeof buf, "-inf dB");
+        else std::snprintf(buf, sizeof buf, "%+.1f dB", db);
+        return std::string(buf);
+    };
+    for (size_t i = 0; i < strips_.size(); ++i) {
+        auto& ui = strips_[i];
+        ui.dbText = fmt(mixer_.channel(i).faderDb);
+        ui.db->label(ui.dbText.c_str());
+        // Canale non udibile per effetto del SOLO di un altro: nome attenuato.
+        ui.name->color(mixer_.audible(i) ? fl_rgb_color(225, 225, 225) : fl_rgb_color(110, 110, 110));
+        ui.name->redraw();
+        ui.db->redraw();
+    }
+    masterDbText_ = fmt(mixer_.master().faderDb);
+    masterDb_->label(masterDbText_.c_str());
+    masterDb_->redraw();
+}
+
 void MainWindow::refreshDevices() {
     // Elenco API (solo la prima volta), poi dispositivi dell'API scelta.
     if (apiNames_.empty()) {
@@ -411,6 +666,7 @@ void MainWindow::syncChannelLists() {
     fillChoice(latOut_, out, latOut_->value());
     fillChoice(latIn_, in, latIn_->value());
     if (toneBtn_->value()) toneBtn_->do_callback();
+    rebuildMixerStrips(); // anche con 0 ingressi: niente strisce di un dispositivo sparito
 }
 
 void MainWindow::timerCb(void* self) {
@@ -422,16 +678,25 @@ void MainWindow::onTimer() {
     syncChannelLists();
     const float dt = static_cast<float>(kTimerSec);
     for (unsigned c = 0; c < meterIn_; ++c) {
-        auto m = engine_.readInputMeter(c);
+        auto m = engine_.readInputMeter(c); // una sola lettura per entrambe le schermate
         inMeters_->update(c, m.peak, m.rms, m.clip, dt);
+        if (c < strips_.size()) strips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
     }
     for (unsigned c = 0; c < meterOut_; ++c) {
         auto m = engine_.readOutputMeter(c);
         outMeters_->update(c, m.peak, m.rms, m.clip, dt);
     }
+    for (unsigned side = 0; side < 2 && masterMeter_; ++side) {
+        auto m = engine_.readMasterMeter(side);
+        masterMeter_->update(side, m.peak, m.rms, m.clip, dt);
+    }
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Settings)]) {
         inMeters_->redraw();
         outMeters_->redraw();
+    }
+    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Mixer)]) {
+        for (auto& st : strips_) st.meter->redraw();
+        masterMeter_->redraw();
     }
 
     double ms = 0;

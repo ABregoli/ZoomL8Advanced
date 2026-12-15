@@ -279,9 +279,125 @@ private:
     float lastReductionDb_ = 0;
 };
 
+// ===========================================================================
+// FASE 3 - Mixer (MixerModel.cpp)
+// ===========================================================================
+
+// Scambio lock-free di un blocco di parametri dal thread GUI al thread audio
+// (triplo buffer): write() e read() non allocano e non bloccano mai; il
+// lettore vede sempre l'ultima versione completa pubblicata.
+template <typename T>
+class TripleBuffer {
+public:
+    // Solo il thread scrittore.
+    void write(const T& value) {
+        buf_[back_] = value;
+        const int prev = mid_.exchange(back_ | kDirty, std::memory_order_acq_rel);
+        back_ = prev & kIndex;
+    }
+    // Solo il thread lettore. Restituisce true se c'era un valore nuovo.
+    bool read(T& out) {
+        if (!(mid_.load(std::memory_order_relaxed) & kDirty)) return false;
+        const int prev = mid_.exchange(front_, std::memory_order_acq_rel);
+        front_ = prev & kIndex;
+        out = buf_[front_];
+        return true;
+    }
+
+private:
+    static constexpr int kDirty = 4;
+    static constexpr int kIndex = 3;
+    T buf_[3]{};
+    int back_ = 0;              // scrittore
+    std::atomic<int> mid_{1};   // condiviso
+    int front_ = 2;             // lettore
+};
+
+inline constexpr unsigned kMixerMaxChannels = 32;
+inline constexpr float kFaderMinDb = -90.0f;  // valore usato per "-inf"
+inline constexpr float kFaderMaxDb = 10.0f;   // corsa massima del fader (+10 dB come lo L-8)
+
+float dbToGain(float db);                     // kFaderMinDb o meno -> 0
+float gainToDb(float gain);
+// Legge di pan a potenza costante (-3 dB al centro). pan: -1 sinistra .. +1 destra.
+void panGains(float pan, float& left, float& right);
+// Corsa del fader (0..1) <-> dB, scala simile a quella stampata sullo L-8.
+float faderPosToDb(float pos);
+float faderDbToPos(float db);
+
+struct ChannelStrip {
+    std::string name;
+    float faderDb = 0.0f;
+    float pan = 0.0f;      // -1 .. +1
+    bool mute = false;
+    bool solo = false;
+};
+
+struct MasterStrip {
+    float faderDb = 0.0f;
+    bool mute = false;
+    int outLeft = 0;       // uscita fisica (0 = prima); -1 = nessuna
+    int outRight = 1;
+};
+
+// Parametri effettivi per il motore audio (calcolati dal modello, POD).
+struct MixerSnapshot {
+    unsigned channels = 0;
+    float gainL[kMixerMaxChannels]{};  // fader x pan x mute/solo
+    float gainR[kMixerMaxChannels]{};
+    float masterGain = 1.0f;
+    int outLeft = -1;
+    int outRight = -1;
+};
+
+// Modello del mixer (thread GUI). Non conosce FLTK né RtAudio.
+class MixerModel {
+public:
+    static constexpr int kFormatVersion = 1;
+
+    // Adatta il numero di canali; mantiene le impostazioni dei canali
+    // esistenti e usa 'names' per quelli nuovi. Per lo L-8 i canali MASTER L/R
+    // nascono in MUTE: rimandarli al Master creerebbe un anello
+    // (uscita USB -> CH7 -> MASTER -> ingresso USB -> uscita USB...).
+    void setChannels(const std::vector<std::string>& names, bool zoomL8);
+
+    size_t size() const { return channels_.size(); }
+    ChannelStrip& channel(size_t i) { return channels_.at(i); }
+    const ChannelStrip& channel(size_t i) const { return channels_.at(i); }
+    MasterStrip& master() { return master_; }
+    const MasterStrip& master() const { return master_; }
+    bool anySolo() const;
+    // true se il canale è udibile (mute e solo considerati).
+    bool audible(size_t i) const;
+
+    MixerSnapshot snapshot() const;
+
+    std::string toJson() const;
+    // Applica un JSON salvato ai canali esistenti (abbinati per posizione; i
+    // canali in più nel file vengono ignorati). In caso di errore il modello
+    // non cambia.
+    bool fromJson(std::string_view text, std::string& error);
+    // Riporta su uscite valide un Master salvato per un dispositivo con più uscite.
+    // L'uscita scelta viene ricordata e ripristinata quando torna disponibile
+    // (se nel frattempo l'utente non l'ha cambiata).
+    void fitOutputs(unsigned outputs);
+
+private:
+    std::vector<ChannelStrip> channels_;
+    // Canali salvati oltre quelli del dispositivo attuale: conservati e
+    // riscritti nel file, tornano in uso con un dispositivo più grande.
+    std::vector<ChannelStrip> hidden_;
+    MasterStrip master_;
+    struct OutFit {
+        int parked = -2;  // uscita voluta ma non disponibile (-2 = nessuna)
+        int applied = -2; // valore impostato dall'ultimo fitOutputs
+    };
+    OutFit fitL_, fitR_;
+};
+
 class AudioEngine {
 public:
-    static constexpr unsigned kMaxChannels = 32;
+    static constexpr unsigned kMaxChannels = kMixerMaxChannels;
 
     AudioEngine();
     ~AudioEngine();
@@ -302,7 +418,12 @@ public:
 
     MeterReading readInputMeter(unsigned ch);   // azzera il picco letto
     MeterReading readOutputMeter(unsigned ch);
+    MeterReading readMasterMeter(unsigned side); // 0 = L, 1 = R (dopo il fader Master)
     void resetClips();
+
+    // Fase 3: pubblica nuovi parametri del mixer (thread GUI). Il motore li
+    // applica all'inizio del buffer successivo con rampe di 10 ms.
+    void setMixer(const MixerSnapshot& snapshot);
 
     // Tono di prova su un'uscita (-1 = spento). Livello in dBFS.
     void setTestTone(int outputChannel, float frequencyHz, float levelDb);
