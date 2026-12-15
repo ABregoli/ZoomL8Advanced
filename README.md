@@ -183,6 +183,10 @@ chiudi**, che ferma e completa i file prima di uscire; con un profilo
 modificato e il salvataggio automatico spento chiede se salvarlo. Esc non
 chiude più il programma.
 
+Se alla chiusura un driver audio o un thread non risponde entro 6 secondi, il
+programma termina comunque (non resta in background) e annota in
+`config/chiusura.log` la fase in cui si era bloccato.
+
 ### Basi e click (BACKING TRACK)
 
 **BASE STEREO**: un file WAV, AIFF, FLAC, MP3 o OGG (mono o stereo).

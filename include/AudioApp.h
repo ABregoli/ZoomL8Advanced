@@ -325,6 +325,11 @@ bool parseCompareResponse(std::string_view json, UpdateInfo& out, std::string& e
 bool parseReleaseResponse(std::string_view json, std::string& tag, std::string& url, std::string& error);
 // Verifica completa (bloccante: chiamarla da un thread).
 UpdateInfo checkForUpdates(const std::string& repository, const BuildInfo& build);
+
+// Fase di chiusura in corso (testo statico), per capire dove si blocca
+// un'uscita che non termina. Thread-safe.
+void setShutdownStage(const char* stage);
+const char* shutdownStage();
 // git pull --ff-only nella cartella dei sorgenti.
 bool pullSources(const std::string& sourceDir, std::string& output, std::string& error);
 

@@ -1044,18 +1044,26 @@ void AudioEngine::stop() {
         m.stopThreads = true;
     }
     m.wake.notify_all();
+    setShutdownStage("motore: attesa del controllo dispositivo (watchdog)");
     if (m.watchdog.joinable()) m.watchdog.join();
+    setShutdownStage("motore: attesa del generatore DEMO");
     if (m.demoThread.joinable()) m.demoThread.join();
+    setShutdownStage("motore: arresto degli analizzatori");
     m.analyzer.stopThread();
+    setShutdownStage("motore: chiusura della registrazione");
     if (m.recorder.active()) m.recorder.stop();
 
     std::lock_guard<std::mutex> lk(m.control);
     m.wantRunning = false;
     if (m.rt) {
+        setShutdownStage("motore: stopStream del driver audio");
         if (m.rt->isStreamRunning()) m.rt->stopStream();
+        setShutdownStage("motore: closeStream del driver audio");
         if (m.rt->isStreamOpen()) m.rt->closeStream();
+        setShutdownStage("motore: rilascio del driver audio");
         m.rt.reset();
     }
+    setShutdownStage("motore fermo");
     toneChannel_ = -1;
     m.latState = 0;
     nIn_ = 0;

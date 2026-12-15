@@ -203,14 +203,18 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
 MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
+    setShutdownStage("finestra: attesa della verifica aggiornamenti / git pull");
     if (updThread_.joinable()) updThread_.join();  // verifica o git pull in corso
+    setShutdownStage("finestra: salvataggio profilo e stato");
     delete lostWin_;
     // Profilo modificato: salvato in chiusura se l'autosalvataggio è attivo.
     if (haveProfile_ && dirty_ && cfg_.live.autosave && !cur_.locked) saveProfile(true);
+    setShutdownStage("finestra: attesa del calcolo delle forme d'onda");
     for (auto& ui : bt_) {
         ui.waveCancel = true;
         if (ui.waveThread.joinable()) ui.waveThread.join();
     }
+    setShutdownStage("finestra: chiusura della registrazione");
     if (recording_) {
         // Chiusura dell'app: i file e InfoSessione.json vengono completati.
         recording_ = false;

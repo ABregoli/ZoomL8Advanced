@@ -15,7 +15,12 @@
 
 #include <cstring>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <thread>
 #include <filesystem>
 #include <iostream>
 #include <vector>
@@ -149,7 +154,26 @@ int main(int argc, char** argv) {
                      "salva il profilo e riavvia.", e.what());
         }
     }
+    // Chiusura sorvegliata: se un driver audio o un thread non risponde, il
+    // processo non deve restare vivo in background senza finestra. Registrazione
+    // e file sono già chiusi dalla conferma di uscita; dopo kExitGuardSec si
+    // annota la fase bloccata in config/chiusura.log e si termina comunque.
+    static std::atomic<bool> cleanupDone{false};
+    const auto logFile = paths.root / "config" / "chiusura.log";
+    std::thread([logFile] {
+        constexpr int kExitGuardSec = 6;
+        for (int i = 0; i < kExitGuardSec * 10 && !cleanupDone.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (cleanupDone.load()) return;
+        if (std::FILE* f = std::fopen(logFile.string().c_str(), "a")) {
+            std::fprintf(f, "%s chiusura forzata dopo %d s, bloccata in: %s\n", zl8::localTimeIso().c_str(),
+                         kExitGuardSec, zl8::shutdownStage());
+            std::fclose(f);
+        }
+        std::_Exit(0);
+    }).detach();
     delete win;   // ferma il timer della GUI prima del motore
     engine.stop();
+    cleanupDone = true;
     return rc;
 }

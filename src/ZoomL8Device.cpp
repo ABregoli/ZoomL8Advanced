@@ -5,6 +5,7 @@
 //   uscite dal PC        : USB 1-2 -> canale 7, USB 3-4 -> canale 8
 // Il riconoscimento per nome e l'ordine dei canali sono ipotesi (H2, H3, H4)
 // da confermare con zl8_diag sul mixer reale.
+#include <atomic>
 #include "AudioApp.h"
 
 #include <RtAudio.h>
@@ -401,6 +402,12 @@ bool parseReleaseResponse(std::string_view text, std::string& tag, std::string& 
     url = j.value("html_url", std::string());
     return true;
 }
+
+namespace {
+std::atomic<const char*> g_shutdownStage{""};
+}
+void setShutdownStage(const char* stage) { g_shutdownStage.store(stage ? stage : ""); }
+const char* shutdownStage() { return g_shutdownStage.load(); }
 
 UpdateInfo checkForUpdates(const std::string& repository, const BuildInfo& build) {
     UpdateInfo info;
