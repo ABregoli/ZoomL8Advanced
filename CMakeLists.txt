@@ -219,8 +219,31 @@ target_compile_definitions(zl8_core PUBLIC
 add_executable(ZoomL8Advanced
     src/main.cpp
     src/MainWindow.cpp
-    src/CustomWidgets.cpp)
+    src/CustomWidgets.cpp
+    ui/ZoomL8Panels.fl
+    ui/ZoomL8Panels.cxx
+    ui/ZoomL8Panels.h)
 target_link_libraries(ZoomL8Advanced PRIVATE zl8_core fltk::fltk)
+target_include_directories(ZoomL8Advanced PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ui)
+source_group("Interfaccia FLUID" FILES ui/ZoomL8Panels.fl ui/ZoomL8Panels.cxx ui/ZoomL8Panels.h)
+# Parti statiche dell'interfaccia disegnate con FLUID: ZoomL8Panels.cxx/.h sono
+# generati da ZoomL8Panels.fl e versionati (FLUID non serve per compilare).
+# Con ZL8_FLUID_REGENERATE=ON e un eseguibile fluid disponibile, la build li
+# rigenera quando il .fl cambia.
+option(ZL8_FLUID_REGENERATE "Rigenera ui/ZoomL8Panels.cxx/.h da ui/ZoomL8Panels.fl con fluid" OFF)
+if(ZL8_FLUID_REGENERATE)
+    if(TARGET fltk::fluid)
+        set(ZL8_FLUID_EXE fltk::fluid)
+    else()
+        find_program(ZL8_FLUID_EXE NAMES fluid fluid-cmd REQUIRED)
+    endif()
+    add_custom_command(
+        OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/ui/ZoomL8Panels.cxx ${CMAKE_CURRENT_SOURCE_DIR}/ui/ZoomL8Panels.h
+        COMMAND ${ZL8_FLUID_EXE} -c ZoomL8Panels.fl
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ui/ZoomL8Panels.fl
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ui
+        COMMENT "FLUID: rigenerazione di ui/ZoomL8Panels.cxx/.h")
+endif()
 
 # Commit e branch compilati (verifica degli aggiornamenti da GitHub).
 set(ZL8_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)

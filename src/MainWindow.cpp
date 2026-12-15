@@ -18,6 +18,7 @@
 // SCENES (scene del brano con transizioni) e SETLIST (scalette, NEXT/PREV,
 // precaricamento del brano successivo nello slot non attivo del motore).
 #include "GuiApp.h"
+#include "ZoomL8Panels.h"  // generato da FLUID (ui/ZoomL8Panels.fl)
 #if __has_include("zl8_gitinfo.h")
 #include "zl8_gitinfo.h"  // generato da cmake/GitInfo.cmake a ogni compilazione
 #endif
@@ -286,40 +287,38 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     g->labelsize(14);
     g->labelfont(FL_HELVETICA_BOLD);
 
-    const int lx = x + 30, lw = 560, labW = 150;
-    const int cx = lx + labW, cw = lw - labW;
-    int yy = y + 20;
-
-    sectionTitle(lx, yy, lw, "DISPOSITIVO AUDIO");
-    yy += 32;
-    api_ = new Fl_Choice(cx, yy, cw, 28, "API audio");
-    api_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshDevices(); }, this);
-    yy += 36;
-    inDev_ = new Fl_Choice(cx, yy, cw, 28, "Ingresso");
-    yy += 36;
-    outDev_ = new Fl_Choice(cx, yy, cw, 28, "Uscita");
-    yy += 36;
-    rate_ = new Fl_Choice(cx, yy, 150, 28, "Frequenza");
+    const int lx = x + 30, lw = 560;
+    // Colonna sinistra disegnata in FLUID (ui/ZoomL8Panels.fl): qui solo
+    // elenchi, valori e callback.
+    // Creato già all'altezza finale (un resize successivo scalerebbe i controlli).
+    const int panelH = std::max(714, h - 20);
+    auto* ui = new SettingsPanelUI(lx, y, lw, panelH);  // si aggiunge da solo a g
+    api_ = ui->api;
+    inDev_ = ui->inDev;
+    outDev_ = ui->outDev;
+    rate_ = ui->rate;
+    buffer_ = ui->buffer;
+    demo_ = ui->demo;
+    toneOut_ = ui->toneOut;
+    toneBtn_ = ui->toneBtn;
+    latOut_ = ui->latOut;
+    latIn_ = ui->latIn;
+    latBtn_ = ui->latBtn;
+    latResult_ = ui->latResult;
+    engineInfo_ = ui->engineInfo;
+    engineInfo_->size(lw, y + panelH - engineInfo_->y());
+    ui->init_sizes();
     for (unsigned r : kRates) rate_->add((std::to_string(r) + " Hz").c_str());
-    buffer_ = new Fl_Choice(cx + cw - 150, yy, 150, 28, "Buffer");
     for (unsigned b : kBuffers) buffer_->add(std::to_string(b).c_str());
-    yy += 36;
-    demo_ = new Fl_Check_Button(cx, yy, cw, 28, "Modalità DEMO (sorgenti virtuali, senza mixer)");
-    yy += 40;
-
-    auto* refresh = new Fl_Button(cx, yy, 130, 32, "Aggiorna elenco");
-    refresh->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshDevices(); }, this);
-    auto* startB = new Fl_Button(cx + 140, yy, 80, 32, "Avvia");
-    startB->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startEngine(); }, this);
-    auto* stopB = new Fl_Button(cx + 230, yy, 80, 32, "Ferma");
-    stopB->callback([](Fl_Widget*, void* d) {
+    api_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshDevices(); }, this);
+    ui->refresh->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshDevices(); }, this);
+    ui->start->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startEngine(); }, this);
+    ui->stop->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         self->engine_.stop();
         self->toneBtn_->value(0);
     }, this);
-    auto* saveB = new Fl_Button(cx + cw - 90, yy, 90, 32, "Salva");
-    saveB->tooltip("Salva le impostazioni in config/user.json");
-    saveB->callback([](Fl_Widget*, void* d) {
+    ui->save->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         self->readSettingsControls();
         std::string err;
@@ -328,13 +327,6 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
         else
             self->setStatus("Errore nel salvataggio: " + err);
     }, this);
-    yy += 50;
-
-    sectionTitle(lx, yy, lw, "TONO DI PROVA (1 kHz, -20 dBFS)");
-    yy += 32;
-    toneOut_ = new Fl_Choice(cx, yy, cw - 130, 28, "Uscita");
-    toneBtn_ = new Fl_Light_Button(cx + cw - 120, yy, 120, 28, "Tono ON/OFF");
-    toneBtn_->selection_color(fl_rgb_color(240, 130, 30));
     // Cambio di uscita a tono acceso: il tono si sposta subito.
     toneOut_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
@@ -349,15 +341,6 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
         }
         self->engine_.setTestTone(ch, 1000.0f, -20.0f);
     }, this);
-    yy += 46;
-
-    sectionTitle(lx, yy, lw, "MISURA DI LATENZA (andata e ritorno)");
-    yy += 32;
-    latOut_ = new Fl_Choice(cx, yy, cw, 28, "Impulso su");
-    yy += 36;
-    latIn_ = new Fl_Choice(cx, yy, cw, 28, "Ascolta su");
-    yy += 36;
-    latBtn_ = new Fl_Button(cx, yy, 130, 32, "Misura");
     latBtn_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         std::string err;
@@ -370,23 +353,6 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
             self->latText_ = "Errore: " + err;
         self->latResult_->label(self->latText_.c_str());
     }, this);
-    latResult_ = new Fl_Box(cx + 140, yy, cw - 140, 32);
-    latResult_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
-    yy += 38;
-    auto* hint = new Fl_Box(lx, yy, lw, 54,
-                            "Con lo L-8: impulso su USB1 > CH7 L, ascolto su MASTER L.\n"
-                            "Sul mixer: INPUT SEL del canale 7 su USB e fader CH7 e MASTER alzati.");
-    hint->labelsize(12);
-    hint->labelcolor(fl_rgb_color(170, 170, 170));
-    hint->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
-    yy += 60;
-
-    sectionTitle(lx, yy, lw, "STATO DEL MOTORE");
-    yy += 28;
-    engineInfo_ = new Fl_Box(lx, yy, lw, std::max(120, y + h - yy - 20));
-    engineInfo_->labelsize(13);
-    engineInfo_->labelfont(FL_COURIER);
-    engineInfo_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
 
     // Meter a destra: ingressi sopra, uscite sotto.
     const int mx = lx + lw + 40, mw = x + w - mx - 30;
@@ -1815,18 +1781,30 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h) {
     recRoot_ = paths_.recordings;
 
     const int lx = x + 30;
-    sectionTitle(lx, y + 12, 600, "TRASPORTO");
-    recBtn_ = new LitButton(lx, y + 42, 130, 56, "@circle  REC", fl_rgb_color(225, 40, 40));
-    recBtn_->labelsize(18);
-    recBtn_->tooltip("Avvia la registrazione di tutte le tracce scelte, sincronizzate sullo stesso campione");
+    // Colonna sinistra disegnata in FLUID (ui/ZoomL8Panels.fl).
+    const int panelH = std::max(620, h - 10);  // altezza finale, vedi SETTINGS
+    auto* ui = new RecordingPanelUI(lx, y, 600, panelH);  // si aggiunge da solo a g
+    recBtn_ = ui->recBtn;
+    recPause_ = ui->recPause;
+    recStop_ = ui->recStop;
+    recTime_ = ui->recTime;
+    recName_ = ui->recName;
+    recFolder_ = ui->recFolder;
+    recFolderBtn_ = ui->recFolderBtn;
+    recFormat_ = ui->recFormat;
+    recInputs_ = ui->recInputs;
+    recMaster_ = ui->recMaster;
+    recMonitors_ = ui->recMonitors;
+    recBacking_ = ui->recBacking;
+    recClick_ = ui->recClick;
+    recInfoBox_ = ui->recInfoBox;
+    recInfoBox_->size(600, y + panelH - recInfoBox_->y());
+    ui->init_sizes();
     recBtn_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         if (self->recording_) self->recBtn_->value(1);  // già in corso: si ferma con STOP
         else self->startRecording();
     }, this);
-    recPause_ = new LitButton(lx + 140, y + 42, 110, 56, "@||  PAUSA", fl_rgb_color(240, 200, 40));
-    recPause_->labelsize(16);
-    recPause_->tooltip("Sospende tutte le tracce insieme; alla ripresa continuano negli stessi file");
     recPause_->callback([](Fl_Widget* wd, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         if (!self->recording_) {
@@ -1835,34 +1813,11 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h) {
         }
         self->engine_.recorder().setPaused(static_cast<LitButton*>(wd)->value() != 0);
     }, this);
-    recStop_ = new Fl_Button(lx + 260, y + 42, 110, 56, "@square  STOP");
-    recStop_->labelsize(16);
-    recStop_->labelfont(FL_HELVETICA_BOLD);
     recStop_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->stopRecording(); }, this);
-    recTime_ = new Fl_Box(lx + 380, y + 42, 220, 56, "00:00:00");
-    recTime_->box(FL_FLAT_BOX);
-    recTime_->color(fl_rgb_color(18, 18, 20));
-    recTime_->labelcolor(fl_rgb_color(235, 235, 235));
-    recTime_->labelfont(FL_COURIER_BOLD);
-    recTime_->labelsize(34);
-
-    sectionTitle(lx, y + 112, 600, "SESSIONE");
-    recName_ = new Fl_Input(lx + 130, y + 142, 470, 30, "Nome");
     recName_->value(defaultSessionName().c_str());
-    recName_->tooltip("Nome della cartella della sessione. Se esiste già si aggiunge _2, _3...");
-    auto* newName = new Fl_Button(lx + 130, y + 176, 150, 26, "Nome con data/ora");
-    newName->labelsize(12);
-    newName->callback([](Fl_Widget*, void* d) {
+    ui->newName->callback([](Fl_Widget*, void* d) {
         static_cast<MainWindow*>(d)->recName_->value(defaultSessionName().c_str());
     }, this);
-    recFolder_ = new Fl_Box(lx + 130, y + 210, 470, 30);
-    recFolder_->box(FL_DOWN_BOX);
-    recFolder_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
-    recFolder_->labelsize(12);
-    auto* fl = new Fl_Box(lx, y + 210, 125, 30, "Cartella");
-    fl->align(FL_ALIGN_INSIDE | FL_ALIGN_RIGHT);
-    recFolderBtn_ = new Fl_Button(lx + 130, y + 244, 150, 26, "Cambia cartella...");
-    recFolderBtn_->labelsize(12);
     recFolderBtn_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         Fl_Native_File_Chooser fc;
@@ -1878,18 +1833,9 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h) {
         self->recSpaceAt_ = {};
         self->refreshRecordingControls();
     }, this);
-
-    sectionTitle(lx, y + 284, 600, "FORMATO E TRACCE");
-    recFormat_ = new Fl_Choice(lx + 130, y + 314, 200, 30, "Formato WAV");
-    for (const char* t : {"16 bit PCM", "24 bit PCM", "32 bit PCM", "32 bit float"}) recFormat_->add(t);
     recFormat_->value(0);
     for (size_t i = 0; i < std::size(kRecFormats); ++i)
         if (kRecFormats[i] == cfg_.recording.format) recFormat_->value(static_cast<int>(i));
-    recInputs_ = new Fl_Check_Button(lx + 130, y + 352, 470, 26, "Ingressi (una traccia mono per ingresso)");
-    recMaster_ = new Fl_Check_Button(lx + 130, y + 380, 470, 26, "Mix Master del programma (stereo, dopo il fader, prima del limiter)");
-    recMonitors_ = new Fl_Check_Button(lx + 130, y + 408, 470, 26, "Mix monitor 1-4 (stereo, dopo EQ e fader)");
-    recBacking_ = new Fl_Check_Button(lx + 130, y + 436, 470, 26, "Basi caricate (base stereo e ogni traccia della multitraccia)");
-    recClick_ = new Fl_Check_Button(lx + 130, y + 464, 470, 26, "Click (mono)");
     recInputs_->value(cfg_.recording.inputs);
     recMaster_->value(cfg_.recording.master);
     recMonitors_->value(cfg_.recording.monitors);
@@ -1910,11 +1856,6 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h) {
     };
     for (Fl_Widget* wd : std::initializer_list<Fl_Widget*>{recFormat_, recInputs_, recMaster_, recMonitors_, recBacking_, recClick_})
         wd->callback(saveRec, this);
-
-    recInfoBox_ = new Fl_Box(lx, y + 500, 600, std::max(120, h - 510));
-    recInfoBox_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    recInfoBox_->labelfont(FL_COURIER);
-    recInfoBox_->labelsize(13);
 
     const int mx = lx + 640, mw = std::max(200, w - (mx - x) - 30);
     sectionTitle(mx, y + 12, mw, "LIVELLI (INGRESSI E MIX MASTER)");

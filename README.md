@@ -86,6 +86,24 @@ oppure nella variabile d'ambiente `ZL8_FLTK_DIR`. Requisiti: FLTK 1.4.x statica,
 MinSizeRel usano le librerie Release. Se la FLTK viene ricompilata con header
 diversi, ricompilare da zero anche ZoomL8Advanced.
 
+### Interfaccia con FLUID
+
+Le parti statiche dell'interfaccia sono disegnate con FLUID in
+`ui/ZoomL8Panels.fl`: colonna sinistra di **SETTINGS** (dispositivo audio,
+tono di prova, latenza, stato del motore) e di **RECORDING** (trasporto,
+sessione, formato e tracce). Il file contiene solo disposizione e aspetto;
+elenchi, valori e callback restano in `src/MainWindow.cpp`, che usa i nomi dei
+controlli (es. `api`, `recBtn`). Le schermate dinamiche (MIXER, MONITOR,
+SPECTRUM, EQUALIZER, LIVE, basi, profili, scene, scalette) creano i controlli
+a runtime e restano in C++.
+
+Per modificare: aprire `ui/ZoomL8Panels.fl` con FLUID, cambiare posizioni,
+testi o colori senza rinominare i controlli, poi *File > Write Code*
+(oppure `fluid -c ZoomL8Panels.fl` nella cartella `ui`) e ricompilare.
+`ZoomL8Panels.cxx/.h` sono versionati, quindi FLUID non serve per compilare.
+Con `-DZL8_FLUID_REGENERATE=ON` la build li rigenera da sola quando il `.fl`
+cambia (usa il `fluid` della FLTK esterna o quello nel PATH).
+
 ### Soluzione di Visual Studio
 
 La soluzione generata contiene solo ciò che serve: **ZoomL8Advanced**

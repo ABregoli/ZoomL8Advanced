@@ -97,7 +97,8 @@ private:
 // Pulsante a levetta illuminato (MUTE rosso, SOLO giallo...).
 class LitButton : public Fl_Button {
 public:
-    LitButton(int x, int y, int w, int h, const char* label, Fl_Color litColor);
+    LitButton(int x, int y, int w, int h, const char* label = nullptr, Fl_Color litColor = FL_RED);
+    void litColor(Fl_Color c) { lit_ = c; redraw(); }  // per i pannelli FLUID
     void draw() override;
 
 private:

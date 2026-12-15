@@ -1,0 +1,213 @@
+# data file for the Fltk User Interface Designer (fluid)
+version 1.0405
+header_name {.h}
+code_name {.cxx}
+comment {ZOOM L-8 ADVANCED - parti statiche dell'interfaccia (FLUID).
+Solo disposizione e aspetto dei controlli: valori, elenchi dinamici e
+callback sono impostati da MainWindow.cpp. Dopo una modifica: in FLUID
+File > Write Code (oppure fluid -c ZoomL8Panels.fl), poi ricompilare.} {in_source in_header
+}
+
+decl {\#include "GuiApp.h"} {public global
+}
+
+decl {using zl8::gui::LitButton;} {public global
+}
+
+comment {SETTINGS, colonna sinistra: dispositivo, tono di prova, latenza, stato.} {in_source in_header
+}
+
+widget_class SettingsPanelUI {open
+  xywh {0 0 560 720} visible position_relative
+} {
+  Fl_Box {} {
+    label {DISPOSITIVO AUDIO}
+    xywh {0 20 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+  }
+  Fl_Choice api {
+    label {API audio} open
+    xywh {150 52 410 28} down_box BORDER_BOX
+  } {}
+  Fl_Choice inDev {
+    label {Ingresso} open
+    xywh {150 88 410 28} down_box BORDER_BOX
+  } {}
+  Fl_Choice outDev {
+    label {Uscita} open
+    xywh {150 124 410 28} down_box BORDER_BOX
+  } {}
+  Fl_Choice rate {
+    label {Frequenza} open
+    xywh {150 160 150 28} down_box BORDER_BOX
+  } {}
+  Fl_Choice buffer {
+    label {Buffer} open
+    xywh {410 160 150 28} down_box BORDER_BOX
+  } {}
+  Fl_Check_Button demo {
+    label {Modalità DEMO (sorgenti virtuali, senza mixer)}
+    xywh {150 196 410 28} down_box DOWN_BOX
+  }
+  Fl_Button refresh {
+    label {Aggiorna elenco}
+    xywh {150 236 130 32}
+  }
+  Fl_Button start {
+    label {Avvia}
+    xywh {290 236 80 32}
+  }
+  Fl_Button stop {
+    label {Ferma}
+    xywh {380 236 80 32}
+  }
+  Fl_Button save {
+    label Salva
+    tooltip {Salva le impostazioni in config/user.json} xywh {470 236 90 32}
+  }
+  Fl_Box {} {
+    label {TONO DI PROVA (1 kHz, -20 dBFS)}
+    xywh {0 286 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+  }
+  Fl_Choice toneOut {
+    label {Uscita} open
+    xywh {150 318 280 28} down_box BORDER_BOX
+  } {}
+  Fl_Light_Button toneBtn {
+    label {Tono ON/OFF}
+    xywh {440 318 120 28} selection_color 4035059200
+  }
+  Fl_Box {} {
+    label {MISURA DI LATENZA (andata e ritorno)}
+    xywh {0 364 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+  }
+  Fl_Choice latOut {
+    label {Impulso su} open
+    xywh {150 396 410 28} down_box BORDER_BOX
+  } {}
+  Fl_Choice latIn {
+    label {Ascolta su} open
+    xywh {150 432 410 28} down_box BORDER_BOX
+  } {}
+  Fl_Button latBtn {
+    label {Misura}
+    xywh {150 468 130 32}
+  }
+  Fl_Box latResult {
+    xywh {290 468 270 32} align 20
+  }
+  Fl_Box {} {
+    label {Con lo L-8: impulso su USB1 > CH7 L, ascolto su MASTER L.
+Sul mixer: INPUT SEL del canale 7 su USB e fader CH7 e MASTER alzati.}
+    xywh {0 506 560 54} labelsize 12 labelcolor 2863311360 align 149
+  }
+  Fl_Box {} {
+    label {STATO DEL MOTORE}
+    xywh {0 566 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+  }
+  Fl_Box engineInfo {
+    xywh {0 594 560 120} labelfont 4 labelsize 13 align 21
+  }
+}
+
+comment {RECORDING, colonna sinistra: trasporto, sessione, formato e tracce.} {in_source in_header
+}
+
+widget_class RecordingPanelUI {open
+  xywh {0 0 600 620} visible position_relative
+} {
+  Fl_Box {} {
+    label {TRASPORTO}
+    xywh {0 12 600 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+  }
+  Fl_Button recBtn {
+    label {@circle  REC}
+    tooltip {Avvia la registrazione di tutte le tracce scelte, sincronizzate sullo stesso campione} xywh {0 42 130 56} labelfont 1 labelsize 18
+    code0 {o->litColor(fl_rgb_color(225, 40, 40));}
+    class LitButton
+  }
+  Fl_Button recPause {
+    label {@||  PAUSA}
+    tooltip {Sospende tutte le tracce insieme; alla ripresa continuano negli stessi file} xywh {140 42 110 56} labelfont 1 labelsize 16
+    code0 {o->litColor(fl_rgb_color(240, 200, 40));}
+    class LitButton
+  }
+  Fl_Button recStop {
+    label {@square  STOP}
+    xywh {260 42 110 56} labelfont 1 labelsize 16
+  }
+  Fl_Box recTime {
+    label {00:00:00}
+    xywh {380 42 220 56} box FLAT_BOX color 303174656 labelfont 5 labelsize 34 labelcolor 3958106880
+  }
+  Fl_Box {} {
+    label {SESSIONE}
+    xywh {0 112 600 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+  }
+  Fl_Input recName {
+    label Nome
+    tooltip {Nome della cartella della sessione. Se esiste già si aggiunge _2, _3...} xywh {130 142 470 30}
+  }
+  Fl_Button newName {
+    label {Nome con data/ora}
+    xywh {130 176 150 26} labelsize 12
+  }
+  Fl_Box {} {
+    label Cartella
+    xywh {0 210 125 30} align 24
+  }
+  Fl_Box recFolder {
+    xywh {130 210 470 30} box DOWN_BOX labelsize 12 align 84
+  }
+  Fl_Button recFolderBtn {
+    label {Cambia cartella...}
+    xywh {130 244 150 26} labelsize 12
+  }
+  Fl_Box {} {
+    label {FORMATO E TRACCE}
+    xywh {0 284 600 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+  }
+  Fl_Choice recFormat {
+    label {Formato WAV} open
+    xywh {130 314 200 30} down_box BORDER_BOX
+  } {
+    MenuItem {} {
+      label {16 bit PCM}
+      xywh {0 0 100 20}
+    }
+    MenuItem {} {
+      label {24 bit PCM}
+      xywh {0 0 100 20}
+    }
+    MenuItem {} {
+      label {32 bit PCM}
+      xywh {0 0 100 20}
+    }
+    MenuItem {} {
+      label {32 bit float}
+      xywh {0 0 100 20}
+    }
+  }
+  Fl_Check_Button recInputs {
+    label {Ingressi (una traccia mono per ingresso)}
+    xywh {130 352 470 26} down_box DOWN_BOX
+  }
+  Fl_Check_Button recMaster {
+    label {Mix Master del programma (stereo, dopo il fader, prima del limiter)}
+    xywh {130 380 470 26} down_box DOWN_BOX
+  }
+  Fl_Check_Button recMonitors {
+    label {Mix monitor 1-4 (stereo, dopo EQ e fader)}
+    xywh {130 408 470 26} down_box DOWN_BOX
+  }
+  Fl_Check_Button recBacking {
+    label {Basi caricate (base stereo e ogni traccia della multitraccia)}
+    xywh {130 436 470 26} down_box DOWN_BOX
+  }
+  Fl_Check_Button recClick {
+    label {Click (mono)}
+    xywh {130 464 470 26} down_box DOWN_BOX
+  }
+  Fl_Box recInfoBox {
+    xywh {0 500 600 120} labelfont 4 labelsize 13 align 21
+  }
+}
