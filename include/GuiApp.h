@@ -6,18 +6,49 @@
 #include "AudioApp.h"
 
 #include <FL/Fl_Double_Window.H>
+#include <FL/Fl_Widget.H>
 
 #include <array>
+#include <chrono>
 #include <string>
+#include <vector>
 
 class Fl_Box;
+class Fl_Button;
+class Fl_Check_Button;
+class Fl_Choice;
 class Fl_Group;
+class Fl_Light_Button;
 class Fl_Tabs;
 
 namespace zl8::gui {
 
 // Palette ispirata al pannello dello Zoom L-8 (CustomWidgets.cpp).
 void applyL8Theme();
+
+// Fila di meter verticali a LED (picco con decadimento e peak hold, RMS,
+// indicatore di clip). Versione base della Fase 2; la grafica definitiva in
+// stile L-8 arriva in Fase 3/10.
+class LevelMeterBank : public Fl_Widget {
+public:
+    LevelMeterBank(int x, int y, int w, int h, const char* label = nullptr);
+
+    void setChannels(const std::vector<std::string>& names);
+    size_t channels() const { return ch_.size(); }
+    // Valori lineari letti dal motore; dt = secondi dall'ultimo aggiornamento.
+    void update(size_t ch, float peak, float rms, bool clip, float dt);
+    void draw() override;
+
+private:
+    void drawBars();
+    struct Ch {
+        std::string name;
+        float peakDb = -90, holdDb = -90, rmsDb = -90;
+        float holdTime = 0;
+        bool clip = false;
+    };
+    std::vector<Ch> ch_;
+};
 
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
@@ -32,20 +63,55 @@ Screen screenFromName(const std::string& name);
 
 class MainWindow : public Fl_Double_Window {
 public:
-    MainWindow(const AppConfig& cfg, const AppPaths& paths);
+    MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engine);
+    ~MainWindow() override;
 
     void showScreen(Screen s);
     void setStatus(const std::string& text);
+    // Avvia il motore con le impostazioni correnti e aggiorna la schermata.
+    void startEngine();
 
 private:
     Fl_Group* buildScreen(Screen s, int x, int y, int w, int h);
+    Fl_Group* buildSettings(int x, int y, int w, int h);
+    void refreshDevices();
+    void readSettingsControls();
+    void syncChannelLists();
+    void onTimer();
+    static void timerCb(void* self);
 
-    const AppConfig& cfg_;
+    AppConfig& cfg_;
     const AppPaths& paths_;
+    AudioEngine& engine_;
     Fl_Tabs* tabs_ = nullptr;
     Fl_Box* status_ = nullptr;
     std::string statusText_;
+    std::chrono::steady_clock::time_point statusHoldUntil_{};
     std::array<Fl_Group*, static_cast<size_t>(Screen::Count)> screens_{};
+
+    // Schermata SETTINGS (Fase 2)
+    Fl_Choice* api_ = nullptr;
+    Fl_Choice* inDev_ = nullptr;
+    Fl_Choice* outDev_ = nullptr;
+    Fl_Choice* rate_ = nullptr;
+    Fl_Choice* buffer_ = nullptr;
+    Fl_Check_Button* demo_ = nullptr;
+    Fl_Choice* toneOut_ = nullptr;
+    Fl_Light_Button* toneBtn_ = nullptr;
+    Fl_Choice* latOut_ = nullptr;
+    Fl_Choice* latIn_ = nullptr;
+    Fl_Button* latBtn_ = nullptr;
+    Fl_Box* latResult_ = nullptr;
+    Fl_Box* engineInfo_ = nullptr;
+    LevelMeterBank* inMeters_ = nullptr;
+    LevelMeterBank* outMeters_ = nullptr;
+    std::vector<std::string> apiNames_;
+    std::vector<unsigned> rates_, buffers_; // voci dei menu (standard + valore della configurazione)
+    std::vector<std::string> inNames_, outNames_;
+    std::string engineInfoText_, latText_;
+    unsigned meterIn_ = 0, meterOut_ = 0;
+    bool meterL8_ = false;
+    std::string meterDevice_;
 };
 
 } // namespace zl8::gui

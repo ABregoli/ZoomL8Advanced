@@ -9,7 +9,15 @@
 // Le classi delle fasi successive verranno dichiarate qui quando implementate.
 #pragma once
 
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -104,5 +112,222 @@ bool prepareAppPaths(const std::filesystem::path& root, const AppConfig& cfg,
 // Carica user.json se esiste, altrimenti default.json, altrimenti i valori
 // predefiniti interni. Non fallisce mai: gli avvisi spiegano cosa è successo.
 ConfigResult loadEffectiveConfig(const AppPaths& paths, AppConfig& out);
+
+// ===========================================================================
+// FASE 2 - Strutture real-time
+// ===========================================================================
+
+// Coda lock-free a singolo produttore / singolo consumatore. La memoria viene
+// allocata solo nel costruttore: push/pop sono sicuri nel callback audio.
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // padding voluto per alignas(64)
+#endif
+template <typename T>
+class SpscRing {
+public:
+    explicit SpscRing(size_t minCapacity) {
+        // Oltre metà dello spazio indirizzabile il raddoppio andrebbe in overflow.
+        if (minCapacity >= (std::numeric_limits<size_t>::max() >> 1))
+            throw std::length_error("SpscRing: capacità troppo grande");
+        size_t cap = 2;
+        while (cap < minCapacity + 1) cap <<= 1;
+        buf_ = std::make_unique<T[]>(cap);
+        mask_ = cap - 1;
+    }
+    size_t capacity() const { return mask_; }
+    size_t readAvailable() const {
+        return (head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_relaxed)) & mask_;
+    }
+    size_t writeAvailable() const { return capacity() - readAvailable(); }
+
+    // Scrive fino a n elementi; restituisce quanti ne ha scritti.
+    size_t push(const T* data, size_t n) {
+        const size_t h = head_.load(std::memory_order_relaxed);
+        const size_t t = tail_.load(std::memory_order_acquire);
+        const size_t free = mask_ - ((h - t) & mask_);
+        if (n > free) n = free;
+        for (size_t i = 0; i < n; ++i) buf_[(h + i) & mask_] = data[i];
+        head_.store((h + n) & mask_, std::memory_order_release);
+        return n;
+    }
+    // Legge fino a n elementi; restituisce quanti ne ha letti.
+    size_t pop(T* data, size_t n) {
+        const size_t t = tail_.load(std::memory_order_relaxed);
+        const size_t h = head_.load(std::memory_order_acquire);
+        const size_t avail = (h - t) & mask_;
+        if (n > avail) n = avail;
+        for (size_t i = 0; i < n; ++i) data[i] = buf_[(t + i) & mask_];
+        tail_.store((t + n) & mask_, std::memory_order_release);
+        return n;
+    }
+
+private:
+    std::unique_ptr<T[]> buf_;
+    size_t mask_ = 0;
+    alignas(64) std::atomic<size_t> head_{0};
+    alignas(64) std::atomic<size_t> tail_{0};
+};
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
+// ===========================================================================
+// FASE 2 - Dispositivi audio e Zoom L-8 (ZoomL8Device.cpp)
+// ===========================================================================
+struct AudioDeviceInfo {
+    unsigned id = 0;               // id RtAudio (può cambiare dopo una riconnessione)
+    std::string name;
+    unsigned inputs = 0;
+    unsigned outputs = 0;
+    std::vector<unsigned> sampleRates;
+    unsigned preferredSampleRate = 0;
+    bool defaultInput = false;
+    bool defaultOutput = false;
+    bool isZoomL8 = false;
+};
+
+class ZoomL8Device {
+public:
+    // Dati documentati nel manuale (da confermare con zl8_diag, ipotesi H4).
+    static constexpr unsigned kUsbInputs = 12;
+    static constexpr unsigned kUsbOutputs = 4;
+    static constexpr unsigned kUsbSampleRates[] = {44100, 48000};
+
+    // API audio compilate in questa build (nomi brevi RtAudio: "asio", "wasapi",
+    // "alsa", "pulse", "jack"...).
+    static std::vector<std::string> compiledApis();
+    // API scelta con "auto": ASIO se c'è, altrimenti la predefinita di RtAudio.
+    static std::string resolveApi(const std::string& api);
+    // Elenca i dispositivi di un'API. Non usare dal callback audio.
+    static std::vector<AudioDeviceInfo> listDevices(const std::string& api, std::string& error);
+
+    static bool looksLikeZoomL8(const std::string& deviceName);
+    // Primo dispositivo riconosciuto come L-8 con almeno 12 ingressi o, in
+    // mancanza, con almeno 1 ingresso.
+    static std::optional<AudioDeviceInfo> findZoomL8(const std::vector<AudioDeviceInfo>& devices);
+    // Cerca per nome esatto, poi per sottostringa. Vuoto = predefinito.
+    static std::optional<AudioDeviceInfo> findByName(const std::vector<AudioDeviceInfo>& devices,
+                                                     const std::string& name, bool wantInput);
+
+    // Nomi dei canali: per lo L-8 quelli del manuale, altrimenti "In N"/"Out N".
+    static std::string inputChannelName(unsigned index, bool zoomL8);
+    static std::string outputChannelName(unsigned index, bool zoomL8);
+};
+
+// ===========================================================================
+// FASE 2 - Motore audio (AudioEngine.cpp)
+// ===========================================================================
+enum class EngineState { Stopped, Running, Demo, Reconnecting, Error };
+const char* engineStateName(EngineState s);
+
+struct EngineStatus {
+    EngineState state = EngineState::Stopped;
+    std::string api;
+    std::string inputDevice;
+    std::string outputDevice;
+    bool zoomL8 = false;
+    unsigned sampleRate = 0;
+    unsigned bufferFrames = 0;
+    unsigned inputs = 0;
+    unsigned outputs = 0;
+    double streamLatencyMs = 0;     // dichiarata dal driver
+    uint64_t callbacks = 0;
+    uint64_t inputOverflows = 0;
+    uint64_t outputUnderflows = 0;
+    uint64_t reconnections = 0;
+    float dspLoad = 0;              // tempo di calcolo / durata del buffer (0..1+)
+    float limiterReductionDb = 0;   // riduzione massima recente del limiter
+    std::string message;            // ultimo errore o avviso
+};
+
+struct MeterReading {
+    float peak = 0;    // lineare, picco dall'ultima lettura (decadimento in GUI)
+    float rms = 0;     // lineare, finestra ~300 ms
+    bool clip = false; // memorizzato finché non viene azzerato
+};
+
+// Generatore delle sorgenti virtuali della modalità DEMO.
+class DemoSource {
+public:
+    void prepare(unsigned sampleRate, unsigned channels);
+    // Riempie 'channels' canali non interleaved (canale c a out + c*frames).
+    void render(float* out, unsigned channels, unsigned frames) noexcept;
+
+private:
+    unsigned sampleRate_ = 48000;
+    unsigned channels_ = 0;
+    uint64_t frame_ = 0;
+    uint32_t rng_ = 0x12345678u;
+    std::array<double, 32> phase_{};
+    std::array<std::array<float, 7>, 32> pink_{};
+};
+
+// Limiter di protezione sull'uscita: attacco istantaneo, rilascio 80 ms,
+// tetto -0,3 dBFS, più un clamp finale che garantisce |x| <= tetto.
+class OutputLimiter {
+public:
+    void prepare(unsigned sampleRate, float ceilingDb = -0.3f);
+    void process(float* const* channels, unsigned nChannels, unsigned frames) noexcept;
+    float lastReductionDb() const { return lastReductionDb_; }
+    float ceiling() const { return ceiling_; }
+
+private:
+    float ceiling_ = 0.966f;
+    float gain_ = 1.0f;
+    float releaseCoef_ = 0.999f;
+    float lastReductionDb_ = 0;
+};
+
+class AudioEngine {
+public:
+    static constexpr unsigned kMaxChannels = 32;
+
+    AudioEngine();
+    ~AudioEngine();
+    AudioEngine(const AudioEngine&) = delete;
+    AudioEngine& operator=(const AudioEngine&) = delete;
+
+    // Avvia in modalità DEMO o hardware secondo 'settings'. In hardware, se
+    // inputDevice è vuoto cerca lo L-8, poi il dispositivo predefinito.
+    bool start(const AudioSettings& settings, std::string& error);
+    void stop();
+    EngineStatus status() const;
+    bool isActive() const;
+
+    unsigned inputChannels() const { return nIn_.load(); }
+    unsigned outputChannels() const { return nOut_.load(); }
+    std::string inputChannelName(unsigned ch) const;
+    std::string outputChannelName(unsigned ch) const;
+
+    MeterReading readInputMeter(unsigned ch);   // azzera il picco letto
+    MeterReading readOutputMeter(unsigned ch);
+    void resetClips();
+
+    // Tono di prova su un'uscita (-1 = spento). Livello in dBFS.
+    void setTestTone(int outputChannel, float frequencyHz, float levelDb);
+    int testToneChannel() const { return toneChannel_.load(); }
+
+    // Misura di latenza andata/ritorno: invia un impulso sull'uscita e lo cerca
+    // sull'ingresso. Non bloccante: chiamare pollLatency() finché non è finita.
+    bool startLatencyMeasurement(unsigned outputChannel, unsigned inputChannel, std::string& error);
+    enum class LatencyState { Idle, Running, Done, TimedOut, TooNoisy };
+    LatencyState pollLatency(double& latencyMs, unsigned& latencyFrames);
+
+    // --- Nucleo di elaborazione (usato dal callback e dai test) -------------
+    // prepare() alloca; process() non alloca, non blocca e non fa I/O.
+    void prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn, unsigned nOut);
+    void process(const float* in, float* out, unsigned frames, bool inputOverflow,
+                 bool outputUnderflow) noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    std::atomic<unsigned> nIn_{0};
+    std::atomic<unsigned> nOut_{0};
+    std::atomic<int> toneChannel_{-1};
+
+    friend struct EngineCallbacks;
+};
 
 } // namespace zl8

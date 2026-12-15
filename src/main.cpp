@@ -3,6 +3,7 @@
 // Uso:
 //   ZoomL8Advanced                 avvia l'interfaccia grafica
 //   ZoomL8Advanced --demo          forza la modalità DEMO (sorgenti virtuali)
+//   ZoomL8Advanced --hardware      forza la modalità hardware (Zoom L-8 o altra interfaccia)
 //   ZoomL8Advanced --config FILE   usa un file di configurazione specifico
 //   ZoomL8Advanced --check         verifica configurazione e cartelle, poi esce
 //   ZoomL8Advanced --version
@@ -14,13 +15,17 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <vector>
 
 namespace fs = std::filesystem;
 
 int main(int argc, char** argv) {
     bool checkOnly = false;
     bool forceDemo = false;
+    bool forceHardware = false;
     fs::path configFile;
+    // Argomenti da passare a FLTK (-display, -geometry, -name, -scheme...).
+    std::vector<char*> fltkArgs{argv[0]};
 
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--version")) {
@@ -30,13 +35,31 @@ int main(int argc, char** argv) {
             checkOnly = true;
         } else if (!std::strcmp(argv[i], "--demo")) {
             forceDemo = true;
+        } else if (!std::strcmp(argv[i], "--hardware")) {
+            forceHardware = true;
         } else if (!std::strcmp(argv[i], "--config") && i + 1 < argc) {
             configFile = argv[++i];
         } else if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
-            std::cout << "Uso: ZoomL8Advanced [--demo] [--config FILE] [--check] [--version]\n";
+            std::cout << "Uso: ZoomL8Advanced [--demo | --hardware] [--config FILE] [--check] [--version]\n";
             return 0;
+        } else if (!std::strcmp(argv[i], "-demo") || !std::strcmp(argv[i], "-hardware") ||
+                   !std::strcmp(argv[i], "-config") || !std::strcmp(argv[i], "-check") ||
+                   !std::strcmp(argv[i], "-version") || !std::strcmp(argv[i], "-help")) {
+            // Opzione del programma scritta con un solo trattino: non la si passa a FLTK.
+            std::cerr << "Avviso: " << argv[i] << " ignorato, usa -" << argv[i] << "\n";
+            if (!std::strcmp(argv[i], "-config") && i + 1 < argc) ++i;
+        } else if (int j = i; argv[i][0] == '-' && argv[i][1] != '-' && Fl::arg(argc, argv, j) > 0) {
+            // Opzione FLTK/X11 riconosciuta da FLTK stesso: si passano solo gli
+            // argomenti che consuma (il valore solo per le opzioni che ne hanno uno).
+            for (; i < j; ++i) fltkArgs.push_back(argv[i]);
+            --i;
+        } else {
+            std::cerr << "Avviso: argomento sconosciuto ignorato: " << argv[i] << "\n";
         }
-        // Gli altri argomenti (es. -display di X11) restano a FLTK.
+    }
+    if (forceDemo && forceHardware) {
+        std::cerr << "Errore: --demo e --hardware sono alternativi, usane uno solo\n";
+        return 2;
     }
 
     // 1. Cartella dati e configurazione.
@@ -60,6 +83,7 @@ int main(int argc, char** argv) {
     }
     for (const auto& w : res.warnings) std::cerr << "Avviso: " << w << "\n";
     if (forceDemo) cfg.audio.demoMode = true;
+    if (forceHardware) cfg.audio.demoMode = false;
 
     // Le cartelle possono essere state personalizzate nella configurazione.
     if (!zl8::prepareAppPaths(root, cfg, paths, err)) {
@@ -78,10 +102,16 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    // 2. Interfaccia grafica.
+    // 2. Motore audio (indipendente dalla GUI) e interfaccia grafica.
+    zl8::AudioEngine engine;
     zl8::gui::applyL8Theme();
     Fl::visual(FL_DOUBLE | FL_INDEX);
-    auto* win = new zl8::gui::MainWindow(cfg, paths);
-    win->show(argc, argv);
-    return Fl::run();
+    auto* win = new zl8::gui::MainWindow(cfg, paths, engine);
+    // FLTK interpreta le sue opzioni standard (es. -display, -geometry).
+    win->show(static_cast<int>(fltkArgs.size()), fltkArgs.data());
+    win->startEngine(); // DEMO o hardware secondo la configurazione
+    const int rc = Fl::run();
+    delete win;   // ferma il timer della GUI prima del motore
+    engine.stop();
+    return rc;
 }

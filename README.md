@@ -5,11 +5,12 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Stato attuale: Fase 1 completata** (struttura, build multipiattaforma,
-> configurazione JSON versionata, finestra principale con le 11 schermate).
-> Nessuna funzione audio è ancora attiva: ogni schermata indica in quale fase
-> diventerà operativa. Piano completo e limiti hardware in
-> [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
+> **Stato attuale: Fase 2 completata** (motore audio RtAudio, riconoscimento
+> dello Zoom L-8, modalità DEMO, meter, tono di prova, misura di latenza,
+> riconnessione automatica, schermata SETTINGS, strumento diagnostico
+> `zl8_diag`). Mixer, monitor, EQ e le altre schermate arrivano nelle fasi
+> successive: ogni schermata non ancora pronta lo dice esplicitamente.
+> Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
 
 ## Requisiti
 
@@ -19,18 +20,30 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 | CMake | ≥ 3.24 (incluso in VS 2022) | ≥ 3.24 |
 | Altro | Git (per scaricare le dipendenze) | Git, Ninja, pacchetti di sviluppo X11 (vedi sotto) |
 
-Le dipendenze della Fase 1 (FLTK 1.4.5 e nlohmann/json 3.12) vengono scaricate
-e compilate automaticamente da CMake al primo avvio (serve connessione Internet).
+Le dipendenze (FLTK 1.4.5, nlohmann/json 3.12, RtAudio 6.0.1) vengono
+scaricate e compilate automaticamente da CMake al primo avvio (serve connessione
+Internet). Su Windows RtAudio viene compilato con **ASIO** e **WASAPI**; su
+Linux con **ALSA** e, se i pacchetti di sviluppo sono presenti, **PulseAudio**
+e **JACK** (con PipeWire funzionano tramite i suoi livelli di compatibilità).
+
+Su Windows serve il driver "ZOOM L-8 Driver" dal sito Zoom: senza driver lo
+L-8 non compare tra i dispositivi ASIO.
 
 Pacchetti Linux (Debian/Ubuntu):
 
 ```bash
 sudo apt install build-essential cmake ninja-build git \
   libx11-dev libxext-dev libxft-dev libxinerama-dev libxcursor-dev \
-  libxfixes-dev libxrender-dev libfontconfig1-dev
+  libxfixes-dev libxrender-dev libfontconfig1-dev \
+  libasound2-dev libpulse-dev libjack-jackd2-dev
 ```
 
 ## Compilazione
+
+> Usa sempre i preset: i file generati finiscono in `build/` e non si
+> mescolano con il codice. Se hai già compilato nella cartella dei sorgenti,
+> puoi cancellare i file generati (`CMakeCache.txt`, `CMakeFiles/`, `_deps/`,
+> `*.vcxproj`, `*.sln`, `x64/`, `Debug/`...): sono comunque esclusi da git.
 
 **Visual Studio 2022:** *File → Apri → Cartella* e selezionare `ZoomL8Advanced`.
 VS legge `CMakePresets.json`: scegliere la configurazione
@@ -50,6 +63,7 @@ ctest --preset windows-release           # oppure: linux-release
 ```
 ZoomL8Advanced                 interfaccia grafica
 ZoomL8Advanced --demo          forza la modalità DEMO (nessun mixer collegato)
+ZoomL8Advanced --hardware      forza la modalità hardware (Zoom L-8 o altra interfaccia)
 ZoomL8Advanced --config FILE   usa un file di configurazione specifico
 ZoomL8Advanced --check         verifica configurazione e cartelle, poi esce
 ZoomL8Advanced --version
@@ -60,6 +74,34 @@ All'avvio il programma cerca `config/default.json` accanto all'eseguibile
 `config/user.json`, che ha la precedenza; un file corrotto viene ignorato con
 un avviso e si ripiega su `default.json`. Le cartelle `Profiles/`, `Setlists/`
 e `Recordings/` vengono create se mancano.
+
+Al primo avvio la configurazione è in modalità DEMO: 12 ingressi virtuali con
+la stessa disposizione dello L-8 e un loopback virtuale delle uscite. Per usare
+il mixer apri **SETTINGS**, togli la spunta DEMO, scegli l'API (o lascia
+`auto`, che cerca lo L-8), premi **Avvia** e poi **Salva**.
+
+## Diagnostica dello Zoom L-8 (`zl8_diag`)
+
+Lo strumento verifica sul mixer reale le ipotesi del piano (canali, frequenze,
+latenza, driver) e scrive `zl8_diag_report.json`.
+
+```
+zl8_diag --list                         elenca API e dispositivi
+zl8_diag                                diagnosi completa (10 s di misura livelli)
+zl8_diag --api asio --rate 48000 --buffer 128 --latency 1 1
+zl8_diag --demo                         prova senza mixer
+```
+
+Procedura consigliata con lo L-8 collegato (in modalità Audio I/F "PC/Mac" su
+Windows, "iOS" su Linux):
+1. `zl8_diag --list` e controlla che il dispositivo sia marcato `<-- Zoom L-8`.
+2. Avvia `zl8_diag --seconds 30` e, durante la misura, manda un segnale a un
+   ingresso alla volta (CH1, CH2, ...): la tabella finale mostra su quale
+   canale USB arriva ciascuno.
+3. Sul mixer imposta INPUT SEL del canale 7 su USB, alza i fader di CH7 e
+   MASTER, abbassa gli altri canali, poi `zl8_diag --latency 1 1`
+   (impulso su USB1, ascolto su MASTER L).
+4. Ripeti a 44100 Hz (`--rate 44100`) e con buffer diversi.
 
 ## Struttura
 
@@ -75,10 +117,11 @@ ZoomL8Advanced/
 ├── src/
 │   ├── main.cpp            avvio, argomenti, caricamento configurazione
 │   ├── MixerModel.cpp      configurazione JSON, cartelle; poi mixer/profili/scene
-│   ├── AudioEngine.cpp     (Fase 2) motore audio
+│   ├── AudioEngine.cpp     motore audio, DEMO, meter, limiter, latenza
 │   ├── DSPProcessor.cpp    (Fase 4-6) FFT, EQ, anti-Larsen
 │   ├── RecordingEngine.cpp (Fase 7) registrazione
-│   ├── ZoomL8Device.cpp    (Fase 2) rilevamento e gestione L-8
+│   ├── ZoomL8Device.cpp    dispositivi audio, riconoscimento L-8, nomi canali
+│   ├── DiagTool.cpp        strumento diagnostico zl8_diag
 │   ├── MainWindow.cpp      finestra e schermate
 │   └── CustomWidgets.cpp   tema e controlli stile L-8
 ├── tests/test_main.cpp     test funzionali (CTest)
@@ -88,4 +131,5 @@ ZoomL8Advanced/
 
 Rispetto alla struttura indicata nelle specifiche sono stati aggiunti solo
 `include/GuiApp.h` (per tenere il motore audio indipendente dalla GUI),
-`tests/`, `docs/` e `CMakePresets.json`.
+`src/DiagTool.cpp` (strumento diagnostico separato dall'app), `tests/`,
+`docs/` e `CMakePresets.json`.

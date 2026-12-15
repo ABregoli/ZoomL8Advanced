@@ -3,14 +3,79 @@
 // processo esce con codice != 0 se almeno un controllo fallisce (CTest).
 //
 // Fase 1: configurazione JSON, versioni, correzione valori, cartelle dati.
+// Fase 2: ring buffer lock-free, riconoscimento L-8, limiter, meter, tono di
+//         prova, misura di latenza, assenza di allocazioni nel callback,
+//         motore in modalità DEMO.
 #include "AudioApp.h"
 
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
+#include <new>
+#include <stdexcept>
+#include <thread>
+#include <vector>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 
 namespace fs = std::filesystem;
+
+// --- Conteggio delle allocazioni (per verificare il callback real-time) ----
+static std::atomic<bool> g_countAllocs{false};
+static std::atomic<long> g_allocs{0};
+
+// Sostituisce tutte le forme di new/delete (semplici, array, allineate) in
+// modo coerente, così anche gli strumenti come AddressSanitizer non segnalano
+// accoppiamenti errati.
+static void* countedAlloc(std::size_t n, std::size_t align) {
+    if (g_countAllocs.load(std::memory_order_relaxed)) g_allocs.fetch_add(1);
+    if (n == 0) n = 1;
+    void* p = nullptr;
+    if (align <= alignof(std::max_align_t)) {
+        p = std::malloc(n);
+    } else {
+#if defined(_MSC_VER)
+        p = _aligned_malloc(n, align);
+#else
+        n = (n + align - 1) / align * align;
+        p = std::aligned_alloc(align, n);
+#endif
+    }
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+static void countedFree(void* p, std::size_t align) noexcept {
+#if defined(_MSC_VER)
+    if (align > alignof(std::max_align_t)) { _aligned_free(p); return; }
+#else
+    (void)align;
+#endif
+    std::free(p);
+}
+void* operator new(std::size_t n) { return countedAlloc(n, 0); }
+void* operator new[](std::size_t n) { return countedAlloc(n, 0); }
+void* operator new(std::size_t n, std::align_val_t a) { return countedAlloc(n, static_cast<std::size_t>(a)); }
+void* operator new[](std::size_t n, std::align_val_t a) { return countedAlloc(n, static_cast<std::size_t>(a)); }
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
+    try { return countedAlloc(n, 0); } catch (...) { return nullptr; }
+}
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
+    try { return countedAlloc(n, 0); } catch (...) { return nullptr; }
+}
+void operator delete(void* p, const std::nothrow_t&) noexcept { countedFree(p, 0); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { countedFree(p, 0); }
+void operator delete(void* p) noexcept { countedFree(p, 0); }
+void operator delete[](void* p) noexcept { countedFree(p, 0); }
+void operator delete(void* p, std::size_t) noexcept { countedFree(p, 0); }
+void operator delete[](void* p, std::size_t) noexcept { countedFree(p, 0); }
+void operator delete(void* p, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
+void operator delete[](void* p, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
+void operator delete(void* p, std::size_t, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
+void operator delete[](void* p, std::size_t, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
 
 static int g_failures = 0;
 static int g_checks = 0;
@@ -135,6 +200,345 @@ static void testFilesAndPaths() {
     fs::remove_all(tmp, ec);
 }
 
+
+// =========================== FASE 2 ======================================
+
+static void testSpscRing() {
+    bool threw = false;
+    try {
+        zl8::SpscRing<char> huge(static_cast<size_t>(-1));
+    } catch (const std::length_error&) {
+        threw = true;
+    }
+    CHECK(threw); // capacità impossibile: errore, non un ciclo infinito
+    zl8::SpscRing<int> r(5);
+    CHECK(r.capacity() >= 5);
+    int in[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    CHECK(r.push(in, 3) == 3);
+    int out[8] = {};
+    CHECK(r.pop(out, 2) == 2);
+    CHECK(out[0] == 1 && out[1] == 2);
+    // Riempimento oltre il limite e avvolgimento.
+    const size_t pushed = r.push(in, 8);
+    CHECK(pushed == r.capacity() - 1);
+    CHECK(r.writeAvailable() == 0);
+    CHECK(r.pop(out, 8) == pushed + 1);
+    CHECK(out[0] == 3 && out[1] == 1);
+
+    // Produttore e consumatore su thread diversi: ordine preservato.
+    zl8::SpscRing<int> q(1024);
+    constexpr int N = 200000;
+    std::thread prod([&] {
+        int v = 0;
+        while (v < N) {
+            int chunk[64];
+            int k = 0;
+            for (; k < 64 && v + k < N; ++k) chunk[k] = v + k;
+            v += static_cast<int>(q.push(chunk, static_cast<size_t>(k)));
+        }
+    });
+    int expected = 0;
+    bool ordered = true;
+    while (expected < N) {
+        int buf[100];
+        const size_t n = q.pop(buf, 100);
+        for (size_t i = 0; i < n; ++i) {
+            if (buf[i] != expected) ordered = false; // nessun corto circuito: expected avanza sempre
+            ++expected;
+        }
+    }
+    prod.join();
+    CHECK(ordered);
+}
+
+static void testDeviceRecognition() {
+    using D = zl8::ZoomL8Device;
+    CHECK(D::looksLikeZoomL8("ZOOM L-8"));
+    CHECK(D::looksLikeZoomL8("ZOOM L-8 ASIO Driver"));
+    CHECK(D::looksLikeZoomL8("LiveTrak L-8: USB Audio (hw:2,0)"));
+    CHECK(D::looksLikeZoomL8("Zoom L8"));
+    CHECK(!D::looksLikeZoomL8("Focusrite USB ASIO"));
+    CHECK(!D::looksLikeZoomL8("ZOOM H6"));
+    CHECK(!D::looksLikeZoomL8("Realtek High Definition Audio"));
+    CHECK(!D::looksLikeZoomL8("Vol-8 Mixer"));            // "l-8" dentro un'altra parola
+    CHECK(!D::looksLikeZoomL8("ZOOM L-80"));
+    CHECK(!D::looksLikeZoomL8("Model L8"));               // "L8" senza Zoom/LiveTrak
+    CHECK(D::looksLikeZoomL8("Ingresso (L-8)"));
+
+    std::vector<zl8::AudioDeviceInfo> devs(3);
+    devs[0].name = "Realtek"; devs[0].inputs = 2; devs[0].outputs = 2; devs[0].defaultInput = true; devs[0].defaultOutput = true;
+    devs[1].name = "ZOOM L-8"; devs[1].inputs = 12; devs[1].outputs = 4; devs[1].isZoomL8 = true;
+    devs[2].name = "Solo uscita"; devs[2].outputs = 8;
+    auto l8 = D::findZoomL8(devs);
+    CHECK(l8 && l8->name == "ZOOM L-8");
+    auto def = D::findByName(devs, "", true);
+    CHECK(def && def->name == "Realtek");
+    auto part = D::findByName(devs, "zoom", true);
+    CHECK(part && part->name == "ZOOM L-8");
+    CHECK(!D::findByName(devs, "Solo uscita", true));     // nessun ingresso
+    CHECK(D::findByName(devs, "Solo uscita", false).has_value());
+    {
+        // Ricerca parziale per parola intera: "L-8" non trova "USB L-80 Interface".
+        std::vector<zl8::AudioDeviceInfo> d2(2);
+        d2[0].name = "USB L-80 Interface"; d2[0].inputs = 2; d2[0].outputs = 2;
+        d2[1].name = "ZOOM L-8 ASIO"; d2[1].inputs = 12; d2[1].outputs = 4;
+        auto f = D::findByName(d2, "L-8", true);
+        CHECK(f && f->name == "ZOOM L-8 ASIO");
+        CHECK(!D::findByName(d2, "L-", true));
+    }
+    devs[1].isZoomL8 = false;
+    CHECK(!D::findZoomL8(devs));
+
+    CHECK(D::inputChannelName(0, true) == "MASTER L");
+    CHECK(D::inputChannelName(2, true) == "CH1");
+    CHECK(D::inputChannelName(11, true) == "CH8 R");
+    CHECK(D::inputChannelName(12, true) == "In 13");
+    CHECK(D::inputChannelName(0, false) == "In 1");
+    CHECK(D::outputChannelName(0, true) == "USB1 > CH7 L");
+    CHECK(D::outputChannelName(3, false) == "Out 4");
+    CHECK(!D::compiledApis().empty());
+}
+
+static void testLimiter() {
+    zl8::OutputLimiter lim;
+    lim.prepare(48000, -0.3f);
+    const float ceiling = std::pow(10.0f, -0.3f / 20.0f);
+    std::vector<float> a(4800), b(4800);
+    for (size_t i = 0; i < a.size(); ++i) {
+        a[i] = 4.0f * std::sin(0.05f * static_cast<float>(i));
+        b[i] = (i == 100) ? 1e9f : 0.1f;
+    }
+    b[200] = std::nanf("");
+    float* ch[2] = {a.data(), b.data()};
+    lim.process(ch, 2, 4800);
+    bool within = true;
+    for (size_t i = 0; i < a.size(); ++i)
+        within = within && std::fabs(a[i]) <= ceiling + 1e-6f && std::fabs(b[i]) <= ceiling + 1e-6f && b[i] == b[i];
+    CHECK(within);
+    CHECK(lim.lastReductionDb() < -6.0f);
+
+    // Segnale sotto il tetto: invariato (dopo il rilascio completo).
+    zl8::OutputLimiter quiet;
+    quiet.prepare(48000);
+    std::vector<float> q(480, 0.5f);
+    float* qp[1] = {q.data()};
+    quiet.process(qp, 1, 480);
+    CHECK(std::fabs(q[479] - 0.5f) < 1e-6f);
+}
+
+// Esegue il motore offline con un loopback a ritardo noto (uscita 0 -> ingresso 0).
+struct OfflineRig {
+    zl8::AudioEngine e;
+    unsigned nIn = 12, nOut = 4, frames = 256;
+    std::vector<float> in, out, delayLine;
+    size_t delay = 0, pos = 0;
+    OfflineRig(size_t loopDelay) : delay(loopDelay) {
+        e.prepare(48000, 4096, nIn, nOut);
+        in.assign(nIn * frames, 0.0f);
+        out.assign(nOut * frames, 0.0f);
+        delayLine.assign(loopDelay + 1, 0.0f);
+    }
+    // sig(ch, frameIndex) genera l'ingresso; l'uscita 0 rientra su in 0 con ritardo.
+    template <typename F>
+    void run(unsigned blocks, F sig) {
+        for (unsigned b = 0; b < blocks; ++b) {
+            for (unsigned c = 0; c < nIn; ++c)
+                for (unsigned i = 0; i < frames; ++i) in[c * frames + i] = sig(c, pos + i);
+            if (delay) {
+                // Il ritardo è applicato campione per campione al blocco
+                // precedente: inserisce l'uscita già prodotta nella linea.
+                for (unsigned i = 0; i < frames; ++i) {
+                    const size_t idx = (pos + i) % delayLine.size();
+                    in[i] += delayLine[idx];
+                }
+            }
+            e.process(in.data(), out.data(), frames, false, false);
+            if (delay) {
+                for (unsigned i = 0; i < frames; ++i) {
+                    const size_t idx = (pos + i + delay) % delayLine.size();
+                    delayLine[idx] = out[i];
+                }
+            }
+            pos += frames;
+        }
+    }
+};
+
+static void testMetersAndTone() {
+    OfflineRig rig(0);
+    const double w = 6.283185307179586 * 1000.0 / 48000.0;
+    rig.run(200, [&](unsigned c, size_t n) { return c == 2 ? 0.5f * static_cast<float>(std::sin(w * n)) : 0.0f; });
+    auto m = rig.e.readInputMeter(2);
+    CHECK(std::fabs(m.peak - 0.5f) < 0.01f);
+    CHECK(std::fabs(m.rms - 0.35355f) < 0.01f);
+    CHECK(!m.clip);
+    CHECK(rig.e.readInputMeter(3).peak == 0.0f);
+    CHECK(rig.e.readInputMeter(2).peak == 0.0f); // il picco si azzera alla lettura
+
+    rig.run(2, [&](unsigned c, size_t) { return c == 5 ? 1.0f : 0.0f; });
+    CHECK(rig.e.readInputMeter(5).clip);
+    rig.e.resetClips();
+    CHECK(!rig.e.readInputMeter(5).clip);
+
+    rig.e.setTestTone(1, 1000.0f, -20.0f);
+    rig.run(200, [](unsigned, size_t) { return 0.0f; });
+    auto o = rig.e.readOutputMeter(1);
+    CHECK(std::fabs(o.peak - 0.1f) < 0.005f);
+    CHECK(std::fabs(o.rms - 0.0707f) < 0.004f);
+    CHECK(rig.e.readOutputMeter(0).peak == 0.0f);
+    rig.e.setTestTone(-1, 1000.0f, -20.0f);
+}
+
+static void testLatencyMeasurement() {
+    // Loopback offline con ritardo noto: la misura deve restituirlo esatto.
+    for (size_t delay : {256u, 300u, 1000u, 4000u}) {
+        OfflineRig rig(delay);
+        std::string err;
+        CHECK(rig.e.startLatencyMeasurement(0, 0, err));
+        double ms = 0;
+        unsigned frames = 0;
+        auto ls = zl8::AudioEngine::LatencyState::Running;
+        for (int b = 0; b < 400 && ls == zl8::AudioEngine::LatencyState::Running; ++b) {
+            rig.run(1, [](unsigned c, size_t n) { return c == 3 ? 0.3f * static_cast<float>(std::sin(0.02 * n)) : 0.0f; });
+            ls = rig.e.pollLatency(ms, frames);
+        }
+        CHECK(ls == zl8::AudioEngine::LatencyState::Done);
+        CHECK(frames == delay);
+        CHECK(std::fabs(ms - 1000.0 * delay / 48000.0) < 1e-6);
+    }
+    // Seconda misura avviata subito dopo la lettura del risultato, senza callback
+    // in mezzo: deve rifare la fase del rumore e durare quanto la prima.
+    {
+        OfflineRig rig(300);
+        std::string err;
+        int buffers[2] = {0, 0};
+        unsigned got[2] = {0, 0};
+        for (int k = 0; k < 2; ++k) {
+            CHECK(rig.e.startLatencyMeasurement(0, 0, err));
+            double ms = 0;
+            auto ls = zl8::AudioEngine::LatencyState::Running;
+            while (buffers[k] < 400 && ls == zl8::AudioEngine::LatencyState::Running) {
+                rig.run(1, [](unsigned, size_t) { return 0.0f; });
+                ++buffers[k];
+                ls = rig.e.pollLatency(ms, got[k]);
+            }
+            CHECK(ls == zl8::AudioEngine::LatencyState::Done);
+        }
+        CHECK(got[0] == 300 && got[1] == 300);
+        CHECK(std::abs(buffers[0] - buffers[1]) <= 1);
+    }
+    // Ingresso rumoroso durante la misura del rumore: TooNoisy, mai un timeout.
+    {
+        OfflineRig noisy(300);
+        std::string e;
+        CHECK(noisy.e.startLatencyMeasurement(0, 4, e));
+        double lms = 0;
+        unsigned lfr = 0;
+        auto st = zl8::AudioEngine::LatencyState::Running;
+        for (int b = 0; b < 100 && st == zl8::AudioEngine::LatencyState::Running; ++b) {
+            noisy.run(1, [](unsigned c, size_t n) { return c == 4 ? 0.9f * static_cast<float>(std::sin(0.05 * n)) : 0.0f; });
+            st = noisy.e.pollLatency(lms, lfr);
+        }
+        CHECK(st == zl8::AudioEngine::LatencyState::TooNoisy);
+    }
+    // Nessun ritorno: timeout.
+    OfflineRig rig(0);
+    std::string err;
+    CHECK(rig.e.startLatencyMeasurement(0, 0, err));
+    CHECK(!rig.e.startLatencyMeasurement(0, 0, err)); // già in corso
+    double ms = 0;
+    unsigned frames = 0;
+    auto ls = zl8::AudioEngine::LatencyState::Running;
+    for (int b = 0; b < 600 && ls == zl8::AudioEngine::LatencyState::Running; ++b) {
+        rig.run(1, [](unsigned, size_t) { return 0.0f; });
+        ls = rig.e.pollLatency(ms, frames);
+    }
+    CHECK(ls == zl8::AudioEngine::LatencyState::TimedOut);
+    CHECK(!rig.e.startLatencyMeasurement(9, 0, err)); // uscita inesistente
+    {
+        // Avvio hardware fallito (dispositivo inesistente): nessuna misura accettata.
+        zl8::AudioEngine hw;
+        hw.prepare(48000, 512, 2, 2); // canali rimasti da una preparazione precedente
+        zl8::AudioSettings hs;
+        hs.demoMode = false;
+        hs.api = "auto";
+        hs.inputDevice = hs.outputDevice = "ZL8-dispositivo-inesistente-xyz";
+        std::string herr;
+        CHECK(!hw.start(hs, herr));
+        CHECK(!hw.startLatencyMeasurement(0, 0, herr));
+    }
+}
+
+// Accesso alla misura senza stream: un motore DEMO reale.
+static void testDemoEngine() {
+    {
+        // Frequenza o buffer impossibili: rifiutati senza far partire la DEMO.
+        zl8::AudioEngine bad;
+        zl8::AudioSettings b;
+        std::string berr;
+        b.sampleRate = 0;
+        CHECK(!bad.start(b, berr) && !berr.empty() && !bad.isActive());
+        b.sampleRate = 48000;
+        b.bufferFrames = 30000;
+        CHECK(!bad.start(b, berr) && !bad.isActive());
+        b.bufferFrames = 0;
+        CHECK(!bad.start(b, berr));
+    }
+    zl8::AudioEngine e;
+    zl8::AudioSettings s;
+    s.demoMode = true;
+    s.bufferFrames = 128;
+    std::string err;
+    CHECK(e.start(s, err));
+    CHECK(e.isActive());
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    auto st = e.status();
+    CHECK(st.state == zl8::EngineState::Demo);
+    CHECK(st.inputs == 12 && st.outputs == 4);
+    CHECK(st.callbacks > 20);
+    CHECK(e.inputChannelName(0) == "MASTER L");
+    CHECK(e.readInputMeter(2).peak > 0.01f);
+
+    // Latenza con il loopback virtuale della DEMO: esattamente 1 buffer.
+    CHECK(e.startLatencyMeasurement(0, 0, err));
+    double ms = 0;
+    unsigned frames = 0;
+    auto ls = zl8::AudioEngine::LatencyState::Running;
+    for (int i = 0; i < 300 && ls == zl8::AudioEngine::LatencyState::Running; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ls = e.pollLatency(ms, frames);
+    }
+    CHECK(ls == zl8::AudioEngine::LatencyState::Done);
+    CHECK(frames == 128);
+
+    // Ingresso troppo rumoroso (CH1 della DEMO è una sinusoide forte).
+    CHECK(e.startLatencyMeasurement(0, 2, err));
+    ls = zl8::AudioEngine::LatencyState::Running;
+    for (int i = 0; i < 300 && ls == zl8::AudioEngine::LatencyState::Running; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ls = e.pollLatency(ms, frames);
+    }
+    CHECK(ls == zl8::AudioEngine::LatencyState::TooNoisy);
+
+    e.stop();
+    CHECK(e.status().state == zl8::EngineState::Stopped);
+    CHECK(!e.isActive());
+    // Riavvio dopo stop.
+    CHECK(e.start(s, err));
+    e.stop();
+}
+
+static void testNoAllocationInProcess() {
+    OfflineRig rig(0);
+    rig.e.setTestTone(0, 440.0f, -12.0f);
+    rig.run(2, [](unsigned, size_t) { return 0.1f; }); // riscaldamento
+    g_allocs = 0;
+    g_countAllocs = true;
+    rig.run(500, [](unsigned c, size_t n) { return 0.2f * static_cast<float>(std::sin(0.01 * n * (c + 1))); });
+    g_countAllocs = false;
+    CHECK(g_allocs.load() == 0);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
         zl8::AppConfig cfg;
@@ -151,6 +555,13 @@ int main(int argc, char** argv) {
     testVersioning();
     testSanitize();
     testFilesAndPaths();
+    testSpscRing();
+    testDeviceRecognition();
+    testLimiter();
+    testMetersAndTone();
+    testLatencyMeasurement();
+    testDemoEngine();
+    testNoAllocationInProcess();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;
