@@ -28,15 +28,15 @@ if [ "$DEPS" = 1 ]; then
     sudo apt-get install -y build-essential cmake ninja-build git pkg-config curl \
       libasound2-dev libpulse-dev libjack-jackd2-dev \
       libx11-dev libxext-dev libxft-dev libxinerama-dev libxcursor-dev libxrender-dev \
-      libxfixes-dev libfontconfig1-dev
+      libxfixes-dev libfontconfig1-dev fonts-liberation
   elif command -v dnf >/dev/null; then
     sudo dnf install -y gcc-c++ cmake ninja-build git pkgconf curl \
       alsa-lib-devel pulseaudio-libs-devel pipewire-jack-audio-connection-kit-devel \
       libX11-devel libXext-devel libXft-devel libXinerama-devel libXcursor-devel libXrender-devel \
-      libXfixes-devel fontconfig-devel
+      libXfixes-devel fontconfig-devel liberation-sans-fonts liberation-mono-fonts
   elif command -v pacman >/dev/null; then
     sudo pacman -S --needed --noconfirm base-devel cmake ninja git pkgconf curl \
-      alsa-lib libpulse jack2 libx11 libxext libxft libxinerama libxcursor libxrender libxfixes fontconfig
+      alsa-lib libpulse jack2 libx11 libxext libxft libxinerama libxcursor libxrender libxfixes fontconfig ttf-liberation
   else
     echo "Gestore di pacchetti non riconosciuto: installa a mano le dipendenze (vedi README)." >&2
   fi

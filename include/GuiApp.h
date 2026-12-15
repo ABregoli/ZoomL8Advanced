@@ -213,7 +213,9 @@ public:
     float yToDb(float py) const;
 
 protected:
+    bool levelScale_ = true;  // scala dB dell'analizzatore nel margine sinistro
     virtual void drawOverlay() {}
+    virtual void drawScale() {}  // scala propria nel margine (se levelScale_ è false)
     void drawProbe();
     bool probeAt(int mx, int my) const;     // dentro l'area del grafico
     int probeX_ = -1, probeY_ = -1;         // puntatore (-1 = fuori)
@@ -247,6 +249,7 @@ public:
     int handle(int event) override;
 
 protected:
+    void drawScale() override;
     void drawOverlay() override;
 
 private:
@@ -327,7 +330,10 @@ Screen screenFromName(const std::string& name);
 
 class MainWindow : public Fl_Double_Window {
 public:
-    MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engine);
+    // width/height > 0: dimensione con cui costruire le schermate (quella reale
+    // della finestra). Le schermate costruite più grandi e poi rimpicciolite
+    // avevano testi sovrapposti e grafici schiacciati.
+    MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engine, int width = 0, int height = 0);
     ~MainWindow() override;
 
     void showScreen(Screen s);

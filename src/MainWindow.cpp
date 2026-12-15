@@ -141,8 +141,8 @@ Screen screenFromName(const std::string& name) {
     return Screen::Mixer;
 }
 
-MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engine)
-    : Fl_Double_Window(cfg.ui.width, cfg.ui.height, "ZOOM L-8 ADVANCED"), cfg_(cfg), paths_(paths), engine_(engine) {
+MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engine, int width, int height)
+    : Fl_Double_Window(width > 0 ? width : cfg.ui.width, height > 0 ? height : cfg.ui.height, "ZOOM L-8 ADVANCED"), cfg_(cfg), paths_(paths), engine_(engine) {
     const int W = w();
     const int H = h();
 
@@ -299,7 +299,15 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     // elenchi, valori e callback.
     // Creato già all'altezza finale (un resize successivo scalerebbe i controlli).
     const int panelH = std::max(714, h - 20);
-    auto* ui = new SettingsPanelUI(lx, y, lw, panelH);  // si aggiunge da solo a g
+    // Su schermi bassi la colonna non ci sta: scorre in verticale invece di
+    // finire sotto la barra di stato.
+    Fl_Scroll* leftScroll = nullptr;
+    if (panelH > h - 4) {
+        leftScroll = new Fl_Scroll(lx, y, lw + 20, h);
+        leftScroll->type(Fl_Scroll::VERTICAL);
+        leftScroll->box(FL_NO_BOX);
+    }
+    auto* ui = new SettingsPanelUI(lx, y, lw, panelH);  // si aggiunge da solo a g (o allo scroll)
     api_ = ui->api;
     inDev_ = ui->inDev;
     outDev_ = ui->outDev;
@@ -315,6 +323,7 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     engineInfo_ = ui->engineInfo;
     engineInfo_->size(lw, y + panelH - engineInfo_->y());
     ui->init_sizes();
+    if (leftScroll) leftScroll->end();
     for (unsigned r : kRates) rate_->add((std::to_string(r) + " Hz").c_str());
     for (unsigned b : kBuffers) buffer_->add(std::to_string(b).c_str());
     api_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshDevices(); }, this);
@@ -363,19 +372,21 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
 
     // Meter a destra: ingressi sopra, uscite sotto.
     const int mx = lx + lw + 40, mw = x + w - mx - 30;
-    sectionTitle(mx, y + 20, mw, "INGRESSI");
+    sectionTitle(mx, y + 20, mw - 150, "INGRESSI");
+    // Sulla riga del titolo INGRESSI, allineato a destra: resta visibile anche a 1024 px.
+    auto* resetClip = new Fl_Button(mx + mw - 140, y + 16, 140, 30, "Azzera CLIP");
+    resetClip->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->engine_.resetClips(); }, this);
     const int inH = (h - 120) * 2 / 3;
     inMeters_ = new LevelMeterBank(mx, y + 50, mw, inH);
-    sectionTitle(mx, y + 60 + inH, mw - 150, "USCITE (dopo il limiter di protezione, tetto -0,3 dBFS)");
-    outMeters_ = new LevelMeterBank(mx, y + 90 + inH, std::min(mw, 420), h - inH - 110);
+    // Meter delle uscite a sinistra, aggiornamenti a destra: il pannello degli
+    // aggiornamenti ha bisogno di circa 430 px, i meter si stringono (fino a 330 px).
+    const int outW = std::clamp(mw - 400, 330, 420);
+    sectionTitle(mx, y + 60 + inH, outW, outW >= 400 ? "USCITE (dopo il limiter, tetto -0,3 dBFS)" : "USCITE (limiter -0,3 dBFS)");
+    outMeters_ = new LevelMeterBank(mx, y + 90 + inH, outW, h - inH - 110);
     {
-        const int ux = mx + std::min(mw, 420) + 20;
+        const int ux = mx + outW + 20;
         buildUpdatePanel(ux, y + 90 + inH, std::max(260, mx + mw - ux), h - inH - 110);
     }
-
-    // Sulla riga del titolo, allineato a destra: resta visibile anche a 1024 px.
-    auto* resetClip = new Fl_Button(mx + mw - 140, y + 56 + inH, 140, 30, "Azzera CLIP");
-    resetClip->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->engine_.resetClips(); }, this);
 
     g->resizable(inMeters_);
     g->end();
@@ -1481,12 +1492,12 @@ Fl_Group* MainWindow::buildEqualizer(int x, int y, int w, int h) {
     }, this);
     bx += 130;
     // Anti-Larsen (Fase 6): modalità in alto, limiti e sospetti sotto il grafico.
-    auto* alTitle = new Fl_Box(bx, y + 8, 110, 30, "ANTI-LARSEN");
+    auto* alTitle = new Fl_Box(bx, y + 8, 118, 30, "ANTI-LARSEN");
     alTitle->labelfont(FL_HELVETICA_BOLD);
     alTitle->labelsize(13);
     alTitle->labelcolor(fl_rgb_color(255, 90, 70));
     alTitle->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
-    alMode_ = new Fl_Choice(bx + 106, y + 8, 120, 30);
+    alMode_ = new Fl_Choice(bx + 124, y + 8, 130, 30);
     alMode_->add("Spento");
     alMode_->add("Assistito");
     alMode_->add("Automatico");
@@ -1495,7 +1506,10 @@ Fl_Group* MainWindow::buildEqualizer(int x, int y, int w, int h) {
                      "Nessun rilevamento automatico garantisce l'assenza di Larsen.");
     alMode_->value(static_cast<int>(cfg_.antiLarsen.mode));
 
-    const int gy = y + 44, gh = std::max(200, (h - 44) * 45 / 100 - 36);
+    // Altezza: la tabella delle bande prende righe compatte (22-30 px) e il
+    // grafico tutto il resto, così non resta schiacciato su schermi bassi.
+    const int rowH = std::clamp((h - 44 - 38 - 30 - std::max(220, h * 42 / 100)) / 10, 22, 30);
+    const int gy = y + 44, gh = std::max(160, h - 44 - 4 - 34 - 22 - 10 * rowH - 10);
     eqGraph_ = new EqGraph(x + 10, gy, w - 20, gh);
     eqGraph_->tooltip("Trascina un punto: frequenza e guadagno. Rotella sul punto: Q. Doppio clic: ON/OFF.");
     eqGraph_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->applyEqFromGraph(); }, this);
@@ -1510,7 +1524,7 @@ Fl_Group* MainWindow::buildEqualizer(int x, int y, int w, int h) {
     for (unsigned k = 1; k <= kEqNotches; ++k) alMaxFilters_->add(std::to_string(k).c_str());
     alMaxFilters_->value(static_cast<int>(cfg_.antiLarsen.maxAutoFilters) - 1);
     alMaxFilters_->tooltip("Numero massimo di notch che la modalità automatica può creare su un'uscita");
-    alMaxCut_ = new Fl_Choice(x + 390, sy, 80, 28, "Att. max");
+    alMaxCut_ = new Fl_Choice(x + 390, sy, 94, 28, "Att. max");
     alMaxCut_->tooltip("Attenuazione massima dei notch automatici");
     static const int kCuts[] = {-6, -9, -12, -15, -18, -24, -30};
     int cutSel = 2;
@@ -1522,7 +1536,7 @@ Fl_Group* MainWindow::buildEqualizer(int x, int y, int w, int h) {
     for (Fl_Choice* c : {alSens_, alMaxFilters_, alMaxCut_}) c->labelsize(12);
     for (Fl_Choice* c : {alMode_, alSens_, alMaxFilters_, alMaxCut_})
         c->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->applyAntiLarsenControls(); }, this);
-    auto* clearAuto = new Fl_Button(x + 480, sy, 110, 28, "Togli auto");
+    auto* clearAuto = new Fl_Button(x + 494, sy, 100, 28, "Togli auto");
     clearAuto->labelsize(12);
     clearAuto->tooltip("Spegne i notch creati dalla modalità automatica su questa uscita");
     clearAuto->callback([](Fl_Widget*, void* d) {
@@ -1565,7 +1579,6 @@ Fl_Group* MainWindow::buildEqualizer(int x, int y, int w, int h) {
     // Tabella delle bande in due colonne di 10 righe.
     const int ty = sy + 34;
     const int colW = (w - 30) / 2;
-    const int rowH = std::clamp((y + h - ty - 30) / 10, 22, 34);
     for (int col = 0; col < 2; ++col) {
         const int cx = x + 10 + col * (colW + 10);
         static const char* heads[] = {"ON", "Banda", "Freq (Hz)", "Guadagno (dB)", "Q"};
@@ -2991,13 +3004,13 @@ Fl_Group* MainWindow::buildProfiles(int x, int y, int w, int h) {
     pfAutoPlay_ = new Fl_Check_Button(bx + 420, by + 6, 200, 30, "Base in AUTOPLAY");
     pfAutoPlay_->tooltip("La base del brano parte da sola quando il brano viene richiamato");
     by += 46;
-    pfAutosave_ = new Fl_Check_Button(bx, by, 200, 30, "Salvataggio automatico ogni");
+    pfAutosave_ = new Fl_Check_Button(bx, by, 240, 30, "Salvataggio automatico ogni");
     pfAutosave_->value(cfg_.live.autosave);
-    pfAutosaveSec_ = new Fl_Value_Input(bx + 230, by, 60, 30);
+    pfAutosaveSec_ = new Fl_Value_Input(bx + 246, by, 60, 30);
     pfAutosaveSec_->range(15, 600);
     pfAutosaveSec_->step(5);
     pfAutosaveSec_->value(cfg_.live.autosaveSec);
-    auto* sec = new Fl_Box(bx + 294, by, 30, 30, "s");
+    auto* sec = new Fl_Box(bx + 310, by, 30, 30, "s");
     sec->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
     auto liveCb = [](Fl_Widget*, void* d) {
         auto* s = static_cast<MainWindow*>(d);
@@ -3851,16 +3864,17 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
                                                  build_.commit.substr(0, 7) + (build_.localChanges ? " + modifiche locali" : "")) +
                     "\nRepository: " + (updRepo().empty() ? std::string("sconosciuto (imposta updates.repository)") : updRepo());
     updBuild_->label(updBuildText_.c_str());
-    updCheck_ = new Fl_Button(x, y + 54, 150, 32, "Verifica ora");
+    const int ubw = (w - 12) / 3;  // tre pulsanti nella larghezza del pannello
+    updCheck_ = new Fl_Button(x, y + 54, ubw, 32, "Verifica ora");
     updCheck_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startUpdateCheck(false); }, this);
-    updPull_ = new Fl_Button(x + 156, y + 54, 170, 32, "Aggiorna");
+    updPull_ = new Fl_Button(x + ubw + 6, y + 54, ubw, 32, "Aggiorna");
     updPull_->tooltip("Scarica i nuovi sorgenti (git pull), ricompila il programma e propone il riavvio");
     updPull_->callback([](Fl_Widget*, void* d) {
         auto* s = static_cast<MainWindow*>(d);
         if (s->updBuilt_) s->offerRestart();
         else s->startInstall(false);
     }, this);
-    updOpen_ = new Fl_Button(x + 332, y + 54, std::max(90, w - 332), 32, "Apri GitHub");
+    updOpen_ = new Fl_Button(x + 2 * (ubw + 6), y + 54, w - 2 * (ubw + 6), 32, "Apri GitHub");
     updOpen_->callback([](Fl_Widget*, void* d) {
         auto* s = static_cast<MainWindow*>(d);
         const std::string url = s->updHaveInfo_ && !s->updInfo_.pageUrl.empty() ? s->updInfo_.pageUrl
@@ -3868,7 +3882,7 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
         char msg[256] = "";
         if (!fl_open_uri(url.c_str(), msg, sizeof msg)) s->setStatus("Impossibile aprire il browser: " + std::string(msg));
     }, this);
-    updAuto_ = new Fl_Check_Button(x, y + 92, 160, 26, "Controlla all'avvio");
+    updAuto_ = new Fl_Check_Button(x, y + 92, std::min(190, w / 2), 26, "Controlla all'avvio");
     updAuto_->value(cfg_.updates.checkAtStartup);
     updAuto_->callback([](Fl_Widget*, void* d) {
         auto* s = static_cast<MainWindow*>(d);
@@ -3877,7 +3891,7 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
         if (!saveConfig(s->paths_.userConfig, s->cfg_, err)) s->setStatus("Impostazione non salvata: " + err);
         s->refreshUpdatePanel();
     }, this);
-    updAutoInstall_ = new Fl_Check_Button(x + 166, y + 92, w - 166, 26, "e installa da solo");
+    updAutoInstall_ = new Fl_Check_Button(x + std::min(190, w / 2) + 6, y + 92, w - std::min(190, w / 2) - 6, 26, "e installa da solo");
     updAutoInstall_->value(cfg_.updates.autoInstall);
     updAutoInstall_->tooltip("All'avvio, se su GitHub c'è una versione nuova: git pull e compilazione a bassa priorità.\n"
                              "Il riavvio non è mai automatico: il programma lo chiede.");

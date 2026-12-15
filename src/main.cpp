@@ -12,6 +12,7 @@
 
 #include <FL/Fl.H>
 #include <FL/fl_ask.H>
+#include <FL/platform.H>
 
 #include <cstring>
 #include <algorithm>
@@ -119,26 +120,35 @@ int main(int argc, char** argv) {
     zl8::gui::applyL8Theme();
     fl_close = "OK";  // pulsante dei messaggi informativi (default inglese "Close")
     Fl::visual(FL_DOUBLE | FL_INDEX);
-    auto* win = new zl8::gui::MainWindow(cfg, paths, engine);
     // La finestra deve stare nell'area di lavoro dello schermo (esclusa la barra
     // delle applicazioni) con la sua barra del titolo: con 1920x1080 su uno
     // schermo 1920x1080 la barra del titolo finiva fuori dallo schermo e non si
     // poteva più spostare, ridurre a icona o ridimensionare la finestra.
+    // La dimensione si calcola PRIMA di costruire la finestra: le schermate
+    // vengono disegnate direttamente a quella misura (costruite a 1920x1080 e poi
+    // ridotte, su schermi piccoli o con scala del desktop i testi si sovrapponevano).
     bool startMaximized = false;
     bool userGeometry = false;
     for (char* a : fltkArgs)
         if (a && (std::string(a) == "-geometry" || std::string(a) == "-g")) userGeometry = true;
+    int sx = 0, sy = 0, sw = 0, sh = 0;
+    int ww = cfg.ui.width, wh = cfg.ui.height;
     if (!userGeometry) {
-        int sx = 0, sy = 0, sw = 0, sh = 0;
+        fl_open_display();
         Fl::screen_work_area(sx, sy, sw, sh);
         constexpr int kFrameW = 16, kFrameH = 48;  // bordi e barra del titolo (stima)
         if (sw > 0 && sh > 0) {
             const int maxW = std::max(640, sw - kFrameW), maxH = std::max(480, sh - kFrameH);
-            startMaximized = win->w() >= maxW || win->h() >= maxH;
-            const int ww = std::min(win->w(), maxW), wh = std::min(win->h(), maxH);
-            win->size_range(std::min(1024, ww), std::min(600, wh));
-            win->resize(sx + (sw - ww) / 2, sy + std::max(kFrameH - 8, (sh - wh) / 2), ww, wh);
+            startMaximized = ww >= maxW || wh >= maxH;
+            ww = std::min(ww, maxW);
+            wh = std::min(wh, maxH);
         }
+    }
+    auto* win = new zl8::gui::MainWindow(cfg, paths, engine, ww, wh);
+    if (!userGeometry && sw > 0 && sh > 0) {
+        constexpr int kFrameH = 48;
+        win->size_range(std::min(1024, ww), std::min(600, wh));
+        win->position(sx + (sw - ww) / 2, sy + std::max(kFrameH - 8, (sh - wh) / 2));
     }
     // FLTK interpreta le sue opzioni standard (es. -display, -geometry).
     win->show(static_cast<int>(fltkArgs.size()), fltkArgs.data());

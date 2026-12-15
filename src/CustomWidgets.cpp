@@ -18,6 +18,21 @@ void applyL8Theme() {
     Fl::background2(24, 25, 27);
     Fl::foreground(225, 225, 225);
     Fl::set_color(FL_SELECTION_COLOR, 230, 120, 30); // arancio dei LED/tasti accesi
+#if !defined(_WIN32) && !defined(__APPLE__)
+    // Su Linux "sans" di solito è DejaVu Sans o Inter, più larghi di Arial:
+    // le schermate, misurate su Windows, avevano testi sovrapposti o tagliati.
+    // Liberation Sans/Mono hanno le stesse larghezze di Arial e Courier New; se
+    // non sono installate fontconfig ripiega sul carattere predefinito.
+    // (Prima lettera: ' ' normale, 'B' grassetto, 'I' corsivo, 'P' grassetto corsivo.)
+    Fl::set_font(FL_HELVETICA, " Liberation Sans");
+    Fl::set_font(FL_HELVETICA_BOLD, "BLiberation Sans");
+    Fl::set_font(FL_HELVETICA_ITALIC, "ILiberation Sans");
+    Fl::set_font(FL_HELVETICA_BOLD_ITALIC, "PLiberation Sans");
+    Fl::set_font(FL_COURIER, " Liberation Mono");
+    Fl::set_font(FL_COURIER_BOLD, "BLiberation Mono");
+    Fl::set_font(FL_COURIER_ITALIC, "ILiberation Mono");
+    Fl::set_font(FL_COURIER_BOLD_ITALIC, "PLiberation Mono");
+#endif
 }
 
 } // namespace zl8::gui
@@ -403,7 +418,7 @@ void SpectrumView::draw() {
             fl_draw(names[i], gx - 20, py + ph, 40, compact_ ? 12 : 16, FL_ALIGN_CENTER);
     }
     const float step = ph > 220 ? 10.0f : 20.0f;
-    for (float d = maxDb_; d >= minDb_ - 0.1f; d -= step) {
+    for (float d = maxDb_; levelScale_ && d >= minDb_ - 0.1f; d -= step) {
         const int gy = static_cast<int>(dbToY(d));
         fl_color(fl_rgb_color(40, 42, 46));
         fl_line(px, gy, px + pw, gy);
@@ -413,6 +428,11 @@ void SpectrumView::draw() {
             fl_color(fl_rgb_color(130, 130, 135));
             fl_draw(b, x() + 1, gy - 7, 30, 14, FL_ALIGN_RIGHT);
         }
+    }
+
+    if (!levelScale_ && !compact_) {
+        drawScale();
+        fl_font(FL_HELVETICA, 11);
     }
 
     if (hasFrame_ && frame_.fftSize > 0 && !frame_.avgDb.empty()) {
@@ -483,6 +503,7 @@ constexpr float kEqRangeDb = 24.0f;
 
 EqGraph::EqGraph(int x, int y, int w, int h) : SpectrumView(x, y, w, h) {
     setShowHold(false);
+    levelScale_ = false;  // il grafico usa la scala dell'EQ (drawOverlay)
 }
 
 void EqGraph::setEq(const EqSettings& eq, double sampleRate) {
@@ -695,6 +716,19 @@ int EqGraph::handle(int event) {
     }
 }
 
+// Scala dell'EQ (blu) nel margine sinistro, al posto di quella in dB
+// dell'analizzatore: due scale sovrapposte non si leggevano.
+void EqGraph::drawScale() {
+    fl_font(FL_HELVETICA, 10);
+    for (int d = -18; d <= 18; d += 6) {
+        const int gy = static_cast<int>(curveDbToY(static_cast<float>(d)));
+        char b[8];
+        std::snprintf(b, sizeof b, "%+d", d);
+        fl_color(fl_rgb_color(120, 170, 230));
+        fl_draw(b, x() + 1, gy - 7, 30, 14, FL_ALIGN_RIGHT);
+    }
+}
+
 void EqGraph::drawOverlay() {
     const int px = plotX(), py = plotY(), pw = plotW(), ph = plotH();
     if (dirty_ || curveW_ != pw) {
@@ -705,16 +739,11 @@ void EqGraph::drawOverlay() {
         dirty_ = false;
     }
     fl_push_clip(px, py, pw, ph);
-    // Scala dell'EQ: linee a ±6/12/18 dB, 0 dB evidenziato.
-    fl_font(FL_HELVETICA, 10);
+    // Linee a ±6/12/18 dB, 0 dB evidenziato.
     for (int d = -18; d <= 18; d += 6) {
         const int gy = static_cast<int>(curveDbToY(static_cast<float>(d)));
         fl_color(d == 0 ? fl_rgb_color(90, 90, 96) : fl_rgb_color(48, 50, 56));
         fl_line(px, gy, px + pw, gy);
-        char b[8];
-        std::snprintf(b, sizeof b, "%+d", d);
-        fl_color(fl_rgb_color(120, 170, 230));
-        fl_draw(b, px + 4, gy - 7, 28, 14, FL_ALIGN_LEFT); // scala EQ (blu) a sinistra nel grafico
     }
     // Curva di risposta complessiva.
     fl_color(eq_.bypass ? fl_rgb_color(110, 110, 115) : fl_rgb_color(90, 190, 255));
