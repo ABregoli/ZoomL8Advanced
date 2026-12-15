@@ -2576,6 +2576,68 @@ static void testSongSwitch() {
     nb.unload();
 }
 
+// --- Aggiornamenti e lettura dello spettro ---------------------------------
+static void testUpdatesAndNotes() {
+    CHECK(zl8::compareVersions("0.10.0", "0.9.5") > 0);
+    CHECK(zl8::compareVersions("v1.2", "1.2.0") == 0);
+    CHECK(zl8::compareVersions("1.2.3", "1.10.0") < 0);
+    CHECK(zl8::compareVersions("v2.0.0-beta", "1.9.9") > 0);
+
+    zl8::UpdateInfo u;
+    std::string err;
+    const char* ahead = R"({"status":"ahead","ahead_by":2,"behind_by":0,
+        "html_url":"https://github.com/o/r/compare/a...b",
+        "commits":[{"commit":{"message":"Prima modifica\n\ndettagli"}},{"commit":{"message":"Seconda"}}]})";
+    CHECK(zl8::parseCompareResponse(ahead, u, err));
+    CHECK(u.available && u.aheadBy == 2 && u.commits.size() == 2);
+    CHECK(u.commits[0] == "Seconda" && u.commits[1] == "Prima modifica");  // più recente per primo
+    CHECK(u.pageUrl == "https://github.com/o/r/compare/a...b");
+    zl8::UpdateInfo same;
+    CHECK(zl8::parseCompareResponse(R"({"status":"identical","ahead_by":0,"commits":[]})", same, err) && !same.available);
+    zl8::UpdateInfo behind;
+    CHECK(zl8::parseCompareResponse(R"({"status":"behind","ahead_by":0,"behind_by":3})", behind, err) && !behind.available);
+    CHECK(!zl8::parseCompareResponse(R"({"message":"Not Found"})", u, err));
+    CHECK(!zl8::parseCompareResponse("<html>", u, err));
+    std::string tag, url;
+    CHECK(zl8::parseReleaseResponse(R"({"tag_name":"v0.11.0","html_url":"https://x/y"})", tag, url, err) && tag == "v0.11.0" &&
+          url == "https://x/y");
+    CHECK(!zl8::parseReleaseResponse(R"({"message":"Not Found"})", tag, url, err));
+
+    // Programmi esterni senza shell (argomenti con spazi passati intatti).
+    std::string out;
+    int code = -1;
+#if defined(_WIN32)
+    CHECK(zl8::runProgram({"cmd", "/c", "echo", "ciao"}, out, code, err) && code == 0 && out.find("ciao") != std::string::npos);
+#else
+    CHECK(zl8::runProgram({"sh", "-c", "printf '%s|' \"$0\" \"$1\"; exit 3", "a b", "c\"d"}, out, code, err));
+    CHECK(code == 3 && out == "a b|c\"d|");
+#endif
+    CHECK(!zl8::runProgram({"programma-che-non-esiste-zl8"}, out, code, err) && !err.empty());
+
+    // Configurazione: repository valido conservato, non valido corretto.
+    zl8::AppConfig cfg;
+    cfg.updates.repository = "qualcuno/altro-repo";
+    cfg.updates.checkAtStartup = false;
+    CHECK(zl8::sanitizeConfig(cfg).empty());
+    TempDir tmp("upd");
+    CHECK(zl8::saveConfig(tmp.path / "c.json", cfg, err));
+    zl8::AppConfig back;
+    auto r = zl8::loadConfig(tmp.path / "c.json", back);
+    CHECK(r.ok && back.updates.repository == "qualcuno/altro-repo" && !back.updates.checkAtStartup);
+    cfg.updates.repository = "https://evil/x y";
+    CHECK(!zl8::sanitizeConfig(cfg).empty() && cfg.updates.repository == "ABregoli/ZoomL8Advanced");
+
+    // Nome della nota per la lettura dello spettro col mouse.
+    CHECK(zl8::noteName(440.0f) == "A4");
+    CHECK(zl8::noteName(261.6256f) == "C4");
+    CHECK(zl8::noteName(27.5f) == "A0");
+    CHECK(zl8::noteName(16.3516f) == "C0");
+    CHECK(zl8::noteName(10.0f).rfind("D#-1", 0) == 0 || zl8::noteName(10.0f).rfind("E-1", 0) == 0);
+    CHECK(zl8::noteName(452.9f) == "A4 +50 cent" || zl8::noteName(452.9f) == "A#4 -50 cent");
+    CHECK(zl8::noteName(445.0f) == "A4 +20 cent");
+    CHECK(zl8::noteName(0.0f).empty() && zl8::noteName(50000.0f).empty());
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
         zl8::AppConfig cfg;
@@ -2627,6 +2689,7 @@ int main(int argc, char** argv) {
     testSetlists();
     testSceneTransitions();
     testSongSwitch();
+    testUpdatesAndNotes();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;

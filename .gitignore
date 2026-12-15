@@ -30,3 +30,4 @@ MinSizeRel/
 zl8_diag_report.json
 config/mixer.json
 config/*.tmp
+generated/

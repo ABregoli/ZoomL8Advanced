@@ -18,6 +18,7 @@
 // SCENES (scene del brano con transizioni) e SETLIST (scalette, NEXT/PREV,
 // precaricamento del brano successivo nello slot non attivo del motore).
 #include "GuiApp.h"
+#include "zl8_gitinfo.h"  // generato da cmake/GitInfo.cmake
 
 #include <FL/Fl.H>
 #include <FL/fl_ask.H>
@@ -27,6 +28,7 @@
 #include <FL/Fl_Choice.H>
 #include <FL/Fl_Group.H>
 #include <FL/Fl_Hold_Browser.H>
+#include <FL/filename.H>
 #include <FL/Fl_Input.H>
 #include <FL/Fl_Light_Button.H>
 #include <FL/Fl_Native_File_Chooser.H>
@@ -181,6 +183,7 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
 MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
+    if (updThread_.joinable()) updThread_.join();  // verifica o git pull in corso
     // Profilo modificato: salvato in chiusura se l'autosalvataggio è attivo.
     if (haveProfile_ && dirty_ && cfg_.live.autosave && !cur_.locked) saveProfile(true);
     for (auto& ui : bt_) {
@@ -367,6 +370,10 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     inMeters_ = new LevelMeterBank(mx, y + 50, mw, inH);
     sectionTitle(mx, y + 60 + inH, mw - 150, "USCITE (dopo il limiter di protezione, tetto -0,3 dBFS)");
     outMeters_ = new LevelMeterBank(mx, y + 90 + inH, std::min(mw, 420), h - inH - 110);
+    {
+        const int ux = mx + std::min(mw, 420) + 20;
+        buildUpdatePanel(ux, y + 90 + inH, std::max(260, mx + mw - ux), h - inH - 110);
+    }
 
     // Sulla riga del titolo, allineato a destra: resta visibile anche a 1024 px.
     auto* resetClip = new Fl_Button(mx + mw - 140, y + 56 + inH, 140, 30, "Azzera CLIP");
@@ -795,6 +802,7 @@ void MainWindow::onTimer() {
     updateRecording();
     updateBacking();
     updateLive();
+    updateUpdates();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Live)]) updateLiveScreen();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
         eqGraph_->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
@@ -3794,6 +3802,150 @@ void MainWindow::updateLiveScreen() {
         lvPlay_->redraw();
     }
     lvMeters_->redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Aggiornamenti da GitHub (schermata SETTINGS)
+// ---------------------------------------------------------------------------
+void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
+    build_.version = ZL8_VERSION_STRING;
+    build_.commit = ZL8_GIT_COMMIT;
+    build_.branch = ZL8_GIT_BRANCH;
+    build_.localChanges = ZL8_GIT_DIRTY != 0;
+    build_.sourceDir = ZL8_SOURCE_DIR;
+    sectionTitle(x, y - 30, w, "AGGIORNAMENTI");
+    updBuild_ = new Fl_Box(x, y, w, 48);
+    updBuild_->labelsize(13);
+    updBuild_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
+    updBuildText_ = "Versione " + build_.version +
+                    (build_.commit.empty() ? std::string("  (commit sconosciuto: sorgenti senza git)")
+                                           : "  -  " + (build_.branch.empty() ? std::string("?") : build_.branch) + ", commit " +
+                                                 build_.commit.substr(0, 7) + (build_.localChanges ? " + modifiche locali" : "")) +
+                    "\nRepository: " + cfg_.updates.repository;
+    updBuild_->label(updBuildText_.c_str());
+    updCheck_ = new Fl_Button(x, y + 54, 150, 32, "Verifica ora");
+    updCheck_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startUpdateCheck(false); }, this);
+    updPull_ = new Fl_Button(x + 156, y + 54, 170, 32, "Scarica (git pull)");
+    updPull_->tooltip("Scarica i nuovi sorgenti nella cartella del progetto; poi va ricompilato");
+    updPull_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startPull(); }, this);
+    updOpen_ = new Fl_Button(x + 332, y + 54, std::max(90, w - 332), 32, "Apri GitHub");
+    updOpen_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        const std::string url = s->updHaveInfo_ && !s->updInfo_.pageUrl.empty() ? s->updInfo_.pageUrl
+                                                                                : "https://github.com/" + s->cfg_.updates.repository;
+        char msg[256] = "";
+        if (!fl_open_uri(url.c_str(), msg, sizeof msg)) s->setStatus("Impossibile aprire il browser: " + std::string(msg));
+    }, this);
+    updAuto_ = new Fl_Check_Button(x, y + 92, w, 26, "Controlla all'avvio");
+    updAuto_->value(cfg_.updates.checkAtStartup);
+    updAuto_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        s->cfg_.updates.checkAtStartup = s->updAuto_->value() != 0;
+        std::string err;
+        if (!saveConfig(s->paths_.userConfig, s->cfg_, err)) s->setStatus("Impostazione non salvata: " + err);
+    }, this);
+    updResult_ = new Fl_Box(x, y + 122, w, std::max(40, h - 122));
+    updResult_->box(FL_FLAT_BOX);
+    updResult_->color(fl_rgb_color(30, 31, 34));
+    updResult_->labelsize(13);
+    updResult_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
+    refreshUpdatePanel();
+}
+
+void MainWindow::startUpdateCheck(bool quiet) {
+    if (updJob_ != UpdJob::None) return;
+    updJob_ = quiet ? UpdJob::QuietCheck : UpdJob::Check;
+    updDone_ = false;
+    updStatusText_ = "Verifica in corso...";
+    refreshUpdatePanel();
+    const std::string repo = cfg_.updates.repository;
+    const BuildInfo b = build_;
+    updThread_ = std::thread([this, repo, b] {
+        updInfo_ = checkForUpdates(repo, b);
+        updDone_ = true;
+    });
+}
+
+void MainWindow::startPull() {
+    if (updJob_ != UpdJob::None) return;
+    std::error_code ec;
+    if (build_.sourceDir.empty() || !std::filesystem::exists(std::filesystem::path(build_.sourceDir) / ".git", ec)) {
+        setStatus("La cartella dei sorgenti non è un repository git: scarica l'aggiornamento da GitHub");
+        return;
+    }
+    if (fl_choice("Scaricare i nuovi sorgenti con \"git pull\" in\n%s ?\n\n"
+                  "Il programma in uso non cambia: dopo bisogna ricompilare e riavviare.",
+                  "Annulla", "Scarica", nullptr, build_.sourceDir.c_str()) != 1)
+        return;
+    updJob_ = UpdJob::Pull;
+    updDone_ = false;
+    updStatusText_ = "Download dei sorgenti in corso...";
+    refreshUpdatePanel();
+    const std::string dir = build_.sourceDir;
+    updThread_ = std::thread([this, dir] {
+        std::string out, err;
+        updPullOk_ = pullSources(dir, out, err);
+        updPullText_ = updPullOk_ ? out : err;
+        updDone_ = true;
+    });
+}
+
+// Thread GUI, a ogni tick.
+void MainWindow::updateUpdates() {
+    if (!updStartupDone_ && cfg_.updates.checkAtStartup &&
+        std::chrono::steady_clock::now() - startedAt_ > std::chrono::seconds(3)) {
+        updStartupDone_ = true;
+        startUpdateCheck(true);
+    }
+    if (updJob_ == UpdJob::None || !updDone_.exchange(false)) return;
+    if (updThread_.joinable()) updThread_.join();
+    const auto job = updJob_;
+    updJob_ = UpdJob::None;
+    if (job == UpdJob::Pull) {
+        std::string t = updPullText_;
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
+        if (t.size() > 400) t = t.substr(0, 400) + "...";
+        updStatusText_ = updPullOk_ ? "Sorgenti aggiornati. Ricompila (Visual Studio: Compila > Compila soluzione, "
+                                      "oppure cmake --build) e riavvia il programma.\n\n" + t
+                                    : "Aggiornamento non riuscito: " + t;
+        setStatus(updPullOk_ ? "Sorgenti aggiornati: ricompila e riavvia" : "git pull non riuscito");
+    } else {
+        updHaveInfo_ = true;
+        updStatusText_.clear();
+        // All'avvio si avvisa solo se c'è qualcosa di nuovo.
+        if (job == UpdJob::Check || updInfo_.available)
+            setStatus(updInfo_.available ? "Aggiornamento disponibile: " + updInfo_.summary + " (vedi SETTINGS)" : updInfo_.summary);
+    }
+    refreshUpdatePanel();
+}
+
+void MainWindow::refreshUpdatePanel() {
+    if (!updResult_) return;
+    std::string t;
+    if (!updStatusText_.empty()) {
+        t = updStatusText_;
+    } else if (updHaveInfo_) {
+        const auto& u = updInfo_;
+        t = u.summary;
+        if (!u.latestRelease.empty() && !u.newerRelease) t += "\nUltima release pubblicata: " + u.latestRelease;
+        if (!u.commits.empty()) {
+            t += "\n\nNovità:";
+            for (size_t i = 0; i < u.commits.size() && i < 8; ++i) t += "\n- " + u.commits[i];
+            if (u.commits.size() > 8) t += "\n  (e altre " + std::to_string(u.commits.size() - 8) + ")";
+        }
+        if (u.available) t += "\n\n\"Scarica\" aggiorna i sorgenti (git pull); poi ricompila e riavvia.";
+    } else {
+        t = "Confronta la versione compilata con GitHub (serve Internet e curl,\n"
+            "incluso in Windows 10/11).";
+    }
+    updResultText_ = t;
+    updResult_->label(updResultText_.c_str());
+    const bool busy = updJob_ != UpdJob::None;
+    if (busy) updCheck_->deactivate();
+    else updCheck_->activate();
+    if (!busy && updHaveInfo_ && updInfo_.available && !build_.sourceDir.empty()) updPull_->activate();
+    else updPull_->deactivate();
+    if (auto* p = updResult_->parent()) p->redraw();
 }
 
 } // namespace zl8::gui

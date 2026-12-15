@@ -115,6 +115,12 @@ struct LiveSettings {
     std::string lastSetlist;
 };
 
+// Verifica degli aggiornamenti su GitHub.
+struct UpdateSettings {
+    bool checkAtStartup = true;
+    std::string repository = "ABregoli/ZoomL8Advanced";  // proprietario/nome
+};
+
 struct AppConfig {
     int version = kConfigVersion;
     AudioSettings audio;
@@ -125,6 +131,7 @@ struct AppConfig {
     RecordingSettings recording;
     ClickSettings click;
     LiveSettings live;
+    UpdateSettings updates;
 };
 
 // Esito di un'operazione di caricamento/validazione: gli avvisi non bloccano,
@@ -277,6 +284,50 @@ public:
     static std::string inputChannelName(unsigned index, bool zoomL8);
     static std::string outputChannelName(unsigned index, bool zoomL8);
 };
+
+// ---------------------------------------------------------------------------
+// Aggiornamenti da GitHub (ZoomL8Device.cpp). Il programma si compila dai
+// sorgenti: "aggiornare" significa scaricare i nuovi sorgenti (git pull) e
+// ricompilare. La verifica confronta il commit compilato con il branch su
+// GitHub (API compare) e la versione con l'ultima release pubblicata.
+// ---------------------------------------------------------------------------
+struct BuildInfo {
+    std::string version;      // ZL8_VERSION_STRING
+    std::string commit;       // SHA completo del commit compilato ("" se ignoto)
+    std::string branch;       // branch compilato ("" se ignoto)
+    bool localChanges = false; // sorgenti modificati rispetto al commit
+    std::string sourceDir;    // cartella dei sorgenti (per git pull)
+};
+
+struct UpdateInfo {
+    bool checked = false;     // la verifica è arrivata fino a GitHub
+    bool available = false;   // ci sono modifiche o una release più recente
+    int aheadBy = 0;          // commit nuovi sul branch
+    bool notPublished = false; // il commit compilato non è su GitHub
+    std::string comparedWith; // branch usato per il confronto
+    std::vector<std::string> commits;  // prime righe dei messaggi (più recenti per primi)
+    std::string latestRelease;         // tag dell'ultima release ("" se nessuna)
+    bool newerRelease = false;
+    std::string pageUrl;      // pagina da aprire nel browser
+    std::string error;        // rete assente, curl mancante, limite API...
+    std::string summary;      // testo per l'utente
+};
+
+// Esegue un programma (senza shell) e ne raccoglie stdout e stderr.
+// Su Windows nessuna finestra di console. false se non può partire.
+bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error);
+// GET HTTPS con curl (incluso in Windows 10/11 e nelle distribuzioni Linux).
+bool httpGet(const std::string& url, std::string& body, int& httpStatus, std::string& error);
+// Confronto di versioni "1.2.3" (prefisso v ammesso): <0, 0, >0.
+int compareVersions(const std::string& a, const std::string& b);
+// Analisi delle risposte dell'API di GitHub (separate per i test).
+bool parseCompareResponse(std::string_view json, UpdateInfo& out, std::string& error);
+bool parseReleaseResponse(std::string_view json, std::string& tag, std::string& url, std::string& error);
+// Verifica completa (bloccante: chiamarla da un thread).
+UpdateInfo checkForUpdates(const std::string& repository, const BuildInfo& build);
+// git pull --ff-only nella cartella dei sorgenti.
+bool pullSources(const std::string& sourceDir, std::string& output, std::string& error);
+
 
 // ===========================================================================
 // FASE 2 - Motore audio (AudioEngine.cpp)
@@ -742,6 +793,9 @@ struct SpectrumPeak {
 // Trova fino a maxPeaks massimi locali (20 Hz..20 kHz) sopra minDb, dal più
 // forte, distanti almeno un semitono. Frequenza e livello sono raffinati con
 // interpolazione parabolica sui dB. db: spettro in dB (bins valori).
+// Nota musicale più vicina a una frequenza (La4 = 440 Hz), per la lettura
+// dello spettro col mouse: "A4", "C#5 +12 cent". Vuota fuori da 8 Hz - 30 kHz.
+std::string noteName(float hz);
 std::vector<SpectrumPeak> findSpectrumPeaks(const float* db, unsigned bins, unsigned fftSize,
                                             unsigned sampleRate, unsigned maxPeaks, float minDb);
 

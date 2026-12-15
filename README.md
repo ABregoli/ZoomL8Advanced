@@ -187,10 +187,29 @@ pausa): niente click né interruzioni; mixer e monitor cambiano con rampe della
 stessa durata. Gli EQ passano gradualmente con il loro inseguimento interno
 (qualche decina di ms), non con la durata scelta.
 
+### Aggiornamenti
+
+In SETTINGS, riquadro **AGGIORNAMENTI**: **Verifica ora** confronta il commit
+con cui è stato compilato il programma con lo stesso branch su GitHub (se il
+branch non c'è più, con `main`) e la versione con l'ultima release, e mostra
+l'elenco delle novità. Con **Controlla all'avvio** la verifica parte da sola
+pochi secondi dopo l'apertura e avvisa nella barra di stato solo se c'è
+qualcosa di nuovo. **Scarica (git pull)** aggiorna i sorgenti nella cartella
+del progetto (solo avanzamento rapido: se ci sono modifiche locali che vanno
+in conflitto, git si ferma e il messaggio lo dice); poi bisogna **ricompilare e
+riavviare** il programma, che non può sostituirsi da solo mentre è in uso.
+Servono Internet, `git` e `curl` (incluso in Windows 10/11). Commit e branch
+vengono letti a ogni compilazione da `cmake/GitInfo.cmake`.
+
 ### Analizzatori (SPECTRUM)
 
 Ogni ingresso ha il suo analizzatore: **ON** attiva o spegne l'analisi del
 canale, **FRZ** congela il grafico, **HOLD** mostra la linea gialla dei picchi.
+Passando con il **mouse** sul grafico si leggono la frequenza sotto il
+puntatore, la nota musicale più vicina (con lo scarto in cent), il livello
+medio e quello di picco; un clic lascia un **segnaposto** tratteggiato su quella
+frequenza, il clic destro lo toglie. Lo stesso vale nel grafico di EQUALIZER
+(fuori dalle bande, che restano trascinabili).
 In alto si scelgono la dimensione della FFT (1024–8192 campioni), la media
 temporale e il tempo di tenuta dei picchi; **Vista** mostra tutti gli ingressi
 o uno solo a tutto schermo. Le FFT vengono calcolate su un thread separato:

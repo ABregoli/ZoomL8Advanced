@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.10.0
+    VERSION 0.10.1
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -159,6 +159,17 @@ add_executable(ZoomL8Advanced
     src/MainWindow.cpp
     src/CustomWidgets.cpp)
 target_link_libraries(ZoomL8Advanced PRIVATE zl8_core fltk::fltk)
+
+# Commit e branch compilati (verifica degli aggiornamenti da GitHub).
+set(ZL8_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_custom_target(zl8_gitinfo
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${ZL8_GENERATED_DIR}/zl8_gitinfo.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/GitInfo.cmake
+    BYPRODUCTS ${ZL8_GENERATED_DIR}/zl8_gitinfo.h
+    COMMENT "Commit dei sorgenti per la verifica degli aggiornamenti")
+add_dependencies(ZoomL8Advanced zl8_gitinfo)
+target_include_directories(ZoomL8Advanced PRIVATE ${ZL8_GENERATED_DIR})
+target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Copia config/ e le cartelle dati accanto all'eseguibile.
 add_custom_command(TARGET ZoomL8Advanced POST_BUILD

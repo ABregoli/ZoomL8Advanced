@@ -47,6 +47,10 @@
     "followPlayer": true,
     "offsetSec": 0
   },
+  "updates": {
+    "checkAtStartup": true,
+    "repository": "ABregoli/ZoomL8Advanced"
+  },
   "live": {
     "transitionMs": 100,
     "autosave": true,
