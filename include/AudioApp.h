@@ -81,6 +81,20 @@ struct AntiLarsenSettings {
     float maxCutDb = -12.0f;       // attenuazione massima dei notch automatici, -30..-3
 };
 
+// Fase 7: registrazione.
+enum class SampleFormat { Pcm16, Pcm24, Pcm32, Float32 };
+const char* sampleFormatName(SampleFormat f);              // "pcm16" | "pcm24" | "pcm32" | "float32"
+bool sampleFormatFromName(std::string_view name, SampleFormat& out);
+unsigned sampleFormatBits(SampleFormat f);
+struct RecordingSettings {
+    SampleFormat format = SampleFormat::Pcm24;
+    bool inputs = true;     // ogni ingresso fisico (mono)
+    bool master = true;     // Master stereo (dopo il fader, prima del limiter)
+    bool monitors = false;  // i 4 mix monitor (stereo, dopo EQ e fader)
+    bool backing = true;    // basi e singole tracce delle basi (Fase 8)
+    bool click = false;     // click (Fase 8)
+};
+
 struct AppConfig {
     int version = kConfigVersion;
     AudioSettings audio;
@@ -88,6 +102,7 @@ struct AppConfig {
     UiSettings ui;
     AnalyzerSettings analyzer;
     AntiLarsenSettings antiLarsen;
+    RecordingSettings recording;
 };
 
 // Esito di un'operazione di caricamento/validazione: gli avvisi non bloccano,
@@ -743,6 +758,98 @@ private:
     bool stop_ = false;
 };
 
+// ===========================================================================
+// FASE 7 - Registrazione multitraccia (RecordingEngine.cpp)
+// ===========================================================================
+// Il callback audio copia i campioni di tutte le tracce, interlacciati, in una
+// sola coda lock-free; un thread dedicato li separa, li converte e li scrive
+// (dr_wav). Tutte le tracce partono, vanno in pausa e si fermano sullo stesso
+// campione; se la coda è piena il blocco viene scartato per tutte le tracce
+// (contato in droppedFrames), quindi restano allineate fra loro.
+enum class TapKind : uint8_t { Input, Master, Monitor, Virtual };
+
+struct RecordSource {
+    TapKind kind = TapKind::Input;
+    unsigned index = 0;     // ingresso, bus monitor o primo canale virtuale
+    unsigned channels = 1;  // 1 = mono, 2 = stereo
+    std::string name;       // nome della traccia (anche nome del file)
+};
+
+// Segnali di un buffer, passati dal motore al registratore (thread audio).
+struct RecordTaps {
+    const float* const* inputs = nullptr;
+    unsigned inputCount = 0;
+    const float* masterL = nullptr;
+    const float* masterR = nullptr;
+    const float* monitorL[kMonitorBuses]{};
+    const float* monitorR[kMonitorBuses]{};
+    const float* const* virtuals = nullptr;  // Fase 8: basi e click, un buffer per canale
+    unsigned virtualCount = 0;
+};
+
+class Recorder {
+public:
+    enum class State { Idle, Recording, Paused, Error };
+    struct Status {
+        State state = State::Idle;
+        uint64_t frames = 0;         // campioni registrati per traccia
+        uint64_t droppedFrames = 0;  // persi per coda piena (uguali per tutte le tracce)
+        uint64_t bytesWritten = 0;
+        unsigned sampleRate = 0;
+        unsigned tracks = 0;
+        std::string error;
+    };
+    static constexpr unsigned kMaxBlock = 8192;  // campioni per blocco del callback
+    static constexpr double kQueueSeconds = 4.0;  // capacità della coda
+
+    Recorder();
+    ~Recorder();
+    Recorder(const Recorder&) = delete;
+    Recorder& operator=(const Recorder&) = delete;
+
+    // Thread GUI. Crea un file WAV per sorgente in audioDir e avvia il thread
+    // di scrittura; la registrazione parte dal prossimo buffer del motore.
+    bool start(const std::filesystem::path& audioDir, const std::vector<RecordSource>& sources,
+               unsigned sampleRate, SampleFormat format, std::string& error);
+    void setPaused(bool paused);
+    // Ferma dal prossimo buffer, scrive tutto ciò che è in coda e chiude i file.
+    Status stop();
+    Status status() const;
+    std::vector<std::filesystem::path> files() const;
+    bool active() const;  // Recording o Paused
+
+    // Thread audio: non alloca, non blocca, non fa I/O.
+    void capture(const RecordTaps& taps, unsigned frames) noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Nome di sessione: caratteri non validi nei nomi di file sostituiti con "_".
+std::string sanitizeSessionName(std::string_view name);
+std::string defaultSessionName();  // "Sessione_AAAA-MM-GG_hh-mm-ss"
+// Crea root/Nome con Audio/, Preset/, Configurazione/. Se la cartella esiste
+// già usa Nome_2, Nome_3... (mai sovrascrivere una registrazione).
+bool createSessionFolders(const std::filesystem::path& root, const std::string& name,
+                          std::filesystem::path& sessionDir, std::string& error);
+// Descrizione della sessione (InfoSessione.json).
+struct SessionInfo {
+    std::string name;
+    std::string started;     // data e ora locali ISO 8601
+    std::string stopped;
+    unsigned sampleRate = 0;
+    SampleFormat format = SampleFormat::Pcm24;
+    std::vector<RecordSource> sources;
+    std::vector<std::string> files;  // relativi alla cartella della sessione
+    uint64_t frames = 0;
+    uint64_t droppedFrames = 0;
+    std::string device;
+};
+std::string sessionInfoToJson(const SessionInfo& info);
+bool writeSessionInfo(const std::filesystem::path& sessionDir, const SessionInfo& info, std::string& error);
+std::string localTimeIso();
+
 class AudioEngine {
 public:
     static constexpr unsigned kMaxChannels = kMixerMaxChannels;
@@ -780,6 +887,10 @@ public:
     // Fase 4: analizzatore di spettro (ingressi e bus monitor). Il thread di
     // analisi parte con start() e si ferma con stop().
     SpectrumAnalyzer& analyzer();
+
+    // Fase 7: registratore (ingressi, Master, monitor). stop() del motore
+    // ferma anche una registrazione in corso.
+    Recorder& recorder();
 
     // Tono di prova su un'uscita (-1 = spento). Livello in dBFS.
     void setTestTone(int outputChannel, float frequencyHz, float levelDb);

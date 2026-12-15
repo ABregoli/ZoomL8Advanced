@@ -250,6 +250,12 @@ private:
     void updateAntiLarsen();
     void refreshSuspectButtons();
     void applyAntiLarsenControls();
+    Fl_Group* buildRecording(int x, int y, int w, int h);
+    void startRecording();
+    void stopRecording(const char* reason = nullptr);
+    void updateRecording();
+    void refreshRecordingControls();
+    std::vector<RecordSource> recordingSources() const;
     static void timerCb(void* self);
 
     AppConfig& cfg_;
@@ -401,6 +407,34 @@ private:
     std::array<std::string, kSuspectButtons> alApplyText_{};
     std::array<float, kSuspectButtons> alApplyHz_{};
     std::array<bool, kSuspectButtons> alFits_{};
+
+    // Schermata RECORDING (Fase 7)
+    std::filesystem::path recRoot_;           // cartella delle sessioni
+    bool recording_ = false;
+    SessionInfo recInfo_;
+    std::filesystem::path recSessionDir_;
+    LitButton* recBtn_ = nullptr;
+    LitButton* recPause_ = nullptr;
+    Fl_Button* recStop_ = nullptr;
+    Fl_Box* recTime_ = nullptr;
+    std::string recTimeText_;
+    Fl_Input* recName_ = nullptr;
+    Fl_Box* recFolder_ = nullptr;
+    std::string recFolderText_;
+    Fl_Button* recFolderBtn_ = nullptr;
+    Fl_Choice* recFormat_ = nullptr;
+    Fl_Check_Button* recInputs_ = nullptr;
+    Fl_Check_Button* recMaster_ = nullptr;
+    Fl_Check_Button* recMonitors_ = nullptr;
+    Fl_Check_Button* recBacking_ = nullptr;
+    Fl_Check_Button* recClick_ = nullptr;
+    Fl_Box* recInfoBox_ = nullptr;
+    std::string recInfoText_;
+    LevelMeterBank* recMeters_ = nullptr;
+    unsigned recMeterIn_ = 0;
+    std::chrono::steady_clock::time_point recSpaceAt_{};
+    uint64_t recFreeBytes_ = 0;
+    bool recFreeKnown_ = false;
 };
 
 } // namespace zl8::gui

@@ -5,12 +5,13 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Stato attuale: Fase 6 completata.** Funzionano il motore audio (RtAudio,
+> **Stato attuale: Fase 7 completata.** Funzionano il motore audio (RtAudio,
 > Zoom L-8, DEMO, meter, tono di prova, misura di latenza, riconnessione,
 > `zl8_diag`), **MIXER**, **SPECTRUM** (un analizzatore FFT per ingresso),
 > **MONITOR 1-4** (4 mix indipendenti dal Master, matrice di routing, preset)
-> ed **EQUALIZER** (20 bande per uscita, anti-Larsen assistito o automatico).
-> Registrazione, basi e profili arrivano nelle fasi successive: ogni
+> **EQUALIZER** (20 bande per uscita, anti-Larsen assistito o automatico) e
+> **RECORDING** (WAV multitraccia sincronizzato, sessioni con preset e
+> configurazione). Basi e profili arrivano nelle fasi successive: ogni
 > schermata non ancora pronta lo dice esplicitamente.
 > Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
 
@@ -22,7 +23,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 | CMake | ≥ 3.24 (incluso in VS 2022) | ≥ 3.24 |
 | Altro | Git (per scaricare le dipendenze) | Git, Ninja, pacchetti di sviluppo X11 (vedi sotto) |
 
-Le dipendenze (FLTK 1.4.5, nlohmann/json 3.12, RtAudio 6.0.1) vengono
+Le dipendenze (FLTK 1.4.5, nlohmann/json 3.12, RtAudio 6.0.1, KissFFT, dr_libs) vengono
 scaricate e compilate automaticamente da CMake al primo avvio (serve connessione
 Internet). Su Windows RtAudio viene compilato con **ASIO** e **WASAPI**; su
 Linux con **ALSA** e, se i pacchetti di sviluppo sono presenti, **PulseAudio**

@@ -1,11 +1,12 @@
 # ZOOM L-8 ADVANCED - Professional Live Audio System
 # Fase 1: struttura, C++20, FLTK, configurazione multipiattaforma.
 # Fase 2: RtAudio, motore audio, dispositivo L-8, diagnostica.
-# Fase 3: mixer. Fase 4: analizzatori FFT (KissFFT).
+# Fase 3: mixer. Fase 4: analizzatori FFT (KissFFT). Fase 5: monitor ed EQ.
+# Fase 6: anti-Larsen. Fase 7: registrazione WAV (dr_wav).
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.6.0
+    VERSION 0.7.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -76,7 +77,17 @@ FetchContent_Declare(kissfft
     GIT_SHALLOW    TRUE
     SOURCE_SUBDIR  zl8-no-cmake)
 
-FetchContent_MakeAvailable(fltk nlohmann_json rtaudio kissfft)
+# --- dr_libs (Fase 7-8: file audio; pubblico dominio / MIT-0) ----------------
+# Librerie a file singolo: dr_wav scrive i WAV della registrazione (PCM 16/24/32
+# e float 32) e legge WAV/AIFF. Scelte al posto di libsndfile perché non
+# richiedono pacchetti di sistema né vcpkg: stessa build su VS2022 e Linux
+# (vedi docs/PIANO_DI_LAVORO.md, ipotesi H9). Versione fissata per commit.
+FetchContent_Declare(dr_libs
+    GIT_REPOSITORY https://github.com/mackron/dr_libs.git
+    GIT_TAG        dfbebc36e7a17a0f9511798c1bd77d96f0e74413
+    SOURCE_SUBDIR  zl8-no-cmake)
+
+FetchContent_MakeAvailable(fltk nlohmann_json rtaudio kissfft dr_libs)
 
 add_library(zl8_kissfft STATIC
     ${kissfft_SOURCE_DIR}/kiss_fft.c
@@ -87,7 +98,19 @@ if(MSVC)
     target_compile_definitions(zl8_kissfft PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-# libsndfile verrà aggiunta nella Fase 7: vedi docs/PIANO_DI_LAVORO.md.
+# Implementazioni delle librerie a file singolo, in un file generato nella
+# cartella di build (riscritto solo se cambia).
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/zl8_audiofile_impl.c CONTENT
+"/* Generato da CMakeLists.txt: implementazioni delle librerie audio a file singolo. */
+#define DR_WAV_IMPLEMENTATION
+#include <dr_wav.h>
+")
+add_library(zl8_audiofile STATIC ${CMAKE_CURRENT_BINARY_DIR}/zl8_audiofile_impl.c)
+target_include_directories(zl8_audiofile SYSTEM PUBLIC ${dr_libs_SOURCE_DIR})
+if(MSVC)
+    target_compile_definitions(zl8_audiofile PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 find_package(Threads REQUIRED)
 
 # --- Opzioni comuni di compilazione ------------------------------------------
@@ -108,7 +131,7 @@ add_library(zl8_core STATIC
     src/RecordingEngine.cpp
     src/ZoomL8Device.cpp)
 target_link_libraries(zl8_core PUBLIC zl8_options nlohmann_json::nlohmann_json
-                               PRIVATE rtaudio zl8_kissfft Threads::Threads)
+                               PRIVATE rtaudio zl8_kissfft zl8_audiofile Threads::Threads)
 target_compile_definitions(zl8_core PUBLIC
     ZL8_VERSION_STRING="${PROJECT_VERSION}")
 
@@ -135,7 +158,7 @@ target_link_libraries(zl8_diag PRIVATE zl8_core)
 if(ZL8_BUILD_TESTS)
     enable_testing()
     add_executable(zl8_tests tests/test_main.cpp)
-    target_link_libraries(zl8_tests PRIVATE zl8_core)
+    target_link_libraries(zl8_tests PRIVATE zl8_core zl8_audiofile)
     add_test(NAME core_tests COMMAND zl8_tests)
     add_test(NAME diag_demo
              COMMAND zl8_diag --demo --seconds 1 --latency 1 1

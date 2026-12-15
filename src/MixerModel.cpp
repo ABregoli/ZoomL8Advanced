@@ -169,6 +169,17 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         readField(*it, "maxAutoFilters", cfg.antiLarsen.maxAutoFilters, r.warnings, "antiLarsen");
         readField(*it, "maxCutDb", cfg.antiLarsen.maxCutDb, r.warnings, "antiLarsen");
     }
+    if (auto it = j.find("recording"); it != j.end() && it->is_object()) {
+        std::string fmt = sampleFormatName(cfg.recording.format);
+        readField(*it, "format", fmt, r.warnings, "recording");
+        if (!sampleFormatFromName(fmt, cfg.recording.format))
+            r.warnings.push_back("recording.format '" + fmt + "' non valido, uso pcm24");
+        readField(*it, "inputs", cfg.recording.inputs, r.warnings, "recording");
+        readField(*it, "master", cfg.recording.master, r.warnings, "recording");
+        readField(*it, "monitors", cfg.recording.monitors, r.warnings, "recording");
+        readField(*it, "backing", cfg.recording.backing, r.warnings, "recording");
+        readField(*it, "click", cfg.recording.click, r.warnings, "recording");
+    }
     cfg.version = kConfigVersion;
     auto fixes = sanitizeConfig(cfg);
     r.warnings.insert(r.warnings.end(), fixes.begin(), fixes.end());
@@ -214,6 +225,13 @@ std::string configToJson(const AppConfig& cfg) {
           {"sensitivity", cfg.antiLarsen.sensitivity},
           {"maxAutoFilters", cfg.antiLarsen.maxAutoFilters},
           {"maxCutDb", cfg.antiLarsen.maxCutDb}}},
+        {"recording",
+         {{"format", sampleFormatName(cfg.recording.format)},
+          {"inputs", cfg.recording.inputs},
+          {"master", cfg.recording.master},
+          {"monitors", cfg.recording.monitors},
+          {"backing", cfg.recording.backing},
+          {"click", cfg.recording.click}}},
     };
     return j.dump(2) + "\n";
 }
