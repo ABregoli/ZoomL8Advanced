@@ -190,6 +190,26 @@ static void testFilesAndPaths() {
     std::string err;
     CHECK(zl8::saveConfig(tmp / "config" / "default.json", def, err));
     CHECK(zl8::findDataRoot(tmp / "ZoomL8Advanced") == tmp);
+#ifndef _WIN32
+    {
+        // Programma installato: dati utente in $XDG_DATA_HOME/ZoomL8Advanced.
+        const fs::path inst = tmp / "prefisso";
+        fs::create_directories(inst / "bin");
+        fs::create_directories(inst / "share" / "zoom-l8-advanced" / "config");
+        fs::copy_file(tmp / "config" / "default.json", inst / "share" / "zoom-l8-advanced" / "config" / "default.json");
+        const char* old = std::getenv("XDG_DATA_HOME");
+        const std::string saved = old ? old : "";
+        setenv("XDG_DATA_HOME", (tmp / "xdg").c_str(), 1);
+        const auto cwd = fs::current_path();
+        fs::current_path(inst / "bin");  // la cartella corrente non deve contare
+        const auto root = zl8::findDataRoot(inst / "bin" / "ZoomL8Advanced");
+        fs::current_path(cwd);
+        CHECK(root == tmp / "xdg" / "ZoomL8Advanced");
+        CHECK(fs::exists(root / "config" / "default.json"));
+        if (old) setenv("XDG_DATA_HOME", saved.c_str(), 1);
+        else unsetenv("XDG_DATA_HOME");
+    }
+#endif
 
     zl8::AppPaths paths;
     CHECK(zl8::prepareAppPaths(tmp, def, paths, err));

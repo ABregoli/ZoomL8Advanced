@@ -115,6 +115,31 @@ ZERO_CHECK e RUN_TESTS di CMake. RtAudio non usa più il suo CMake, quindi
 spariscono `rtaudio_uninstall`, `Continuous`, `Experimental`, `Nightly`,
 `NightlyMemoryCheck` e `INSTALL`.
 
+## Installazione su Linux
+
+Dai sorgenti (Debian/Ubuntu, Fedora, Arch):
+
+```bash
+git clone https://github.com/ABregoli/ZoomL8Advanced.git
+cd ZoomL8Advanced
+./packaging/linux/install.sh --deps     # dipendenze + compilazione + test + installazione in ~/.local
+# oppure ./packaging/linux/install.sh --system   (in /usr/local, per tutti gli utenti)
+```
+
+Il programma compare nel menu come **ZOOM L-8 Advanced** ed è in
+`~/.local/bin/ZoomL8Advanced`. Impostazioni, profili, scalette e registrazioni
+stanno in `~/.local/share/ZoomL8Advanced` e non vengono toccati da
+aggiornamenti o disinstallazione. Per aggiornare: `git pull` e di nuovo
+`./packaging/linux/install.sh`. Per rimuovere: `./packaging/linux/uninstall.sh`
+(con `--system` se installato in /usr/local).
+
+A mano: `cmake --preset linux-release`, `cmake --build --preset linux-release`,
+`cmake --install build/linux --prefix ~/.local --component ZoomL8Advanced --strip`.
+
+Lo L-8 su Linux è class compliant (ALSA); per la bassa latenza conviene
+aggiungere l'utente al gruppo `audio` (`sudo usermod -aG audio $USER`, poi
+uscire e rientrare).
+
 ## Avvio
 
 ```

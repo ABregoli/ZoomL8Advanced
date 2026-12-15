@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ZOOM L-8 Advanced
+GenericName=Mixer e registrazione live
+Comment=Monitoraggio, mixer, analisi e registrazione per Zoom LiveTrak L-8
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/ZoomL8Advanced
+Icon=zoom-l8-advanced
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;Recorder;
+Keywords=Zoom;L-8;LiveTrak;mixer;audio;registrazione;

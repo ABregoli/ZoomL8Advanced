@@ -11,6 +11,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -349,17 +350,37 @@ bool saveConfig(const fs::path& file, const AppConfig& cfg, std::string& error) 
 
 fs::path findDataRoot(const fs::path& executablePath) {
     std::error_code ec;
-    std::vector<fs::path> candidates;
+    auto hasConfig = [&](const fs::path& c) { return !c.empty() && fs::exists(c / "config" / "default.json", ec); };
+    fs::path exeDir;
     if (!executablePath.empty()) {
-        fs::path exeDir = fs::absolute(executablePath, ec).lexically_normal().parent_path();
-        candidates.push_back(exeDir);
-        candidates.push_back(exeDir.parent_path()); // es. build/Release -> build
+        exeDir = fs::absolute(executablePath, ec).lexically_normal().parent_path();
+        if (hasConfig(exeDir)) return exeDir;
+        if (hasConfig(exeDir.parent_path())) return exeDir.parent_path();  // es. build/Release -> build
     }
-    candidates.push_back(fs::current_path(ec));
-    for (const auto& c : candidates) {
-        if (!c.empty() && fs::exists(c / "config" / "default.json", ec)) return c;
+#ifndef _WIN32
+    // Programma installato (cmake --install): <prefisso>/bin/ZoomL8Advanced con
+    // <prefisso>/share/zoom-l8-advanced/config/default.json, non scrivibile.
+    // I dati dell'utente vanno in $XDG_DATA_HOME/ZoomL8Advanced (di norma
+    // ~/.local/share/ZoomL8Advanced), dove si copia default.json.
+    if (!exeDir.empty()) {
+        const fs::path shared = exeDir.parent_path() / "share" / "zoom-l8-advanced" / "config" / "default.json";
+        if (fs::exists(shared, ec)) {
+            fs::path base;
+            if (const char* x = std::getenv("XDG_DATA_HOME"); x && *x) base = x;
+            else if (const char* h = std::getenv("HOME"); h && *h) base = fs::path(h) / ".local" / "share";
+            if (!base.empty()) {
+                const fs::path user = base / "ZoomL8Advanced";
+                fs::create_directories(user / "config", ec);
+                // Sempre la versione installata: le scelte dell'utente stanno in user.json.
+                fs::copy_file(shared, user / "config" / "default.json", fs::copy_options::overwrite_existing, ec);
+                return user;
+            }
+        }
     }
-    return candidates.front();
+#endif
+    const fs::path cwd = fs::current_path(ec);
+    if (hasConfig(cwd)) return cwd;
+    return exeDir.empty() ? cwd : exeDir;
 }
 
 bool prepareAppPaths(const fs::path& root, const AppConfig& cfg, AppPaths& out, std::string& error) {

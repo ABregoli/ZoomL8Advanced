@@ -60,6 +60,9 @@ else()
     set(FLTK_BUILD_FLTK_OPTIONS  OFF CACHE BOOL "" FORCE)
     set(FLTK_BUILD_GL            OFF CACHE BOOL "" FORCE)
     set(FLTK_BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
+    # Linux: solo X11 (funziona anche nelle sessioni Wayland tramite XWayland),
+    # meno dipendenze e lo stesso comportamento su tutte le distribuzioni.
+    set(FLTK_BACKEND_WAYLAND     OFF CACHE BOOL "" FORCE)
     # Niente documentazione di FLTK: se Doxygen è installato, FLTK creerebbe il
     # progetto "html" che in Visual Studio fallisce con "convert_doxyfile" (MSB8066).
     set(FLTK_BUILD_HTML_DOCS     OFF CACHE BOOL "" FORCE)
@@ -311,3 +314,30 @@ foreach(t zl8_gitinfo zl8_diag zl8_tests)
         set_target_properties(${t} PROPERTIES FOLDER "Strumenti")
     endif()
 endforeach()
+
+# --- Installazione (Linux) ---------------------------------------------------
+# cmake --install <build> --component ZoomL8Advanced [--prefix ~/.local | /usr/local]
+# (il componente evita di installare anche header e librerie di FLTK scaricata;
+# vedi packaging/linux/install.sh)
+#   bin/ZoomL8Advanced, bin/zl8_diag
+#   share/zoom-l8-advanced/config/default.json (copiato nei dati utente)
+#   share/applications/zoom-l8-advanced.desktop (menu delle applicazioni)
+# I dati dell'utente (user.json, Profiles, Setlists, Recordings) stanno in
+# ~/.local/share/ZoomL8Advanced. Su Windows si usa la cartella dell'eseguibile.
+if(UNIX AND NOT APPLE)
+    include(GNUInstallDirs)
+    install(TARGETS ZoomL8Advanced zl8_diag RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT ZoomL8Advanced)
+    install(FILES config/default.json DESTINATION ${CMAKE_INSTALL_DATADIR}/zoom-l8-advanced/config
+            COMPONENT ZoomL8Advanced)
+    # Exec con percorso completo (funziona anche se ~/.local/bin non è nel PATH),
+    # calcolato all'installazione: vale anche con cmake --install --prefix.
+    install(CODE "
+        set(CMAKE_INSTALL_FULL_BINDIR \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
+        configure_file(\"${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/zoom-l8-advanced.desktop.in\"
+                       \"${CMAKE_CURRENT_BINARY_DIR}/zoom-l8-advanced.desktop\" @ONLY)"
+        COMPONENT ZoomL8Advanced)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/zoom-l8-advanced.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+            COMPONENT ZoomL8Advanced)
+    install(FILES packaging/linux/zoom-l8-advanced.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+            COMPONENT ZoomL8Advanced)
+endif()
