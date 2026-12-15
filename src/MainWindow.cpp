@@ -14,6 +14,9 @@
 // spazio libero, meter).
 // Fase 8: schermata BACKING TRACK (base stereo, multitraccia, forma d'onda,
 // loop, click) e strisce dei canali virtuali in MIXER e MONITOR.
+// Fase 9: schermate SONG PROFILES (profili per brano, LOCK, backup, export),
+// SCENES (scene del brano con transizioni) e SETLIST (scalette, NEXT/PREV,
+// precaricamento del brano successivo nello slot non attivo del motore).
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
@@ -23,6 +26,7 @@
 #include <FL/Fl_Check_Button.H>
 #include <FL/Fl_Choice.H>
 #include <FL/Fl_Group.H>
+#include <FL/Fl_Hold_Browser.H>
 #include <FL/Fl_Input.H>
 #include <FL/Fl_Light_Button.H>
 #include <FL/Fl_Native_File_Chooser.H>
@@ -36,6 +40,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -141,6 +146,10 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
                       : sc == Screen::Equalizer ? buildEqualizer(0, cy, W, ch)
                       : sc == Screen::Recording ? buildRecording(0, cy, W, ch)
                       : sc == Screen::BackingTrack ? buildBacking(0, cy, W, ch)
+                      : sc == Screen::SongProfiles ? buildProfiles(0, cy, W, ch)
+                      : sc == Screen::Scenes    ? buildScenes(0, cy, W, ch)
+                      : sc == Screen::Setlist   ? buildSetlist(0, cy, W, ch)
+                      : sc == Screen::Live      ? buildLive(0, cy, W, ch)
                                                 : buildScreen(sc, 0, cy, W, ch);
     }
     tabs_->end();
@@ -172,6 +181,8 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
 MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
+    // Profilo modificato: salvato in chiusura se l'autosalvataggio è attivo.
+    if (haveProfile_ && dirty_ && cfg_.live.autosave && !cur_.locked) saveProfile(true);
     for (auto& ui : bt_) {
         ui.waveCancel = true;
         if (ui.waveThread.joinable()) ui.waveThread.join();
@@ -560,7 +571,9 @@ void MainWindow::rebuildMixerStrips() {
 }
 
 void MainWindow::publishMixer() {
-    engine_.setMixer(mixer_.snapshot());
+    auto snap = mixer_.snapshot();
+    snap.rampSec = rampSec_;  // 10 ms, o la transizione di scena/brano
+    engine_.setMixer(snap);
     // Valori in dB sotto i fader.
     auto fmt = [](float db) {
         char buf[16];
@@ -753,6 +766,7 @@ void MainWindow::onTimer() {
     for (unsigned side = 0; side < 2 && masterMeter_; ++side) {
         auto m = engine_.readMasterMeter(side);
         masterMeter_->update(side, m.peak, m.rms, m.clip, dt);
+        if (lvMeters_) lvMeters_->update(side, m.peak, m.rms, m.clip, dt);
         if (recMeters_ && recMeterIn_ + side < recMeters_->channels())
             recMeters_->update(recMeterIn_ + side, m.peak, m.rms, m.clip, dt);
     }
@@ -765,10 +779,14 @@ void MainWindow::onTimer() {
         masterMeter_->redraw();
     }
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Spectrum)]) updateSpectrum();
-    for (unsigned side = 0; side < 2 && monMeter_; ++side) {
-        auto m = engine_.readMonitorMeter(monSel_, side);
-        monMeter_->update(side, m.peak, m.rms, m.clip, dt);
-    }
+    // Una lettura per bus (la lettura azzera il picco): MONITOR e LIVE insieme.
+    for (unsigned b = 0; b < kMonitorBuses && monMeter_; ++b)
+        for (unsigned side = 0; side < 2; ++side) {
+            if (b != monSel_ && !lvMeters_) continue;
+            auto m = engine_.readMonitorMeter(b, side);
+            if (b == monSel_) monMeter_->update(side, m.peak, m.rms, m.clip, dt);
+            if (lvMeters_) lvMeters_->update(2 + b * 2 + side, m.peak, m.rms, m.clip, dt);
+        }
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Monitor)]) {
         for (auto& st : monStrips_) st.meter->redraw();
         monMeter_->redraw();
@@ -776,6 +794,8 @@ void MainWindow::onTimer() {
     updateAntiLarsen();
     updateRecording();
     updateBacking();
+    updateLive();
+    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Live)]) updateLiveScreen();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
         eqGraph_->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
         if (engine_.analyzer().read(kMonitorSourceBase + eqSel_, specFrame_)) eqGraph_->setFrame(specFrame_);
@@ -1346,7 +1366,9 @@ void MainWindow::refreshMonitorPanel() {
 }
 
 void MainWindow::publishMonitors() {
-    engine_.setMonitors(mixer_.monitorSnapshot());
+    auto snap = mixer_.monitorSnapshot();
+    snap.rampSec = rampSec_;
+    engine_.setMonitors(snap);
     const auto& bus = mixer_.monitor(monSel_);
     const bool solo = mixer_.monitorAnySolo(monSel_);
     for (size_t i = 0; i < monStrips_.size(); ++i) {
@@ -2332,14 +2354,28 @@ void MainWindow::loadPlayer(unsigned k) {
                 }
             }
     }
-    // Forma d'onda in un thread (la decodifica completa può richiedere secondi).
+    startWaveform(k);
+    refreshPlayerPanel(k);
+    rebuildMixerStrips();
+    rebuildMonitorStrips();
+    setStatus(std::string(k == 1 ? "Multitraccia caricata: " : "Base caricata: ") +
+              std::to_string(ui.player->tracks().size()) + " file" + (warn.empty() ? "" : "  | " + warn));
+}
+
+// Forma d'onda in un thread (la decodifica completa può richiedere secondi).
+void MainWindow::startWaveform(unsigned k) {
+    auto& ui = bt_[k];
     ui.waveCancel = true;
     if (ui.waveThread.joinable()) ui.waveThread.join();
     ui.waveCancel = false;
     ui.waveDone = false;
     ui.wave->setPeaks({});
+    std::vector<std::filesystem::path> files;
+    for (const auto& t : ui.player->tracks()) files.push_back(t.path);
+    if (files.empty()) return;
     ui.wave->setMessage("Calcolo della forma d'onda...");
-    ui.waveThread = std::thread([&ui, files] {
+    const double total = ui.player->duration();
+    ui.waveThread = std::thread([&ui, files, total] {
         std::vector<float> all;
         std::string err;
         for (const auto& f : files) {
@@ -2349,7 +2385,6 @@ void MainWindow::loadPlayer(unsigned k) {
             AudioFileReader r;
             std::string e2;
             const double dur = r.open(f, e2) ? r.info().seconds() : 0.0;
-            const double total = ui.player->duration();
             const size_t used = total > 0 ? std::min<size_t>(2000, static_cast<size_t>(2000 * dur / total + 0.5)) : 2000;
             if (all.empty()) all.assign(2000, 0.0f);
             for (size_t i = 0; i < used; ++i) all[i] = std::max(all[i], p[std::min<size_t>(1999, i * 2000 / std::max<size_t>(1, used))]);
@@ -2357,11 +2392,6 @@ void MainWindow::loadPlayer(unsigned k) {
         ui.wavePeaks = std::move(all);
         ui.waveDone = true;
     });
-    refreshPlayerPanel(k);
-    rebuildMixerStrips();
-    rebuildMonitorStrips();
-    setStatus(std::string(k == 1 ? "Multitraccia caricata: " : "Base caricata: ") +
-              std::to_string(ui.player->tracks().size()) + " file" + (warn.empty() ? "" : "  | " + warn));
 }
 
 void MainWindow::refreshPlayerPanel(unsigned k) {
@@ -2472,6 +2502,1298 @@ void MainWindow::updateBacking() {
         }
     }
     btMeters_->redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Fase 9: SONG PROFILES, SCENES, SETLIST
+// ---------------------------------------------------------------------------
+namespace {
+constexpr unsigned kTransitions[] = {50, 100, 250, 500};
+
+// Le righe di Fl_Browser che iniziano con '@' sono comandi di formato.
+std::string browserText(const std::string& s) { return "@." + s; }
+
+std::string askName(const char* question, const std::string& def) {
+    const char* r = fl_input("%s", def.c_str(), question);
+    if (!r) return {};
+    std::string n = r;
+    while (!n.empty() && std::isspace(static_cast<unsigned char>(n.back()))) n.pop_back();
+    while (!n.empty() && std::isspace(static_cast<unsigned char>(n.front()))) n.erase(n.begin());
+    return n;
+}
+
+bool sameFiles(const PlayerSetup& a, const PlayerSetup& b) { return a.files == b.files; }
+
+// Confronto delle modifiche: niente data di salvataggio, niente percorso base.
+std::string comparable(SongProfile p) {
+    p.modified.clear();
+    return profileToJson(p, {});
+}
+
+LitButton* bigButton(int x, int y, int w, int h, const char* label, Fl_Color c) {
+    auto* b = new LitButton(x, y, w, h, label, c);
+    b->type(FL_NORMAL_BUTTON);  // pulsante a pressione (l'accensione la decide il programma)
+    b->labelsize(16);
+    b->labelfont(FL_HELVETICA_BOLD);
+    return b;
+}
+} // namespace
+
+float MainWindow::transitionSec() const {
+    return static_cast<float>(std::clamp(cfg_.live.transitionMs, 50u, 500u)) / 1000.0f;
+}
+
+std::string MainWindow::selectedProfile() const {
+    const int v = pfList_ ? pfList_->value() : 0;
+    if (v <= 0) return {};
+    const char* t = pfList_->text(v);
+    return t && std::strlen(t) > 2 ? std::string(t + 2) : std::string();
+}
+
+// Stato attuale dell'applicazione come profilo (nome, LOCK e scene dal profilo aperto).
+SongProfile MainWindow::captureProfile() const {
+    SongProfile p = cur_;
+    p.mixerJson = mixer_.toJson();
+    p.analyzer = cfg_.analyzer;
+    p.antiLarsen = cfg_.antiLarsen;
+    p.recording = cfg_.recording;
+    p.click = cfg_.click;
+    for (unsigned k = 0; k < 2; ++k) {
+        const BackingPlayer* pl = bt_[k].player;
+        PlayerSetup& ps = k == 0 ? p.backing : p.multitrack;
+        const auto tracks = pl->tracks();
+        if (tracks.empty()) {
+            // File del profilo non trovati (disco esterno scollegato...): restano
+            // nel profilo, così un salvataggio non li perde.
+            const PlayerSetup& old = k == 0 ? cur_.backing : cur_.multitrack;
+            SongProfile probe;
+            (k == 0 ? probe.backing : probe.multitrack) = old;
+            if (old.files.empty() || missingFiles(probe).empty()) ps = PlayerSetup{};
+            continue;
+        }
+        ps.files.clear();
+        for (const auto& t : tracks) ps.files.push_back(t.path);
+        ps.startSec = std::round(pl->startPoint() * 1000.0) / 1000.0;
+        const double end = pl->endPoint();
+        ps.endSec = end < pl->duration() - 1e-6 ? std::round(end * 1000.0) / 1000.0 : 0.0;
+        ps.loop = pl->loop();
+    }
+    return p;
+}
+
+SceneData MainWindow::captureScene(const std::string& name) const {
+    const auto p = captureProfile();
+    SceneData sc;
+    sc.name = name;
+    sc.mixerJson = p.mixerJson;
+    sc.click = p.click;
+    sc.backing = p.backing;
+    sc.multitrack = p.multitrack;
+    sc.backing.files.clear();     // i file sono del brano, la scena ricorda solo i punti
+    sc.multitrack.files.clear();
+    return sc;
+}
+
+void MainWindow::markProfileSaved() {
+    savedJson_ = comparable(captureProfile());
+    dirty_ = false;
+    if (pfList_) pfList_->deselect();  // la lista evidenzia il profilo aperto
+    refreshProfileInfo();
+}
+
+// Mixer e monitor con la rampa della transizione scelta (50-500 ms).
+void MainWindow::applyMixerState(const std::string& mixerJson) {
+    if (mixerJson.empty()) return;
+    std::string err;
+    if (!mixer_.fromJson(mixerJson, err)) {
+        setStatus("Mixer del profilo non applicato: " + err);
+        return;
+    }
+    for (unsigned b = 0; b < kMonitorBuses; ++b) fbAuto_[b].reset();  // le bande del profilo non sono "automatiche"
+    rampSec_ = transitionSec();
+    rebuildMixerStrips();
+    rebuildMonitorStrips();
+    refreshEqPanel();
+    refreshMonitorPanel();
+    rampSec_ = 0.01f;
+}
+
+// Riporta nei controlli le impostazioni di cfg_ (FFT, anti-Larsen, registrazione, click).
+void MainWindow::applySettingsFromConfig() {
+    fftSize_->value(nearestIndex(kFftSizes, cfg_.analyzer.fftSize));
+    fftAvg_->value(nearestIndex(kAvgChoices, cfg_.analyzer.averagingMs));
+    fftHold_->value(nearestIndex(kHoldChoices, cfg_.analyzer.peakHoldSec));
+    applyAnalyzerControls();
+    const auto& al = cfg_.antiLarsen;
+    alMode_->value(static_cast<int>(al.mode));
+    alSens_->value(al.sensitivity < 0.34f ? 0 : al.sensitivity > 0.66f ? 2 : 1);
+    alMaxFilters_->value(std::clamp(static_cast<int>(al.maxAutoFilters), 1, 8) - 1);
+    static const float kCuts[] = {-6, -9, -12, -15, -18, -24, -30};
+    int cut = 0;
+    for (int i = 0; i < 7; ++i)
+        if (std::fabs(kCuts[i] - al.maxCutDb) < std::fabs(kCuts[cut] - al.maxCutDb)) cut = i;
+    alMaxCut_->value(cut);
+    applyAntiLarsenControls();
+    if (!recording_) {
+        for (size_t i = 0; i < std::size(kRecFormats); ++i)
+            if (kRecFormats[i] == cfg_.recording.format) recFormat_->value(static_cast<int>(i));
+        recInputs_->value(cfg_.recording.inputs);
+        recMaster_->value(cfg_.recording.master);
+        recMonitors_->value(cfg_.recording.monitors);
+        recBacking_->value(cfg_.recording.backing);
+        recClick_->value(cfg_.recording.click);
+    }
+    const auto& ck = cfg_.click;
+    ckOn_->value(ck.enabled);
+    ckFollow_->value(ck.followPlayer);
+    ckBpm_->value(ck.bpm);
+    ckMeter_->value(static_cast<int>(std::clamp(ck.beatsPerBar, 1u, 12u)) - 1);
+    ckAccent_->value(ck.accent);
+    ckLevel_->value(ck.levelDb);
+    ckOffset_->value(ck.offsetSec);
+    applyClickControls();  // salva anche la configurazione
+}
+
+// I pannelli BACKING TRACK seguono lo slot attivo del motore.
+void MainWindow::followActiveSlot() {
+    for (unsigned k = 0; k < 2; ++k) {
+        auto& ui = bt_[k];
+        BackingPlayer* p = k == 0 ? &engine_.backing() : &engine_.multitrack();
+        if (ui.player == p) continue;
+        ui.waveCancel = true;
+        if (ui.waveThread.joinable()) ui.waveThread.join();
+        ui.player = p;
+        startWaveform(k);
+        refreshPlayerPanel(k);
+    }
+}
+
+// Cambio di brano: le basi vanno nello slot non attivo (o ci sono già, se
+// precaricate), poi lo slot diventa attivo e il brano precedente si dissolve.
+void MainWindow::applyProfile(const SongProfile& p) {
+    const int target = 1 - engine_.activeSlot();
+    std::string warn;
+    const bool preloaded = preload_.ready && preload_.name == p.name && sameFiles(preload_.backing, p.backing) &&
+                           sameFiles(preload_.multitrack, p.multitrack);
+    for (unsigned k = 0; k < 2; ++k) {
+        BackingPlayer& pl = k == 0 ? engine_.backingSlot(target) : engine_.multitrackSlot(target);
+        const PlayerSetup& ps = k == 0 ? p.backing : p.multitrack;
+        if (!preloaded) {
+            std::vector<std::filesystem::path> files;
+            std::error_code ec;
+            for (const auto& f : ps.files)
+                if (std::filesystem::is_regular_file(f, ec)) files.push_back(f);
+                else warn += (warn.empty() ? "" : ", ") + f.filename().string() + " mancante";
+            if (files.empty()) pl.unload();
+            else {
+                std::string err, w;
+                if (!pl.load(files, err, &w)) warn += (warn.empty() ? "" : ", ") + err;
+            }
+        }
+        if (pl.state() != BackingPlayer::State::Empty) {
+            pl.setRange(ps.startSec, ps.endSec, ps.loop);
+            pl.stop();  // al punto di inizio, fermo
+        }
+    }
+    preload_ = Preload{};
+    engine_.setActiveSlot(target, transitionSec());
+    switchedAt_ = std::chrono::steady_clock::now();
+    followActiveSlot();
+
+    cfg_.analyzer = p.analyzer;
+    cfg_.antiLarsen = p.antiLarsen;
+    cfg_.recording = p.recording;
+    cfg_.click = p.click;
+    applySettingsFromConfig();
+    btAutoName_ = {};  // i nomi delle tracce sono quelli salvati nel profilo
+    applyMixerState(p.mixerJson);
+
+    cur_ = p;
+    haveProfile_ = true;
+    cfg_.live.lastProfile = p.name;
+    std::string err;
+    saveConfig(paths_.userConfig, cfg_, err);
+    markProfileSaved();
+    if (p.autoPlay) {
+        if (engine_.backing().state() != BackingPlayer::State::Empty) engine_.backing().play();
+        if (engine_.multitrack().state() != BackingPlayer::State::Empty) engine_.multitrack().play();
+    }
+    refreshScenes();
+    refreshSetlist();
+    setStatus("Brano: " + p.name + (preloaded ? " (precaricato)" : "") + (warn.empty() ? "" : "  | " + warn));
+}
+
+void MainWindow::applyScene(size_t index) {
+    if (!haveProfile_ || index >= cur_.scenes.size()) return;
+    const SceneData sc = cur_.scenes[index];
+    cfg_.click = sc.click;
+    applySettingsFromConfig();
+    applyMixerState(sc.mixerJson);
+    for (unsigned k = 0; k < 2; ++k) {
+        BackingPlayer* pl = bt_[k].player;
+        if (pl->state() == BackingPlayer::State::Empty) continue;
+        const PlayerSetup& ps = k == 0 ? sc.backing : sc.multitrack;
+        pl->setRange(ps.startSec, ps.endSec, ps.loop);
+        if (pl->state() != BackingPlayer::State::Playing) pl->seek(pl->startPoint());
+        refreshPlayerPanel(k);
+    }
+    cur_.activeScene = static_cast<int>(index);
+    refreshScenes();
+    setStatus("Scena: " + sc.name);
+}
+
+// Prima di lasciare un profilo modificato: salva (autosalvataggio) o chiede.
+bool MainWindow::confirmLeaveProfile() {
+    if (!haveProfile_ || !dirty_ || cur_.locked) return true;
+    if (cfg_.live.autosave) return saveProfile(true) || true;
+    const int r = fl_choice("Il profilo %s ha modifiche non salvate.", "Annulla", "Salva", "Scarta", cur_.name.c_str());
+    if (r == 0) return false;
+    if (r == 1) return saveProfile(false);
+    return true;
+}
+
+bool MainWindow::openProfile(const std::string& name) {
+    SongProfile p;
+    std::string err;
+    std::vector<std::string> warn;
+    if (!profiles_->load(name, p, err, &warn)) {
+        setStatus("Profilo non caricato: " + err);
+        return false;
+    }
+    applyProfile(p);
+    if (!warn.empty()) setStatus("Brano " + p.name + ": " + warn.front() + (warn.size() > 1 ? " (+altri)" : ""));
+    refreshProfileList();
+    return true;
+}
+
+bool MainWindow::saveProfile(bool quiet) {
+    if (!haveProfile_) return false;
+    SongProfile p = captureProfile();
+    std::string err;
+    if (!profiles_->save(p, err)) {
+        if (!quiet || !cur_.locked) setStatus("Profilo non salvato: " + err);
+        return false;
+    }
+    profiles_->load(p.name, cur_, err);
+    markProfileSaved();
+    if (!quiet) setStatus("Profilo salvato: " + p.name);
+    refreshProfileList();
+    return true;
+}
+
+Fl_Group* MainWindow::buildProfiles(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::SongProfiles)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    profiles_ = std::make_unique<ProfileStore>(paths_.profiles / "Songs");
+    setlists_ = std::make_unique<SetlistStore>(paths_.setlists);
+
+    sectionTitle(x + 10, y + 6, 340, "PROFILI DEI BRANI");
+    pfList_ = new Fl_Hold_Browser(x + 10, y + 34, 340, h - 44);
+    pfList_->textsize(15);
+    pfList_->callback([](Fl_Widget*, void* d) {
+        if (Fl::event_clicks()) {  // doppio clic: apre il brano
+            auto* self = static_cast<MainWindow*>(d);
+            const auto n = self->selectedProfile();
+            if (!n.empty() && self->confirmLeaveProfile()) self->openProfile(n);
+        }
+    }, this);
+
+    const int bx = x + 370;
+    pfTitle_ = new Fl_Box(bx, y + 6, w - bx - 10, 40);
+    pfTitle_->labelsize(24);
+    pfTitle_->labelfont(FL_HELVETICA_BOLD);
+    pfTitle_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+
+    struct B {
+        const char* label;
+        const char* tip;
+        void (*fn)(MainWindow*);
+    };
+    static const B buttons[] = {
+        {"CARICA", "Apre il brano selezionato (doppio clic nella lista)",
+         [](MainWindow* s) {
+             const auto n = s->selectedProfile();
+             if (n.empty()) return s->setStatus("Seleziona un profilo nella lista");
+             if (s->confirmLeaveProfile()) s->openProfile(n);
+         }},
+        {"SALVA", "Salva lo stato attuale nel profilo aperto (copia di sicurezza in Backup/)",
+         [](MainWindow* s) {
+             if (!s->haveProfile_) return s->setStatus("Nessun profilo aperto: usa NUOVO o SALVA CON NOME");
+             s->saveProfile(false);
+         }},
+        {"NUOVO", "Crea un profilo dallo stato attuale (mixer, monitor, EQ, basi, click...)",
+         [](MainWindow* s) {
+             const auto n = askName("Nome del nuovo brano:", "");
+             if (n.empty()) return;
+             SongProfile p = s->captureProfile();
+             p.scenes.clear();
+             p.activeScene = -1;
+             p.locked = false;
+             p.autoPlay = false;
+             std::string err;
+             if (!s->profiles_->saveAs(p, n, err)) return s->setStatus(err);
+             s->cur_ = p;
+             s->haveProfile_ = true;
+             s->cfg_.live.lastProfile = p.name;
+             s->markProfileSaved();
+             s->refreshProfileList();
+             s->refreshScenes();
+             s->setStatus("Nuovo profilo: " + p.name);
+         }},
+        {"SALVA CON NOME", "Salva lo stato attuale come nuovo profilo (non sovrascrive)",
+         [](MainWindow* s) {
+             const auto n = askName("Salva con nome:", s->haveProfile_ ? s->cur_.name + " copia" : "");
+             if (n.empty()) return;
+             SongProfile p = s->captureProfile();
+             std::string err;
+             if (!s->profiles_->saveAs(p, n, err)) return s->setStatus(err);
+             s->cur_ = p;
+             s->haveProfile_ = true;
+             s->cfg_.live.lastProfile = p.name;
+             s->markProfileSaved();
+             s->refreshProfileList();
+             s->setStatus("Profilo salvato come " + p.name);
+         }},
+        {"DUPLICA", "Copia il profilo selezionato con un altro nome",
+         [](MainWindow* s) {
+             const auto src = s->selectedProfile();
+             if (src.empty()) return s->setStatus("Seleziona un profilo nella lista");
+             const auto n = askName("Nome della copia:", src + " copia");
+             std::string err;
+             if (n.empty()) return;
+             if (!s->profiles_->duplicate(src, n, err)) return s->setStatus(err);
+             s->refreshProfileList();
+         }},
+        {"RINOMINA", "Rinomina il profilo selezionato (aggiorna le scalette aperte)",
+         [](MainWindow* s) {
+             const auto src = s->selectedProfile();
+             if (src.empty()) return s->setStatus("Seleziona un profilo nella lista");
+             const auto n = askName("Nuovo nome:", src);
+             std::string err;
+             if (n.empty()) return;
+             if (!s->profiles_->rename(src, n, err)) return s->setStatus(err);
+             const auto real = sanitizeSessionName(n);
+             if (s->haveProfile_ && s->cur_.name == src) {
+                 s->cur_.name = real;
+                 s->cfg_.live.lastProfile = real;
+             }
+             for (auto& song : s->setlist_.songs)
+                 if (song == src) {
+                     song = real;
+                     s->setlistDirty_ = true;
+                 }
+             s->refreshProfileList();
+             s->refreshSetlist();
+         }},
+        {"ELIMINA", "Elimina il profilo selezionato (spostato in Backup/, recuperabile)",
+         [](MainWindow* s) {
+             const auto n = s->selectedProfile();
+             if (n.empty()) return s->setStatus("Seleziona un profilo nella lista");
+             if (fl_choice("Eliminare il profilo %s?\n(Il file viene spostato in Backup/.)", "Annulla", "Elimina", nullptr,
+                           n.c_str()) != 1)
+                 return;
+             std::string err;
+             if (!s->profiles_->remove(n, err)) return s->setStatus(err);
+             if (s->haveProfile_ && s->cur_.name == n) s->haveProfile_ = false;
+             s->refreshProfileList();
+             s->refreshProfileInfo();
+             s->refreshScenes();
+         }},
+        {"ESPORTA", "Copia il profilo selezionato con le sue basi in una cartella",
+         [](MainWindow* s) {
+             const auto n = s->selectedProfile();
+             if (n.empty()) return s->setStatus("Seleziona un profilo nella lista");
+             Fl_Native_File_Chooser fc;
+             fc.title("Cartella di destinazione");
+             fc.type(Fl_Native_File_Chooser::BROWSE_DIRECTORY);
+             if (fc.show() != 0 || !fc.filename() || !*fc.filename()) return;
+             std::filesystem::path out;
+             std::string err;
+             if (!s->profiles_->exportTo(n, fc.filename(), out, err)) return s->setStatus("Esportazione non riuscita: " + err);
+             s->setStatus("Profilo esportato in " + out.string());
+         }},
+        {"IMPORTA", "Importa un profilo esportato (con le basi accanto, in Audio/)",
+         [](MainWindow* s) {
+             Fl_Native_File_Chooser fc;
+             fc.title("Profilo da importare");
+             fc.type(Fl_Native_File_Chooser::BROWSE_FILE);
+             fc.filter("Profilo\t*.json");
+             if (fc.show() != 0 || !fc.filename() || !*fc.filename()) return;
+             std::string name, err;
+             if (!s->profiles_->importFrom(fc.filename(), name, err)) return s->setStatus("Importazione non riuscita: " + err);
+             s->refreshProfileList();
+             s->setStatus("Profilo importato: " + name);
+         }},
+    };
+    int by = y + 56;
+    for (size_t i = 0; i < std::size(buttons); ++i) {
+        auto* b = new Fl_Button(bx + static_cast<int>(i % 3) * 172, by + static_cast<int>(i / 3) * 46, 164, 40, buttons[i].label);
+        b->labelfont(FL_HELVETICA_BOLD);
+        b->tooltip(buttons[i].tip);
+        b->callback([](Fl_Widget* wd, void* d) {
+            const auto* bb = static_cast<const B*>(wd->user_data());
+            (void)bb;
+            (void)d;
+        });
+        // user_data contiene il pulsante della tabella; la finestra si ricava dal genitore.
+        b->user_data(const_cast<B*>(&buttons[i]));
+        b->callback([](Fl_Widget* wd, void* d) {
+            auto* self = static_cast<MainWindow*>(wd->window());
+            static_cast<const B*>(d)->fn(self);
+        }, const_cast<B*>(&buttons[i]));
+    }
+    by += 3 * 46 + 6;
+    pfLock_ = new LitButton(bx, by, 164, 40, "LOCK", fl_rgb_color(230, 70, 60));
+    pfLock_->labelfont(FL_HELVETICA_BOLD);
+    pfLock_->tooltip("Profilo bloccato: niente salvataggi (nemmeno automatici), rinomina o eliminazione");
+    pfLock_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        if (!s->haveProfile_) {
+            s->pfLock_->value(0);
+            return s->setStatus("Nessun profilo aperto");
+        }
+        std::string err;
+        const bool lock = !s->cur_.locked;
+        if (lock && s->dirty_) s->saveProfile(true);  // le ultime modifiche entrano nel profilo bloccato
+        if (!s->profiles_->setLocked(s->cur_.name, lock, err)) return s->setStatus(err);
+        s->profiles_->load(s->cur_.name, s->cur_, err);
+        s->markProfileSaved();
+        s->refreshProfileList();
+    }, this);
+
+    pfTrans_ = new Fl_Choice(bx + 300, by + 6, 110, 30, "Transizione");
+    for (unsigned t : kTransitions) pfTrans_->add((std::to_string(t) + " ms").c_str());
+    pfTrans_->value(nearestIndex(kTransitions, cfg_.live.transitionMs));
+    pfTrans_->tooltip("Durata del passaggio di volumi, mandate e basi al cambio di scena o di brano");
+    pfAutoPlay_ = new Fl_Check_Button(bx + 420, by + 6, 200, 30, "Base in AUTOPLAY");
+    pfAutoPlay_->tooltip("La base del brano parte da sola quando il brano viene richiamato");
+    by += 46;
+    pfAutosave_ = new Fl_Check_Button(bx, by, 200, 30, "Salvataggio automatico ogni");
+    pfAutosave_->value(cfg_.live.autosave);
+    pfAutosaveSec_ = new Fl_Value_Input(bx + 230, by, 60, 30);
+    pfAutosaveSec_->range(15, 600);
+    pfAutosaveSec_->step(5);
+    pfAutosaveSec_->value(cfg_.live.autosaveSec);
+    auto* sec = new Fl_Box(bx + 294, by, 30, 30, "s");
+    sec->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    auto liveCb = [](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        auto& l = s->cfg_.live;
+        l.transitionMs = kTransitions[std::clamp(s->pfTrans_->value(), 0, 3)];
+        l.autosave = s->pfAutosave_->value() != 0;
+        l.autosaveSec = static_cast<unsigned>(std::clamp(s->pfAutosaveSec_->value(), 15.0, 600.0));
+        s->pfAutosaveSec_->value(l.autosaveSec);
+        std::string err;
+        if (!saveConfig(s->paths_.userConfig, s->cfg_, err)) s->setStatus("Impostazioni non salvate: " + err);
+    };
+    for (Fl_Widget* wd : std::initializer_list<Fl_Widget*>{pfTrans_, pfAutosave_, pfAutosaveSec_}) wd->callback(liveCb, this);
+    pfAutoPlay_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        if (s->haveProfile_) s->cur_.autoPlay = s->pfAutoPlay_->value() != 0;  // il profilo risulta modificato
+    }, this);
+    by += 44;
+    pfInfo_ = new Fl_Box(bx, by, w - bx - 10, y + h - by - 10);
+    pfInfo_->box(FL_FLAT_BOX);
+    pfInfo_->color(fl_rgb_color(30, 31, 34));
+    pfInfo_->labelfont(FL_COURIER);
+    pfInfo_->labelsize(14);
+    pfInfo_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_CLIP);
+    g->resizable(pfInfo_);
+    g->end();
+    refreshProfileList();
+    refreshProfileInfo();
+    return g;
+}
+
+void MainWindow::refreshProfileList() {
+    if (!pfList_) return;
+    const auto sel = selectedProfile();
+    pfList_->clear();
+    int line = 0, i = 0;
+    for (const auto& n : profiles_->list()) {
+        ++i;
+        const bool open = haveProfile_ && n == cur_.name;
+        pfList_->add(((open ? "> " : "  ") + n).c_str());
+        if (n == sel || (sel.empty() && open)) line = i;
+    }
+    if (line) pfList_->value(line);
+    // Elenco per l'aggiunta alla scaletta.
+    if (slAdd_) {
+        slAddNames_ = profiles_->list();
+        fillChoice(slAdd_, slAddNames_, slAdd_->value());
+    }
+    refreshProfileInfo();
+}
+
+void MainWindow::refreshProfileInfo() {
+    if (!pfInfo_) return;
+    pfTitleText_ = haveProfile_ ? cur_.name + (dirty_ ? "  *" : "") : "Nessun profilo aperto";
+    pfTitle_->label(pfTitleText_.c_str());
+    pfTitle_->labelcolor(haveProfile_ && cur_.locked ? fl_rgb_color(230, 90, 80) : fl_rgb_color(235, 235, 235));
+    pfLock_->value(haveProfile_ && cur_.locked);
+    pfAutoPlay_->value(haveProfile_ && cur_.autoPlay);
+    std::string t;
+    if (!haveProfile_) {
+        t = "Crea un profilo con NUOVO: memorizza mixer, Master, monitor, routing,\n"
+            "EQ e notch, basi (file, punti, loop), click, FFT, anti-Larsen e\n"
+            "registrazione. Doppio clic su un brano per richiamarlo.";
+    } else {
+        auto line = [&](const std::string& a, const std::string& b) { t += a + std::string(a.size() < 14 ? 14 - a.size() : 0, ' ') + b + "\n"; };
+        line("Stato", cur_.locked ? "BLOCCATO (LOCK)" : dirty_ ? "modificato, non salvato" : "salvato");
+        line("Salvato il", cur_.modified.empty() ? "-" : cur_.modified);
+        line("Scene", std::to_string(cur_.scenes.size()));
+        line("Click", std::to_string(static_cast<int>(cur_.click.bpm)) + " BPM, " + std::to_string(cur_.click.beatsPerBar) + "/4" +
+                          (cur_.click.enabled ? "" : " (spento)"));
+        auto files = [](const PlayerSetup& ps) {
+            std::string s;
+            for (const auto& f : ps.files) s += (s.empty() ? "" : ", ") + f.filename().string();
+            return s.empty() ? std::string("-") : s;
+        };
+        line("Base", files(cur_.backing));
+        line("Multitraccia", files(cur_.multitrack));
+        const auto miss = missingFiles(cur_);
+        if (!miss.empty()) line("MANCANTI", std::to_string(miss.size()) + " file (es. " + miss.front().string() + ")");
+        line("Copie", std::to_string(profiles_->backups(cur_.name).size()) + " in " + (profiles_->dir() / "Backup").string());
+        line("File", profiles_->fileOf(cur_.name).string());
+    }
+    pfInfoText_ = t;
+    pfInfo_->label(pfInfoText_.c_str());
+    if (auto* p = pfInfo_->parent()) p->redraw();
+}
+
+Fl_Group* MainWindow::buildScenes(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Scenes)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    scTitle_ = new Fl_Box(x + 10, y + 6, w - 20, 34);
+    scTitle_->labelsize(20);
+    scTitle_->labelfont(FL_HELVETICA_BOLD);
+    scTitle_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    scList_ = new Fl_Hold_Browser(x + 10, y + 46, 300, h - 56);
+    scList_->textsize(15);
+    scList_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        if (Fl::event_clicks() && s->scList_->value() > 0) s->applyScene(static_cast<size_t>(s->scList_->value() - 1));
+    }, this);
+
+    auto sel = [](MainWindow* s) { return s->scList_->value() - 1; };
+    struct B {
+        const char* label;
+        const char* tip;
+        void (*fn)(MainWindow*, int);
+    };
+    static const B buttons[] = {
+        {"NUOVA", "Memorizza lo stato attuale come nuova scena del brano",
+         [](MainWindow* s, int) {
+             if (!s->haveProfile_) return s->setStatus("Apri o crea prima un profilo (SONG PROFILES)");
+             const auto n = askName("Nome della scena:", "SCENA " + std::to_string(s->cur_.scenes.size() + 1));
+             if (n.empty()) return;
+             s->cur_.scenes.push_back(s->captureScene(n));
+             s->cur_.activeScene = static_cast<int>(s->cur_.scenes.size()) - 1;
+             s->refreshScenes();
+         }},
+        {"AGGIORNA", "Sostituisce la scena selezionata con lo stato attuale",
+         [](MainWindow* s, int i) {
+             if (i < 0) return s->setStatus("Seleziona una scena");
+             s->cur_.scenes[static_cast<size_t>(i)] = s->captureScene(s->cur_.scenes[static_cast<size_t>(i)].name);
+             s->refreshScenes();
+         }},
+        {"RICHIAMA", "Applica la scena selezionata (con la transizione scelta)",
+         [](MainWindow* s, int i) {
+             if (i >= 0) s->applyScene(static_cast<size_t>(i));
+         }},
+        {"RINOMINA", "Rinomina la scena selezionata",
+         [](MainWindow* s, int i) {
+             if (i < 0) return;
+             const auto n = askName("Nuovo nome della scena:", s->cur_.scenes[static_cast<size_t>(i)].name);
+             if (!n.empty()) s->cur_.scenes[static_cast<size_t>(i)].name = n;
+             s->refreshScenes();
+         }},
+        {"ELIMINA", "Elimina la scena selezionata",
+         [](MainWindow* s, int i) {
+             if (i < 0) return;
+             if (fl_choice("Eliminare la scena %s?", "Annulla", "Elimina", nullptr, s->cur_.scenes[static_cast<size_t>(i)].name.c_str()) != 1)
+                 return;
+             s->cur_.scenes.erase(s->cur_.scenes.begin() + i);
+             s->cur_.activeScene = -1;
+             s->refreshScenes();
+         }},
+        {"SU", "Sposta la scena prima",
+         [](MainWindow* s, int i) {
+             if (i <= 0) return;
+             std::swap(s->cur_.scenes[static_cast<size_t>(i)], s->cur_.scenes[static_cast<size_t>(i - 1)]);
+             s->cur_.activeScene = -1;
+             s->refreshScenes();
+             s->scList_->value(i);
+         }},
+        {"GIU'", "Sposta la scena dopo",
+         [](MainWindow* s, int i) {
+             if (i < 0 || i + 1 >= static_cast<int>(s->cur_.scenes.size())) return;
+             std::swap(s->cur_.scenes[static_cast<size_t>(i)], s->cur_.scenes[static_cast<size_t>(i + 1)]);
+             s->cur_.activeScene = -1;
+             s->refreshScenes();
+             s->scList_->value(i + 2);
+         }},
+    };
+    const int bx = x + 324;
+    for (size_t i = 0; i < std::size(buttons); ++i) {
+        auto* b = new Fl_Button(bx + static_cast<int>(i) * 106, y + 46, 100, 36, buttons[i].label);
+        b->labelfont(FL_HELVETICA_BOLD);
+        b->tooltip(buttons[i].tip);
+        b->callback([](Fl_Widget* wd, void* d) {
+            auto* self = static_cast<MainWindow*>(wd->window());
+            const int i = self->scList_->value() - 1;
+            static_cast<const B*>(d)->fn(self, self->haveProfile_ ? i : -1);
+        }, const_cast<B*>(&buttons[i]));
+    }
+    (void)sel;
+
+    // Pulsanti grandi: una scena per pulsante, più PREV/NEXT.
+    const int gy = y + 100, gw = w - (bx - x) - 10;
+    const int bw = (gw - 3 * 10) / 4, bh = std::clamp((h - 100 - 90) / 2 - 10, 60, 140);
+    for (unsigned i = 0; i < kSceneButtons; ++i) {
+        auto* b = bigButton(bx + static_cast<int>(i % 4) * (bw + 10), gy + static_cast<int>(i / 4) * (bh + 10), bw, bh, "",
+                            fl_rgb_color(240, 150, 40));
+        b->labelsize(20);
+        b->callback([](Fl_Widget* wd, void* d) {
+            static_cast<MainWindow*>(wd->window())->applyScene(reinterpret_cast<uintptr_t>(d));
+        }, reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+        scBig_[i] = b;
+    }
+    const int ny = gy + 2 * (bh + 10);
+    auto* prev = bigButton(bx, ny, bw * 2 + 10, 70, "@<  SCENA PRECEDENTE", fl_rgb_color(110, 170, 240));
+    auto* next = bigButton(bx + 2 * (bw + 10), ny, bw * 2 + 10, 70, "SCENA SUCCESSIVA  @>", fl_rgb_color(110, 170, 240));
+    prev->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        if (s->haveProfile_ && !s->cur_.scenes.empty()) s->applyScene(static_cast<size_t>(std::max(0, s->cur_.activeScene - 1)));
+    }, this);
+    next->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        if (s->haveProfile_ && !s->cur_.scenes.empty())
+            s->applyScene(static_cast<size_t>(std::min(static_cast<int>(s->cur_.scenes.size()) - 1, s->cur_.activeScene + 1)));
+    }, this);
+    auto* note = new Fl_Box(bx, ny + 80, gw, 40,
+                            "Una scena ricorda volumi, pan, mute, solo, monitor, routing, EQ e notch, click e punti delle basi.\n"
+                            "Le scene fanno parte del profilo del brano: salva il profilo (o lascia l'autosalvataggio).");
+    note->labelsize(12);
+    note->labelcolor(fl_rgb_color(170, 170, 170));
+    note->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    g->resizable(nullptr);
+    g->end();
+    refreshScenes();
+    return g;
+}
+
+void MainWindow::refreshScenes() {
+    if (!scList_) return;
+    scTitleText_ = haveProfile_ ? "Scene di: " + cur_.name : "Nessun profilo aperto (SONG PROFILES)";
+    scTitle_->label(scTitleText_.c_str());
+    const int keep = scList_->value();
+    scList_->clear();
+    const auto& sc = cur_.scenes;
+    for (size_t i = 0; haveProfile_ && i < sc.size(); ++i)
+        scList_->add(browserText((static_cast<int>(i) == cur_.activeScene ? "> " : "  ") + std::to_string(i + 1) + ". " + sc[i].name).c_str());
+    if (keep > 0 && keep <= scList_->size()) scList_->value(keep);
+    for (unsigned i = 0; i < kSceneButtons; ++i) {
+        auto* b = scBig_[i];
+        if (haveProfile_ && i < sc.size()) {
+            scBigText_[i] = menuText(sc[i].name);
+            b->label(sc[i].name.c_str());
+            b->copy_label(sc[i].name.c_str());
+            b->value(static_cast<int>(i) == cur_.activeScene);
+            b->activate();
+        } else {
+            b->label("");
+            b->value(0);
+            b->deactivate();
+        }
+    }
+    if (auto* p = scList_->parent()) p->redraw();
+}
+
+Fl_Group* MainWindow::buildSetlist(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Setlist)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+
+    // Colonna 1: file delle scalette.
+    sectionTitle(x + 10, y + 6, 240, "SCALETTE");
+    slFiles_ = new Fl_Hold_Browser(x + 10, y + 34, 240, h - 34 - 150);
+    slFiles_->textsize(14);
+    struct B {
+        const char* label;
+        void (*fn)(MainWindow*);
+    };
+    auto fileName = [](MainWindow* s) -> std::string {
+        const int v = s->slFiles_->value();
+        const char* t = v > 0 ? s->slFiles_->text(v) : nullptr;
+        return t && std::strlen(t) > 2 ? std::string(t + 2) : std::string();
+    };
+    (void)fileName;
+    static const B fileButtons[] = {
+        {"NUOVA",
+         [](MainWindow* s) {
+             const auto n = askName("Nome della scaletta:", "");
+             if (n.empty()) return;
+             s->setlist_ = Setlist{};
+             s->setlist_.name = sanitizeSessionName(n);
+             s->songIdx_ = -1;
+             std::string err;
+             if (!s->setlists_->save(s->setlist_, err)) return s->setStatus(err);
+             s->setlistDirty_ = false;
+             s->refreshSetlistFiles();
+             s->refreshSetlist();
+         }},
+        {"APRI",
+         [](MainWindow* s) {
+             const int v = s->slFiles_->value();
+             const char* t = v > 0 ? s->slFiles_->text(v) : nullptr;
+             if (!t || std::strlen(t) <= 2) return s->setStatus("Seleziona una scaletta");
+             Setlist sl;
+             std::string err;
+             if (!s->setlists_->load(t + 2, sl, err)) return s->setStatus(err);
+             s->setlist_ = sl;
+             s->songIdx_ = -1;
+             s->setlistDirty_ = false;
+             s->preload_ = Preload{};
+             s->cfg_.live.lastSetlist = sl.name;
+             saveConfig(s->paths_.userConfig, s->cfg_, err);
+             s->refreshSetlistFiles();
+             s->refreshSetlist();
+         }},
+        {"SALVA",
+         [](MainWindow* s) {
+             if (s->setlist_.name.empty()) {
+                 const auto n = askName("Nome della scaletta:", "");
+                 if (n.empty()) return;
+                 s->setlist_.name = sanitizeSessionName(n);
+             }
+             std::string err;
+             if (!s->setlists_->save(s->setlist_, err)) return s->setStatus(err);
+             s->setlistDirty_ = false;
+             s->refreshSetlistFiles();
+             s->refreshSetlist();
+             s->setStatus("Scaletta salvata: " + s->setlist_.name);
+         }},
+        {"RINOMINA",
+         [](MainWindow* s) {
+             if (s->setlist_.name.empty()) return;
+             const auto n = askName("Nuovo nome della scaletta:", s->setlist_.name);
+             std::string err;
+             if (n.empty()) return;
+             if (!s->setlists_->rename(s->setlist_.name, n, err)) return s->setStatus(err);
+             s->setlist_.name = sanitizeSessionName(n);
+             s->refreshSetlistFiles();
+             s->refreshSetlist();
+         }},
+        {"ELIMINA",
+         [](MainWindow* s) {
+             if (s->setlist_.name.empty()) return;
+             if (fl_choice("Eliminare la scaletta %s?\n(I profili dei brani restano.)", "Annulla", "Elimina", nullptr,
+                           s->setlist_.name.c_str()) != 1)
+                 return;
+             std::string err;
+             if (!s->setlists_->remove(s->setlist_.name, err)) return s->setStatus(err);
+             s->setlist_ = Setlist{};
+             s->songIdx_ = -1;
+             s->refreshSetlistFiles();
+             s->refreshSetlist();
+         }},
+        {"ESPORTA PROGETTO",
+         [](MainWindow* s) {
+             if (s->setlist_.songs.empty()) return s->setStatus("Scaletta vuota");
+             Fl_Native_File_Chooser fc;
+             fc.title("Cartella di destinazione del progetto");
+             fc.type(Fl_Native_File_Chooser::BROWSE_DIRECTORY);
+             if (fc.show() != 0 || !fc.filename() || !*fc.filename()) return;
+             std::filesystem::path out;
+             std::string err;
+             if (!s->setlists_->exportProject(s->setlist_, *s->profiles_, fc.filename(), out, err))
+                 return s->setStatus("Esportazione non riuscita: " + err);
+             s->setStatus("Progetto esportato in " + out.string());
+         }},
+    };
+    for (size_t i = 0; i < std::size(fileButtons); ++i) {
+        auto* b = new Fl_Button(x + 10 + static_cast<int>(i % 2) * 122, y + h - 144 + static_cast<int>(i / 2) * 46, 118, 40,
+                                fileButtons[i].label);
+        b->labelsize(i == 5 ? 11 : 14);
+        b->labelfont(FL_HELVETICA_BOLD);
+        b->callback([](Fl_Widget* wd, void* d) { static_cast<const B*>(d)->fn(static_cast<MainWindow*>(wd->window())); },
+                    const_cast<B*>(&fileButtons[i]));
+    }
+
+    // Colonna 2: brani della scaletta.
+    const int sx = x + 266, sw = 360;
+    slTitle_ = new Fl_Box(sx, y + 6, sw, 24);
+    slTitle_->labelfont(FL_HELVETICA_BOLD);
+    slTitle_->labelsize(15);
+    slTitle_->labelcolor(fl_rgb_color(240, 130, 30));
+    slTitle_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    slSongs_ = new Fl_Hold_Browser(sx, y + 34, sw, h - 34 - 104);
+    slSongs_->textsize(16);
+    slSongs_->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        if (Fl::event_clicks() && s->slSongs_->value() > 0) s->gotoSong(s->slSongs_->value() - 1);
+    }, this);
+    slAdd_ = new Fl_Choice(sx, y + h - 98, sw - 106, 40);
+    slAdd_->tooltip("Profilo da aggiungere alla scaletta");
+    auto* add = new Fl_Button(sx + sw - 100, y + h - 98, 100, 40, "AGGIUNGI");
+    add->labelfont(FL_HELVETICA_BOLD);
+    add->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        const int v = s->slAdd_->value();
+        if (v < 0 || v >= static_cast<int>(s->slAddNames_.size())) return s->setStatus("Nessun profilo da aggiungere");
+        const int at = s->slSongs_->value() > 0 ? s->slSongs_->value() : static_cast<int>(s->setlist_.songs.size());
+        s->setlist_.songs.insert(s->setlist_.songs.begin() + at, s->slAddNames_[static_cast<size_t>(v)]);
+        if (s->songIdx_ >= at) ++s->songIdx_;
+        s->setlistDirty_ = true;
+        s->refreshSetlist();
+        s->slSongs_->value(at + 1);
+    }, this);
+    static const B songButtons[] = {
+        {"TOGLI",
+         [](MainWindow* s) {
+             const int i = s->slSongs_->value() - 1;
+             if (i < 0) return;
+             s->setlist_.songs.erase(s->setlist_.songs.begin() + i);
+             if (s->songIdx_ == i) s->songIdx_ = -1;
+             else if (s->songIdx_ > i) --s->songIdx_;
+             s->setlistDirty_ = true;
+             s->refreshSetlist();
+         }},
+        {"SU",
+         [](MainWindow* s) {
+             const int i = s->slSongs_->value() - 1;
+             if (i <= 0) return;
+             std::swap(s->setlist_.songs[static_cast<size_t>(i)], s->setlist_.songs[static_cast<size_t>(i - 1)]);
+             if (s->songIdx_ == i) s->songIdx_ = i - 1;
+             else if (s->songIdx_ == i - 1) s->songIdx_ = i;
+             s->setlistDirty_ = true;
+             s->refreshSetlist();
+             s->slSongs_->value(i);
+         }},
+        {"GIU'",
+         [](MainWindow* s) {
+             const int i = s->slSongs_->value() - 1;
+             if (i < 0 || i + 1 >= static_cast<int>(s->setlist_.songs.size())) return;
+             std::swap(s->setlist_.songs[static_cast<size_t>(i)], s->setlist_.songs[static_cast<size_t>(i + 1)]);
+             if (s->songIdx_ == i) s->songIdx_ = i + 1;
+             else if (s->songIdx_ == i + 1) s->songIdx_ = i;
+             s->setlistDirty_ = true;
+             s->refreshSetlist();
+             s->slSongs_->value(i + 2);
+         }},
+    };
+    for (size_t i = 0; i < std::size(songButtons); ++i) {
+        auto* b = new Fl_Button(sx + static_cast<int>(i) * 122, y + h - 52, 116, 40, songButtons[i].label);
+        b->labelfont(FL_HELVETICA_BOLD);
+        b->callback([](Fl_Widget* wd, void* d) { static_cast<const B*>(d)->fn(static_cast<MainWindow*>(wd->window())); },
+                    const_cast<B*>(&songButtons[i]));
+    }
+
+    // Colonna 3: navigazione per il concerto.
+    const int nx = sx + sw + 16, nw = w - (nx - x) - 10;
+    sectionTitle(nx, y + 6, nw, "IN SCENA");
+    slNow_ = new Fl_Box(nx, y + 34, nw, 90);
+    slNow_->box(FL_FLAT_BOX);
+    slNow_->color(fl_rgb_color(30, 31, 34));
+    slNow_->labelsize(26);
+    slNow_->labelfont(FL_HELVETICA_BOLD);
+    slNow_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP | FL_ALIGN_WRAP);
+    slNext_ = new Fl_Box(nx, y + 130, nw, 60);
+    slNext_->box(FL_FLAT_BOX);
+    slNext_->color(fl_rgb_color(30, 31, 34));
+    slNext_->labelsize(17);
+    slNext_->labelcolor(fl_rgb_color(170, 200, 225));
+    slNext_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP | FL_ALIGN_WRAP);
+    const int bh = std::clamp((h - 210 - 20) / 3, 60, 120);
+    auto* prev = bigButton(nx, y + 200, nw / 2 - 5, bh, "@<  PREV SONG", fl_rgb_color(110, 170, 240));
+    auto* next = bigButton(nx + nw / 2 + 5, y + 200, nw - nw / 2 - 5, bh, "NEXT SONG  @>", fl_rgb_color(110, 170, 240));
+    auto* load = bigButton(nx, y + 210 + bh, nw, bh, "CARICA IL BRANO SELEZIONATO", fl_rgb_color(240, 150, 40));
+    auto* play = bigButton(nx, y + 220 + 2 * bh, nw, bh, "@>  PLAY / PAUSA BASE", fl_rgb_color(70, 190, 90));
+    prev->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        s->gotoSong(setlistPrevious(s->setlist_, s->songIdx_ < 0 ? 1 : s->songIdx_));
+    }, this);
+    next->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        s->gotoSong(setlistNext(s->setlist_, s->songIdx_));
+    }, this);
+    load->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        if (s->slSongs_->value() > 0) s->gotoSong(s->slSongs_->value() - 1);
+    }, this);
+    play->callback([](Fl_Widget*, void* d) {
+        auto* s = static_cast<MainWindow*>(d);
+        for (auto* p : {&s->engine_.backing(), &s->engine_.multitrack()}) {
+            if (p->state() == BackingPlayer::State::Empty) continue;
+            if (p->state() == BackingPlayer::State::Playing) p->pause();
+            else p->play();
+        }
+    }, this);
+    for (auto* b : {prev, next, load, play}) b->when(FL_WHEN_RELEASE);
+    g->resizable(nullptr);
+    g->end();
+    refreshSetlistFiles();
+    refreshSetlist();
+    return g;
+}
+
+void MainWindow::refreshSetlistFiles() {
+    if (!slFiles_) return;
+    slFiles_->clear();
+    int i = 0;
+    for (const auto& n : setlists_->list()) {
+        ++i;
+        const bool open = n == setlist_.name;
+        slFiles_->add(((open ? "> " : "  ") + n).c_str());
+        if (open) slFiles_->value(i);
+    }
+}
+
+void MainWindow::refreshSetlist() {
+    if (!slSongs_) return;
+    slTitleText_ = setlist_.name.empty() ? std::string("BRANI (scaletta non salvata)")
+                                         : "BRANI DI " + upper(setlist_.name) + (setlistDirty_ ? "  *" : "");
+    slTitle_->label(slTitleText_.c_str());
+    const int keep = slSongs_->value();
+    slSongs_->clear();
+    for (size_t i = 0; i < setlist_.songs.size(); ++i) {
+        const auto& n = setlist_.songs[i];
+        const bool exists = profiles_->exists(n);
+        const bool now = static_cast<int>(i) == songIdx_;
+        std::string line = std::string(now ? "@b" : "") + (exists ? "" : "@C1") + "@." + (now ? ">  " : "    ") +
+                           std::to_string(i + 1) + ". " + n + (exists ? "" : "  (profilo mancante)");
+        slSongs_->add(line.c_str());
+    }
+    if (keep > 0 && keep <= slSongs_->size()) slSongs_->value(keep);
+    const bool current = songIdx_ >= 0 && songIdx_ < static_cast<int>(setlist_.songs.size()) && haveProfile_ &&
+                         cur_.name == setlist_.songs[static_cast<size_t>(songIdx_)];
+    slNowText_ = current ? std::to_string(songIdx_ + 1) + ". " + cur_.name
+                         : haveProfile_ ? cur_.name + "  (fuori scaletta)" : std::string("-");
+    slNow_->label(slNowText_.c_str());
+    const int nxt = setlist_.songs.empty() ? -1 : songIdx_ + 1;
+    if (nxt >= 0 && nxt < static_cast<int>(setlist_.songs.size())) {
+        const auto& n = setlist_.songs[static_cast<size_t>(nxt)];
+        slNextText_ = "Prossimo: " + n + (preload_.name == n ? (preload_.ready ? "   [basi precaricate]" : "   [" + preload_.error + "]")
+                                                             : "   [precarico in attesa]");
+    } else {
+        slNextText_ = setlist_.songs.empty() ? "Scaletta vuota: aggiungi i brani" : "Fine della scaletta";
+    }
+    slNext_->label(slNextText_.c_str());
+    if (auto* p = slSongs_->parent()) p->redraw();
+}
+
+void MainWindow::gotoSong(int index) {
+    if (index < 0 || index >= static_cast<int>(setlist_.songs.size())) return;
+    if (!confirmLeaveProfile()) return;
+    const auto name = setlist_.songs[static_cast<size_t>(index)];
+    if (!profiles_->exists(name)) {
+        setStatus("Profilo mancante: " + name);
+        return;
+    }
+    songIdx_ = index;
+    openProfile(name);
+    refreshSetlist();
+}
+
+// Precarica nello slot non attivo le basi del brano successivo della scaletta
+// (a dissolvenza finita): il cambio di brano diventa immediato.
+void MainWindow::preloadNext() {
+    const int nxt = songIdx_ + 1;
+    if (songIdx_ < 0 || nxt >= static_cast<int>(setlist_.songs.size())) return;
+    const auto& name = setlist_.songs[static_cast<size_t>(nxt)];
+    if (preload_.name == name) return;
+    preload_ = Preload{};
+    preload_.name = name;
+    SongProfile p;
+    std::string err;
+    if (!profiles_->load(name, p, err)) {
+        preload_.error = "profilo non leggibile";
+        refreshSetlist();
+        return;
+    }
+    const int slot = 1 - engine_.activeSlot();
+    for (unsigned k = 0; k < 2; ++k) {
+        BackingPlayer& pl = k == 0 ? engine_.backingSlot(slot) : engine_.multitrackSlot(slot);
+        const PlayerSetup& ps = k == 0 ? p.backing : p.multitrack;
+        if (!missingFiles(p).empty()) {
+            preload_.error = "file mancanti";
+            refreshSetlist();
+            return;
+        }
+        if (ps.files.empty()) {
+            pl.unload();
+            continue;
+        }
+        if (!pl.load(ps.files, err)) {
+            preload_.error = "basi non caricate";
+            refreshSetlist();
+            return;
+        }
+    }
+    preload_.backing = p.backing;
+    preload_.multitrack = p.multitrack;
+    preload_.ready = true;
+    refreshSetlist();
+}
+
+// Thread GUI, a ogni tick: profilo all'avvio, modifiche, autosalvataggio, precarico.
+void MainWindow::updateLive() {
+    const auto now = std::chrono::steady_clock::now();
+    if (!startupDone_ && mixer_.size() > 0) {
+        startupDone_ = true;
+        if (!cfg_.live.lastSetlist.empty()) {
+            Setlist sl;
+            std::string err;
+            if (setlists_->load(cfg_.live.lastSetlist, sl, err)) setlist_ = sl;
+        }
+        if (!cfg_.live.lastProfile.empty() && profiles_->exists(cfg_.live.lastProfile)) {
+            openProfile(cfg_.live.lastProfile);
+            for (size_t i = 0; i < setlist_.songs.size(); ++i)
+                if (setlist_.songs[i] == cur_.name) {
+                    songIdx_ = static_cast<int>(i);
+                    break;
+                }
+        }
+        refreshSetlistFiles();
+        refreshSetlist();
+    }
+    if (!haveProfile_ || now - lastDirtyCheck_ < std::chrono::seconds(1)) return;
+    lastDirtyCheck_ = now;
+    const bool d = comparable(captureProfile()) != savedJson_;
+    if (d && !dirty_) dirtySince_ = now;
+    if (d != dirty_) {
+        dirty_ = d;
+        refreshProfileInfo();
+    }
+    if (dirty_ && cfg_.live.autosave && !cur_.locked && now - dirtySince_ >= std::chrono::seconds(cfg_.live.autosaveSec)) {
+        if (saveProfile(true)) setStatus("Salvataggio automatico: " + cur_.name);
+        else dirtySince_ = now;  // nuovo tentativo al prossimo intervallo
+    }
+    // Precarico solo a dissolvenza conclusa (lo slot non attivo è libero).
+    if (now - switchedAt_ > std::chrono::milliseconds(1500)) preloadNext();
+}
+
+// ---------------------------------------------------------------------------
+// Fase 10: schermata LIVE (concerto) e scorciatoie da tastiera
+// ---------------------------------------------------------------------------
+namespace {
+Fl_Box* liveBox(int x, int y, int w, int h, int size, Fl_Color fg) {
+    auto* b = new Fl_Box(x, y, w, h);
+    b->box(FL_FLAT_BOX);
+    b->color(fl_rgb_color(26, 27, 30));
+    b->labelsize(size);
+    b->labelfont(FL_HELVETICA_BOLD);
+    b->labelcolor(fg);
+    b->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP | FL_ALIGN_WRAP);
+    return b;
+}
+} // namespace
+
+Fl_Group* MainWindow::buildLive(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Live)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    const int mw = 300;                       // meter a destra
+    const int lw = w - mw - 30;
+    const Fl_Color white = fl_rgb_color(240, 240, 240), blue = fl_rgb_color(150, 195, 235);
+    lvSong_ = liveBox(x + 10, y + 8, lw, 74, 40, white);
+    lvNext_ = liveBox(x + 10, y + 86, lw, 40, 20, blue);
+    const int iw = (lw - 20) / 3;
+    lvScene_ = liveBox(x + 10, y + 132, iw, 64, 22, fl_rgb_color(245, 170, 60));
+    lvPlayer_ = liveBox(x + 20 + iw, y + 132, iw, 64, 22, fl_rgb_color(120, 215, 130));
+    lvClick_ = liveBox(x + 30 + 2 * iw, y + 132, lw - 2 * iw - 20, 64, 22, white);
+    lvRec_ = liveBox(x + 10, y + 202, iw, 54, 18, white);
+    lvOuts_ = liveBox(x + 20 + iw, y + 202, lw - iw - 10, 54, 14, fl_rgb_color(200, 200, 200));
+    lvOuts_->labelfont(FL_COURIER_BOLD);
+
+    // Pulsanti grandi: due righe da quattro.
+    struct B {
+        const char* label;
+        int action;
+        Fl_Color color;
+    };
+    const B buttons[] = {
+        {"@<<  PREV SONG", kPrevSong, fl_rgb_color(110, 170, 240)},
+        {"NEXT SONG  @>>", kNextSong, fl_rgb_color(110, 170, 240)},
+        {"LOAD", kLoad, fl_rgb_color(240, 150, 40)},
+        {"PREV SCENE", kPrevScene, fl_rgb_color(245, 170, 60)},
+        {"@>  PLAY", kPlay, fl_rgb_color(70, 190, 90)},
+        {"@square  STOP", kStop, fl_rgb_color(230, 80, 70)},
+        {"@|<  RESTART", kRestart, fl_rgb_color(200, 200, 200)},
+        {"NEXT SCENE", kNextScene, fl_rgb_color(245, 170, 60)},
+    };
+    const int top = y + 266, bh = std::max(70, (y + h - 40 - top) / 2 - 8), bw = (lw - 30) / 4;
+    for (size_t i = 0; i < std::size(buttons); ++i) {
+        auto* b = bigButton(x + 10 + static_cast<int>(i % 4) * (bw + 10), top + static_cast<int>(i / 4) * (bh + 10), bw, bh,
+                            buttons[i].label, buttons[i].color);
+        b->labelsize(24);
+        b->callback([](Fl_Widget* wd, void* d) {
+            static_cast<MainWindow*>(wd->window())->liveAction(static_cast<int>(reinterpret_cast<intptr_t>(d)));
+        }, reinterpret_cast<void*>(static_cast<intptr_t>(buttons[i].action)));
+        if (buttons[i].action == kPlay) lvPlay_ = b;
+    }
+    auto* keys = new Fl_Box(x + 10, y + h - 30, lw, 24,
+                            "Tastiera:  PagGiu / PagSu = brano succ./prec.   Invio = LOAD   Spazio = PLAY/PAUSA   "
+                            "Fine = STOP   Home = RESTART   Freccia giu / su = scena succ./prec.");
+    keys->labelsize(12);
+    keys->labelcolor(fl_rgb_color(160, 160, 160));
+    keys->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+
+    const int mx = x + w - mw - 10;
+    sectionTitle(mx, y + 8, mw, "USCITE");
+    lvMeters_ = new LevelMeterBank(mx, y + 36, mw, h - 46);
+    // Etichette brevi: Master (L R), poi i monitor (1L 1R ... 4L 4R).
+    std::vector<std::string> names = {"L", "R"};
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        names.push_back(std::to_string(b + 1) + "L");
+        names.push_back(std::to_string(b + 1) + "R");
+    }
+    lvMeters_->setChannels(names);
+    g->resizable(nullptr);
+    g->end();
+    return g;
+}
+
+void MainWindow::liveAction(int action) {
+    const std::array<BackingPlayer*, 2> players{&engine_.backing(), &engine_.multitrack()};
+    switch (action) {
+    case kPrevSong:
+        if (!setlist_.songs.empty()) gotoSong(setlistPrevious(setlist_, songIdx_ < 0 ? 1 : songIdx_));
+        break;
+    case kNextSong:
+        if (!setlist_.songs.empty()) gotoSong(setlistNext(setlist_, songIdx_));
+        else setStatus("Nessuna scaletta aperta (SETLIST)");
+        break;
+    case kLoad: {
+        // Il brano selezionato nella scaletta, altrimenti di nuovo il brano corrente.
+        const int sel = slSongs_ ? slSongs_->value() - 1 : -1;
+        if (sel >= 0 && sel != songIdx_) gotoSong(sel);
+        else if (haveProfile_ && confirmLeaveProfile()) openProfile(cur_.name);
+        break;
+    }
+    case kPlay: {
+        bool any = false;
+        const bool playing = engine_.backing().state() == BackingPlayer::State::Playing ||
+                             engine_.multitrack().state() == BackingPlayer::State::Playing;
+        for (auto* p : players) {
+            if (p->state() == BackingPlayer::State::Empty) continue;
+            any = true;
+            if (playing) p->pause();
+            else p->play();
+        }
+        if (!any) setStatus("Nessuna base caricata");
+        break;
+    }
+    case kStop:
+        for (auto* p : players)
+            if (p->state() != BackingPlayer::State::Empty) p->stop();
+        break;
+    case kRestart:
+        for (auto* p : players)
+            if (p->state() != BackingPlayer::State::Empty) p->seek(p->startPoint());
+        break;
+    case kPrevScene:
+    case kNextScene:
+        if (!haveProfile_ || cur_.scenes.empty()) {
+            setStatus("Il brano non ha scene (SCENES)");
+            break;
+        }
+        applyScene(static_cast<size_t>(std::clamp(cur_.activeScene + (action == kNextScene ? 1 : -1), 0,
+                                                  static_cast<int>(cur_.scenes.size()) - 1)));
+        break;
+    default: break;
+    }
+    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Live)]) updateLiveScreen();
+}
+
+// Scorciatoie attive solo nella schermata LIVE (i campi di testo hanno la precedenza).
+int MainWindow::handle(int event) {
+    if (event == FL_SHORTCUT && tabs_ && tabs_->value() == screens_[static_cast<size_t>(Screen::Live)]) {
+        int a = -1;
+        switch (Fl::event_key()) {
+        case FL_Page_Down: a = kNextSong; break;
+        case FL_Page_Up: a = kPrevSong; break;
+        case FL_Enter:
+        case FL_KP_Enter: a = kLoad; break;
+        case ' ': a = kPlay; break;
+        case FL_End: a = kStop; break;
+        case FL_Home: a = kRestart; break;
+        case FL_Down: a = kNextScene; break;
+        case FL_Up: a = kPrevScene; break;
+        default: break;
+        }
+        if (a >= 0) {
+            liveAction(a);
+            return 1;
+        }
+    }
+    return Fl_Double_Window::handle(event);
+}
+
+void MainWindow::updateLiveScreen() {
+    auto set = [&](size_t i, Fl_Box* b, const std::string& t) {
+        if (lvText_[i] == t) return;
+        lvText_[i] = t;
+        b->label(lvText_[i].c_str());
+        b->redraw();
+    };
+    const bool inList = songIdx_ >= 0 && songIdx_ < static_cast<int>(setlist_.songs.size()) && haveProfile_ &&
+                        cur_.name == setlist_.songs[static_cast<size_t>(songIdx_)];
+    set(0, lvSong_, " " + (haveProfile_ ? (inList ? std::to_string(songIdx_ + 1) + ". " : std::string()) + cur_.name +
+                                             (cur_.locked ? "  [LOCK]" : "") + (dirty_ ? "  *" : "")
+                                       : std::string("Nessun brano")));
+    std::string next;
+    const int n = songIdx_ + 1;
+    if (!setlist_.songs.empty() && n < static_cast<int>(setlist_.songs.size())) {
+        const auto& nm = setlist_.songs[static_cast<size_t>(n)];
+        next = "  Prossimo: " + nm + (preload_.name == nm && preload_.ready ? "   (pronto)" : "");
+    } else {
+        next = setlist_.songs.empty() ? "  Nessuna scaletta" : "  Fine della scaletta";
+    }
+    set(1, lvNext_, next);
+    const bool hasScene = haveProfile_ && cur_.activeScene >= 0 && cur_.activeScene < static_cast<int>(cur_.scenes.size());
+    set(2, lvScene_, " SCENA: " + (hasScene ? cur_.scenes[static_cast<size_t>(cur_.activeScene)].name : std::string("-")));
+    BackingPlayer& bp = engine_.backing().state() != BackingPlayer::State::Empty ? engine_.backing() : engine_.multitrack();
+    const auto st = bp.state();
+    const char* sn = st == BackingPlayer::State::Playing ? "PLAY" : st == BackingPlayer::State::Paused ? "PAUSA"
+                     : st == BackingPlayer::State::Stopped ? "STOP" : "NESSUNA BASE";
+    set(3, lvPlayer_, std::string(" ") + sn + (st == BackingPlayer::State::Empty ? "" : "  " + clockText(bp.position()) + " / " +
+                                                                                       clockText(bp.duration())));
+    char ck[96];
+    const auto& c = cfg_.click;
+    std::snprintf(ck, sizeof ck, " CLICK %s  %.1f BPM  %u/4", c.enabled ? "ON" : "OFF", c.bpm, c.beatsPerBar);
+    std::string cks = ck;
+    if (c.enabled) {
+        const int beat = engine_.click().currentBeat();
+        if (beat >= 0) cks += "  [" + std::to_string(beat + 1) + "]";
+    }
+    set(4, lvClick_, cks);
+    set(5, lvRec_, recording_ ? " REC  " + recTimeText_ : std::string(" REC: ferma"));
+    lvRec_->color(recording_ ? fl_rgb_color(150, 30, 30) : fl_rgb_color(26, 27, 30));
+    std::string outs;
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        const auto& bus = mixer_.monitor(b);
+        const std::string o = bus.outLeft < 0 && bus.outRight < 0
+                                  ? "nessuna uscita"
+                                  : "OUT " + (bus.outLeft >= 0 ? std::to_string(bus.outLeft + 1) : std::string("-")) + "/" +
+                                        (bus.outRight >= 0 ? std::to_string(bus.outRight + 1) : std::string("-"));
+        char line[96];
+        std::snprintf(line, sizeof line, "%-12.12s %-14s %s%s", bus.name.c_str(), o.c_str(), bus.mute ? "MUTE" : "on",
+                      b % 2 ? "\n" : "   |  ");
+        outs += line;
+    }
+    set(6, lvOuts_, outs);
+    const bool playing = engine_.backing().state() == BackingPlayer::State::Playing ||
+                         engine_.multitrack().state() == BackingPlayer::State::Playing;
+    if ((lvPlay_->value() != 0) != playing) {
+        lvPlay_->value(playing);
+        lvPlay_->label(playing ? "@||  PAUSA" : "@>  PLAY");
+        lvPlay_->redraw();
+    }
+    lvMeters_->redraw();
 }
 
 } // namespace zl8::gui

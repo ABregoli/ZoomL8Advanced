@@ -23,6 +23,7 @@ class Fl_Button;
 class Fl_Check_Button;
 class Fl_Choice;
 class Fl_Group;
+class Fl_Hold_Browser;
 class Fl_Input;
 class Fl_Light_Button;
 class Fl_Scroll;
@@ -290,6 +291,37 @@ private:
     void applyClickControls();
     void updateBacking();
     std::vector<size_t> visibleStrips() const;
+    // Fase 9: profili per brano, scene, scalette.
+    Fl_Group* buildProfiles(int x, int y, int w, int h);
+    Fl_Group* buildScenes(int x, int y, int w, int h);
+    Fl_Group* buildSetlist(int x, int y, int w, int h);
+    SongProfile captureProfile() const;
+    SceneData captureScene(const std::string& name) const;
+    void applyProfile(const SongProfile& p);
+    void applyScene(size_t index);
+    void applyMixerState(const std::string& mixerJson);
+    void applySettingsFromConfig();
+    bool openProfile(const std::string& name);
+    bool saveProfile(bool quiet);
+    bool confirmLeaveProfile();
+    void markProfileSaved();
+    void followActiveSlot();
+    void startWaveform(unsigned k);
+    void preloadNext();
+    void updateLive();
+    void refreshProfileList();
+    void refreshProfileInfo();
+    void refreshScenes();
+    void refreshSetlist();
+    void refreshSetlistFiles();
+    void gotoSong(int index);
+    float transitionSec() const;
+    std::string selectedProfile() const;
+    // Fase 10: schermata LIVE e scorciatoie da tastiera.
+    Fl_Group* buildLive(int x, int y, int w, int h);
+    void updateLiveScreen();
+    void liveAction(int action);
+    int handle(int event) override;
     static void timerCb(void* self);
 
     AppConfig& cfg_;
@@ -507,6 +539,65 @@ private:
     LevelMeterBank* btMeters_ = nullptr;
     uint64_t recFreeBytes_ = 0;
     bool recFreeKnown_ = false;
+
+    // Schermate SONG PROFILES, SCENES, SETLIST (Fase 9)
+    std::unique_ptr<ProfileStore> profiles_;
+    std::unique_ptr<SetlistStore> setlists_;
+    SongProfile cur_;                  // profilo aperto (stato all'ultimo salvataggio o richiamo)
+    bool haveProfile_ = false;
+    std::string savedJson_;            // per riconoscere le modifiche
+    bool dirty_ = false;
+    std::chrono::steady_clock::time_point dirtySince_{}, lastDirtyCheck_{}, switchedAt_{};
+    bool startupDone_ = false;
+    float rampSec_ = 0.01f;            // durata delle rampe della prossima pubblicazione
+    Setlist setlist_;
+    bool setlistDirty_ = false;
+    int songIdx_ = -1;
+    struct Preload {
+        std::string name;              // profilo precaricato nello slot non attivo
+        PlayerSetup backing, multitrack;
+        bool ready = false;
+        std::string error;
+    } preload_;
+    Fl_Hold_Browser* pfList_ = nullptr;
+    Fl_Box* pfInfo_ = nullptr;
+    std::string pfInfoText_;
+    Fl_Box* pfTitle_ = nullptr;
+    std::string pfTitleText_;
+    LitButton* pfLock_ = nullptr;
+    Fl_Choice* pfTrans_ = nullptr;
+    Fl_Check_Button* pfAutoPlay_ = nullptr;
+    Fl_Check_Button* pfAutosave_ = nullptr;
+    Fl_Value_Input* pfAutosaveSec_ = nullptr;
+    Fl_Hold_Browser* scList_ = nullptr;
+    Fl_Box* scTitle_ = nullptr;
+    std::string scTitleText_;
+    static constexpr unsigned kSceneButtons = 8;
+    std::array<LitButton*, kSceneButtons> scBig_{};
+    std::array<std::string, kSceneButtons> scBigText_{};
+    Fl_Hold_Browser* slFiles_ = nullptr;
+    Fl_Hold_Browser* slSongs_ = nullptr;
+    Fl_Choice* slAdd_ = nullptr;
+    std::vector<std::string> slAddNames_;
+    Fl_Box* slTitle_ = nullptr;
+    std::string slTitleText_;
+    Fl_Box* slNow_ = nullptr;
+    std::string slNowText_;
+    Fl_Box* slNext_ = nullptr;
+    std::string slNextText_;
+
+    // Schermata LIVE (Fase 10)
+    enum LiveAction { kPrevSong, kNextSong, kLoad, kPlay, kStop, kRestart, kPrevScene, kNextScene };
+    Fl_Box* lvSong_ = nullptr;
+    Fl_Box* lvNext_ = nullptr;
+    Fl_Box* lvScene_ = nullptr;
+    Fl_Box* lvPlayer_ = nullptr;
+    Fl_Box* lvClick_ = nullptr;
+    Fl_Box* lvRec_ = nullptr;
+    Fl_Box* lvOuts_ = nullptr;
+    LitButton* lvPlay_ = nullptr;
+    std::array<std::string, 7> lvText_{};
+    LevelMeterBank* lvMeters_ = nullptr;
 };
 
 } // namespace zl8::gui
