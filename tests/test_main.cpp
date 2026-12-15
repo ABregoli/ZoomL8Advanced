@@ -1815,7 +1815,7 @@ double zeroCrossHz(const std::vector<float>& d, unsigned ch, unsigned c, size_t 
 }
 
 float refSine(double hz, size_t n) {
-    return static_cast<float>(std::lround(0.5 * std::sin(2 * M_PI * hz * static_cast<double>(n) / 44100.0) * 32767)) / 32768.0f;
+    return static_cast<float>(std::lround(0.5 * std::sin(2 * kPi * hz * static_cast<double>(n) / 44100.0) * 32767)) / 32768.0f;
 }
 } // namespace
 
@@ -1895,7 +1895,7 @@ static void testResampler() {
     float err1 = 0;
     for (size_t i = 100; i < 23000; ++i) {
         const double t = static_cast<double>(i) / 48000.0;
-        err1 = std::max(err1, std::fabs(up[2 * i] - static_cast<float>(0.5 * std::sin(2 * M_PI * 440 * t))));
+        err1 = std::max(err1, std::fabs(up[2 * i] - static_cast<float>(0.5 * std::sin(2 * kPi * 440 * t))));
     }
     CHECK(err1 < 2e-3f);
     CHECK(!rs.atEnd());
