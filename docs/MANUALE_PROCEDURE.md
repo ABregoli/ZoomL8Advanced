@@ -1,0 +1,228 @@
+# Manuale delle procedure – ZOOM L-8 Advanced
+
+Procedure passo per passo per le situazioni più comuni dal vivo. Ogni
+procedura dice cosa fare **nel programma** e cosa fare **sul mixer L-8**.
+Per la descrizione completa delle schermate vedi il [README](../README.md);
+per i limiti hardware dello L-8 vedi [PIANO_DI_LAVORO.md](PIANO_DI_LAVORO.md).
+
+> Le procedure 3 e 4 (ritorno su CH7/CH8) non sono ancora state provate con
+> lo L-8 reale: alla prima prova controlla i livelli con volumi bassi.
+
+## Indice
+
+1. [Collegare lo L-8 al programma](#1-collegare-lo-l-8-al-programma)
+2. [Sentire sullo L-8 il Master del programma](#2-sentire-sullo-l-8-il-master-del-programma)
+3. [Una spia elaborata dal PC (RITORNO CH7)](#3-una-spia-elaborata-dal-pc-ritorno-ch7)
+4. [Tre spie: due elaborate dal PC e una dai fader](#4-tre-spie-due-elaborate-dal-pc-e-una-dai-fader)
+5. [Togliere un fischio (anti-Larsen)](#5-togliere-un-fischio-anti-larsen)
+6. [Registrare il concerto](#6-registrare-il-concerto)
+7. [Preparare una serata: profili, scene e scaletta](#7-preparare-una-serata-profili-scene-e-scaletta)
+8. [Far regolare la spia ai musicisti dal telefono](#8-far-regolare-la-spia-ai-musicisti-dal-telefono)
+9. [Recuperare una registrazione dopo un blocco](#9-recuperare-una-registrazione-dopo-un-blocco)
+10. [Aggiornare il programma](#10-aggiornare-il-programma)
+
+## Come viaggia l'audio
+
+```
+  Microfoni/strumenti ─► L-8 CH1-CH6 ──USB (12 canali)──► PC: mix, EQ, anti-Larsen
+                                                            │
+   L-8 CH7 ◄── USB 1-2 ◄────────────────────────────────────┤
+   L-8 CH8 ◄── USB 3-4 ◄────────────────────────────────────┘
+       │
+       └─► fader dello L-8 (MASTER, MIX A, MIX B, MIX C) ─► uscite fisiche
+```
+
+Tre regole da ricordare:
+
+- Il PC riceve i canali **prima** di EQ, low-cut e fader dello L-8: quello che
+  regoli sullo L-8 non cambia ciò che arriva al programma.
+- Il PC può rimandare audio allo L-8 **solo** sui canali 7 (USB 1-2) e
+  8 (USB 3-4). Le uscite fisiche (MASTER, MONITOR OUT A/B/C, cuffie) le
+  decide sempre lo L-8 con i suoi fader.
+- Quindi i mix diversi elaborati dal PC sono **al massimo due**. Per averne
+  di più serve una scheda audio esterna.
+
+---
+
+## 1. Collegare lo L-8 al programma
+
+**Sullo L-8**
+1. Collega il cavo USB e accendi il mixer.
+2. Modalità Audio I/F: **PC/Mac** su Windows, **iOS** (class compliant) su Linux.
+
+**Sul PC**
+1. Windows: installa il driver **ZOOM L-8 Driver** dal sito Zoom (senza
+   driver lo L-8 non compare tra i dispositivi ASIO; con WASAPI si vedono solo
+   MASTER L/R). Linux: aggiungi l'utente al gruppo `audio` e rientra.
+2. Avvia il programma e apri **SETTINGS**.
+3. Togli la spunta **DEMO**, scegli l'API (**ASIO** su Windows; su Linux
+   **JACK/PipeWire** o ALSA) oppure lascia `auto`, che cerca lo L-8.
+4. Buffer piccolo (64-128 campioni) per avere poca latenza; alzalo solo se
+   senti scatti.
+5. Premi **Avvia**, poi **Salva**.
+6. Controllo: in **MIXER** i meter di CH1-CH6 si muovono quando suoni.
+
+![SETTINGS: dispositivo audio, tono di prova, misura di latenza e stato del motore](img/settings-audio.png)
+
+Se qualcosa non torna, `zl8_diag --list` mostra se il dispositivo è
+riconosciuto (riga marcata `<-- Zoom L-8`).
+
+## 2. Sentire sullo L-8 il Master del programma
+
+Serve per ascoltare in sala o in cuffia il mix fatto nel programma.
+
+1. Programma: in **MIXER**, con il tasto **MASTER** acceso, nel pannello a
+   destra scegli come uscite **USB 1-2** (canale 7 dello L-8).
+2. L-8: **INPUT SEL** del canale 7 su **USB**.
+3. L-8: alza il fader di **CH7** nel MASTER e abbassa CH1-CH6 (altrimenti
+   li senti due volte: una diretta e una dal PC).
+4. Lascia in **MUTE** i canali MASTER L/R in ingresso nel programma: se li
+   riattivi il Master rientra in sé stesso e si crea un anello audio.
+
+![MIXER in vista MASTER: a destra il Master del programma esce su USB1 > CH7 L e USB2 > CH7 R](img/mixer.png)
+
+Non si può usare insieme alla procedura 3: il pulsante RITORNO CH7 / CH8
+toglie il Master del programma da USB 1-4.
+
+## 3. Una spia elaborata dal PC (RITORNO CH7)
+
+Esempio: il cantante vuole in spia solo voce e chitarra, filtrate
+dall'EQ e dall'anti-Larsen del programma, sull'uscita **MONITOR OUT A**.
+
+![Schema: il PC rimanda due mix filtrati su CH7 e CH8, lo L-8 li porta su MIX A e MIX B](img/schema-ritorno.svg)
+
+**Nel programma**
+1. Apri **MIXER**, premi il tasto **MONITOR 1** in alto e poi
+   **RITORNO CH7 / CH8** nel pannello a destra.
+   Il programma:
+   - manda MONITOR 1 (rinominato *RITORNO CH7*) su USB 1-2, cioè sul canale 7;
+   - manda MONITOR 2 (*RITORNO CH8*) su USB 3-4, cioè sul canale 8;
+   - toglie da questi due mix MASTER, CH7 e CH8, che creerebbero un anello;
+   - se il mix era vuoto porta CH1-CH6 a -6 dB come punto di partenza;
+   - toglie il Master del programma e i monitor 3-4 dalle uscite USB 1-4.
+   ![Conferma del pulsante RITORNO CH7 / CH8](img/ritorno-conferma.png)
+
+2. Con il tasto **RITORNO CH7** (il vecchio MONITOR 1) acceso regola le mandate: alza voce e chitarra,
+   abbassa il resto.
+   ![MIXER in vista RITORNO CH7 dopo il pulsante: CH1-CH6 a -6 dB, uscita USB1 > CH7 L / USB2 > CH7 R](img/monitor-ritorno.png)
+
+3. In **EQUALIZER** scegli RITORNO CH7 e imposta EQ e anti-Larsen
+   (procedura 5).
+
+**Sullo L-8**
+1. **INPUT SEL** del canale 7 su **USB**.
+2. Passa in modalità **MIX A** con i tasti di selezione del mix.
+3. In MIX A alza **CH7** e abbassa CH1-CH6 e CH8: su A arriva solo il mix
+   elaborato dal PC.
+4. Torna in **MASTER** e tieni **giù CH7 e CH8**: il MASTER resta il mix di
+   sala fatto con i fader di CH1-CH6, senza segnali doppi.
+5. Collega la spia a **MONITOR OUT A** (commutata su MIX A).
+
+**Limiti**
+- I canali 7 e 8 non sono più utilizzabili come ingressi fisici.
+- Qualche millisecondo di latenza in più sulla spia (poca con ASIO o
+  JACK/PipeWire e buffer piccolo).
+- Lo stesso mix può andare su più uscite: alza CH7 anche in MIX B o C.
+
+## 4. Tre spie: due elaborate dal PC e una dai fader
+
+| Spia | Uscita L-8 | Da dove arriva | Filtrata dal PC |
+|---|---|---|---|
+| 1 | MONITOR OUT A | CH7 = RITORNO CH7 (MONITOR 1) | sì |
+| 2 | MONITOR OUT B | CH8 = RITORNO CH8 (MONITOR 2) | sì |
+| 3 | MONITOR OUT C | fader di CH1-CH6 in MIX C | no |
+| Sala | MASTER OUT | fader di CH1-CH6 in MASTER | no |
+
+1. Esegui la procedura 3 per la spia 1 (MONITOR 1, CH7, MIX A).
+2. Ripeti per la spia 2: nel programma regola **RITORNO CH8** (il vecchio MONITOR 2) e il suo EQ;
+   sullo L-8 INPUT SEL del canale 8 su **USB**, in **MIX B** alza solo
+   **CH8**.
+3. Spia 3: sullo L-8 in **MIX C** alza i canali CH1-CH6 che servono e tieni
+   **giù CH7 e CH8**.
+4. In **MASTER** tieni giù CH7 e CH8.
+
+![Schema delle tre spie: A e B filtrate dal PC, C dai fader dello L-8](img/schema-ritorno.svg)
+
+Per avere tre o quattro spie tutte filtrate serve una scheda audio esterna.
+
+## 5. Togliere un fischio (anti-Larsen)
+
+1. Apri **EQUALIZER** e scegli il monitor della spia che fischia.
+2. Riquadro **ANTI-LARSEN** in alto a destra:
+   - **Assistito** (consigliato): le frequenze sospette compaiono in rosso;
+     premi il pulsante sotto il grafico per applicare il notch.
+   - **Automatico**: i notch si creano da soli entro *Notch auto* e *Att. max*.
+   ![ANTI-LARSEN in modalità Assistito: frequenza sospetta a 220 Hz e pulsante per il notch](img/antilarsen.png)
+
+3. Per un taglio a mano: trascina un punto sul grafico (frequenza e
+   guadagno), rotella per la Q, doppio clic per accendere o spegnere la banda.
+4. Prima del concerto: alza piano la spia con i microfoni aperti finché
+   compare il primo fischio, applica il notch, ripeti 2-3 volte.
+
+![EQUALIZER di RITORNO CH8: spettro dell'uscita e tabella delle 20 bande](img/equalizer.png)
+
+L'anti-Larsen aiuta ma non garantisce l'assenza di fischi: posizione di
+microfoni e spie resta la prima difesa.
+
+## 6. Registrare il concerto
+
+1. Apri **RECORDING**, dai un nome alla sessione e scegli le tracce
+   (ingressi, Mix Master, mix monitor, basi, click) e il formato.
+2. Controlla **spazio libero** e **autonomia stimata**.
+3. **REC** per partire, **PAUSA** e **STOP** valgono per tutte le tracce.
+4. I file sono in `Recordings/<nome sessione>/Audio/`.
+
+![RECORDING durante una registrazione](img/recording.png)
+
+Se chiudi il programma durante una registrazione, scegli **Salva e chiudi**.
+
+## 7. Preparare una serata: profili, scene e scaletta
+
+1. Per ogni brano: regola mixer, monitor, EQ, basi e click, poi in
+   **SONG PROFILES** premi **NUOVO** (o **SALVA**).
+2. In **SCENES** crea le parti del brano (intro, strofa, ritornello) con
+   **NUOVA**; **AGGIORNA** per correggerle.
+   ![SCENES: le parti del brano come pulsanti grandi](img/scenes.png)
+
+3. In **SETLIST** crea la scaletta e con **AGGIUNGI** inserisci i brani
+   nell'ordine della serata.
+4. Dal vivo usa la schermata **LIVE**: **PagGiù/PagSu** brano, **Invio**
+   carica, **Spazio** PLAY/PAUSA, **frecce giù/su** scena. Il brano
+   successivo è già precaricato.
+   ![SETLIST con tre brani; il successivo è già precaricato](img/setlist.png)
+
+   ![LIVE: brano, scena, registrazione in corso e pulsanti grandi](img/live.png)
+
+5. A fine preparazione attiva **LOCK** sui profili per non modificarli per
+   sbaglio.
+
+## 8. Far regolare la spia ai musicisti dal telefono
+
+1. Metti PC e telefoni sulla stessa rete (hotspot del PC o stesso Wi-Fi).
+2. Schermata **REMOTE**: scegli un **PIN** e premi **Avvia** (su Windows
+   consenti il firewall per le reti private).
+3. Ogni musicista inquadra il **QR code**, inserisce il PIN e regola le
+   mandate del proprio monitor (MONITOR 1 = spia su CH7, MONITOR 2 = spia
+   su CH8 se usi la procedura 3).
+
+![REMOTE: indirizzo e QR code da inquadrare](img/remote.png)
+
+<img src="img/telefono-monitor.png" alt="Pagina sul telefono: mandate del monitor" width="280">
+
+## 9. Recuperare una registrazione dopo un blocco
+
+Non serve fare nulla: al riavvio il programma ripara le sessioni rimaste
+aperte e mostra cosa ha recuperato (si perdono al massimo gli ultimi
+2 secondi). In `InfoSessione.json` compare `"recovered": true`.
+
+![Messaggio di recupero di una registrazione interrotta](img/recupero-registrazione.png)
+
+## 10. Aggiornare il programma
+
+1. **SETTINGS**, riquadro **AGGIORNAMENTI**: **Verifica ora**.
+2. Se ci sono novità premi **Aggiorna**: scarica, ricompila e chiede
+   **Riavvia ora / Più tardi**. Con una registrazione in corso il riavvio
+   viene rimandato.
+3. In caso di errore leggi `config/aggiornamento.log`.
+
+![Riquadro AGGIORNAMENTI in SETTINGS](img/aggiornamenti.png)

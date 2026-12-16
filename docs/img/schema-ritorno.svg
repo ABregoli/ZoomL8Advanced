@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" font-family="Liberation Sans, Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+    <marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#e8892b"/>
+    </marker>
+  </defs>
+  <rect width="960" height="440" fill="#ffffff"/>
+
+  <!-- Sorgenti -->
+  <rect x="20" y="40" width="170" height="100" rx="8" fill="#f3f4f6" stroke="#9ca3af"/>
+  <text x="105" y="66" text-anchor="middle" font-size="15" font-weight="bold" fill="#111">Palco</text>
+  <text x="105" y="92" text-anchor="middle" font-size="13" fill="#333">microfoni e strumenti</text>
+  <text x="105" y="118" text-anchor="middle" font-size="13" fill="#333">su CH1 - CH6</text>
+
+  <!-- L-8 -->
+  <rect x="260" y="20" width="320" height="400" rx="10" fill="#fafafa" stroke="#111" stroke-width="2"/>
+  <text x="420" y="46" text-anchor="middle" font-size="17" font-weight="bold" fill="#111">ZOOM L-8</text>
+
+  <rect x="276" y="64" width="120" height="56" rx="6" fill="#e5e7eb" stroke="#6b7280"/>
+  <text x="336" y="88" text-anchor="middle" font-size="14" font-weight="bold">CH1 - CH6</text>
+  <text x="336" y="106" text-anchor="middle" font-size="12" fill="#444">ingressi fisici</text>
+
+  <rect x="276" y="175" width="120" height="50" rx="6" fill="#fde8d3" stroke="#e8892b" stroke-width="2"/>
+  <text x="336" y="197" text-anchor="middle" font-size="14" font-weight="bold">CH7</text>
+  <text x="336" y="215" text-anchor="middle" font-size="12" fill="#444">INPUT SEL = USB</text>
+
+  <rect x="276" y="252" width="120" height="50" rx="6" fill="#fde8d3" stroke="#e8892b" stroke-width="2"/>
+  <text x="336" y="274" text-anchor="middle" font-size="14" font-weight="bold">CH8</text>
+  <text x="336" y="292" text-anchor="middle" font-size="12" fill="#444">INPUT SEL = USB</text>
+
+  <!-- Fader / mix del L-8 -->
+  <text x="490" y="78" text-anchor="middle" font-size="12" fill="#444">fader dello L-8</text>
+  <rect x="430" y="90" width="130" height="62" rx="6" fill="#fff" stroke="#6b7280"/>
+  <text x="495" y="112" text-anchor="middle" font-size="13" font-weight="bold">MASTER</text>
+  <text x="495" y="130" text-anchor="middle" font-size="11" fill="#444">CH1-6 su</text>
+  <text x="495" y="145" text-anchor="middle" font-size="11" fill="#b91c1c">CH7 e CH8 giù</text>
+
+  <rect x="430" y="168" width="130" height="62" rx="6" fill="#fff" stroke="#e8892b" stroke-width="2"/>
+  <text x="495" y="190" text-anchor="middle" font-size="13" font-weight="bold">MIX A</text>
+  <text x="495" y="208" text-anchor="middle" font-size="11" fill="#444">solo CH7 su</text>
+  <text x="495" y="223" text-anchor="middle" font-size="11" fill="#444">CH1-6 e CH8 giù</text>
+
+  <rect x="430" y="246" width="130" height="62" rx="6" fill="#fff" stroke="#e8892b" stroke-width="2"/>
+  <text x="495" y="268" text-anchor="middle" font-size="13" font-weight="bold">MIX B</text>
+  <text x="495" y="286" text-anchor="middle" font-size="11" fill="#444">solo CH8 su</text>
+  <text x="495" y="301" text-anchor="middle" font-size="11" fill="#444">CH1-7 giù</text>
+
+  <rect x="430" y="324" width="130" height="62" rx="6" fill="#fff" stroke="#6b7280"/>
+  <text x="495" y="346" text-anchor="middle" font-size="13" font-weight="bold">MIX C</text>
+  <text x="495" y="364" text-anchor="middle" font-size="11" fill="#444">CH1-6 a piacere</text>
+  <text x="495" y="379" text-anchor="middle" font-size="11" fill="#b91c1c">CH7 e CH8 giù</text>
+
+  <!-- PC -->
+  <rect x="20" y="250" width="170" height="130" rx="8" fill="#1f2937" stroke="#111"/>
+  <text x="105" y="276" text-anchor="middle" font-size="15" font-weight="bold" fill="#fff">PC</text>
+  <text x="105" y="296" text-anchor="middle" font-size="12" fill="#fbbf24">ZoomL8Advanced</text>
+  <text x="105" y="322" text-anchor="middle" font-size="12" fill="#e5e7eb">RITORNO CH7</text>
+  <text x="105" y="340" text-anchor="middle" font-size="12" fill="#e5e7eb">RITORNO CH8</text>
+  <text x="105" y="364" text-anchor="middle" font-size="11" fill="#9ca3af">mix + EQ + anti-Larsen</text>
+
+  <!-- Uscite -->
+  <rect x="650" y="90" width="150" height="62" rx="8" fill="#f3f4f6" stroke="#9ca3af"/>
+  <text x="725" y="116" text-anchor="middle" font-size="14" font-weight="bold">Impianto sala</text>
+  <text x="725" y="136" text-anchor="middle" font-size="12" fill="#444">MASTER OUT</text>
+
+  <rect x="650" y="168" width="150" height="62" rx="8" fill="#fde8d3" stroke="#e8892b" stroke-width="2"/>
+  <text x="725" y="194" text-anchor="middle" font-size="14" font-weight="bold">Spia 1</text>
+  <text x="725" y="214" text-anchor="middle" font-size="12" fill="#444">MONITOR OUT A</text>
+
+  <rect x="650" y="246" width="150" height="62" rx="8" fill="#fde8d3" stroke="#e8892b" stroke-width="2"/>
+  <text x="725" y="272" text-anchor="middle" font-size="14" font-weight="bold">Spia 2</text>
+  <text x="725" y="292" text-anchor="middle" font-size="12" fill="#444">MONITOR OUT B</text>
+
+  <rect x="650" y="324" width="150" height="62" rx="8" fill="#f3f4f6" stroke="#9ca3af"/>
+  <text x="725" y="350" text-anchor="middle" font-size="14" font-weight="bold">Spia 3</text>
+  <text x="725" y="370" text-anchor="middle" font-size="12" fill="#444">MONITOR OUT C</text>
+
+  <!-- Legenda -->
+  <text x="820" y="200" font-size="12" fill="#e8892b" font-weight="bold">filtrata</text>
+  <text x="820" y="216" font-size="12" fill="#e8892b" font-weight="bold">dal PC</text>
+  <text x="820" y="278" font-size="12" fill="#e8892b" font-weight="bold">filtrata</text>
+  <text x="820" y="294" font-size="12" fill="#e8892b" font-weight="bold">dal PC</text>
+  <text x="820" y="356" font-size="12" fill="#6b7280">senza</text>
+  <text x="820" y="372" font-size="12" fill="#6b7280">filtri PC</text>
+
+  <!-- Frecce -->
+  <line x1="190" y1="90" x2="274" y2="92" stroke="#555" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="396" y1="92" x2="428" y2="115" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+  <path d="M 396 100 L 414 100 L 414 355 L 428 355" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+  <!-- USB verso il PC -->
+  <path d="M 276 110 C 230 130, 150 180, 140 248" fill="none" stroke="#555" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#a)"/>
+  <text x="120" y="172" font-size="12" fill="#333">USB</text>
+  <text x="120" y="187" font-size="11" fill="#555">12 canali</text>
+  <!-- Ritorni dal PC -->
+  <path d="M 190 300 C 230 300, 240 205, 274 202" fill="none" stroke="#e8892b" stroke-width="2.5" marker-end="url(#o)"/>
+  <path d="M 190 330 C 230 330, 240 280, 274 278" fill="none" stroke="#e8892b" stroke-width="2.5" marker-end="url(#o)"/>
+  <text x="198" y="236" font-size="12" font-weight="bold" fill="#e8892b">USB 1-2</text>
+  <text x="208" y="348" font-size="12" font-weight="bold" fill="#e8892b">USB 3-4</text>
+  <line x1="396" y1="200" x2="428" y2="199" stroke="#e8892b" stroke-width="2.5" marker-end="url(#o)"/>
+  <line x1="396" y1="277" x2="428" y2="277" stroke="#e8892b" stroke-width="2.5" marker-end="url(#o)"/>
+  <!-- Uscite -->
+  <line x1="560" y1="121" x2="648" y2="121" stroke="#555" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="560" y1="199" x2="648" y2="199" stroke="#e8892b" stroke-width="2.5" marker-end="url(#o)"/>
+  <line x1="560" y1="277" x2="648" y2="277" stroke="#e8892b" stroke-width="2.5" marker-end="url(#o)"/>
+  <line x1="560" y1="355" x2="648" y2="355" stroke="#555" stroke-width="2" marker-end="url(#a)"/>
+</svg>
