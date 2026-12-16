@@ -133,13 +133,24 @@ int main(int argc, char** argv) {
         if (a && (std::string(a) == "-geometry" || std::string(a) == "-g")) userGeometry = true;
     int sx = 0, sy = 0, sw = 0, sh = 0;
     int ww = cfg.ui.width, wh = cfg.ui.height;
+    // Posizione e misura dell'ultima chiusura (config/finestra.json).
+    zl8::gui::WindowGeometry last;
+    const bool haveLast = !userGeometry && zl8::gui::loadWindowGeometry(paths.root / "config" / "finestra.json", last);
     if (!userGeometry) {
         fl_open_display();
-        Fl::screen_work_area(sx, sy, sw, sh);
+        if (haveLast) {
+            // Lo schermo su cui era la finestra (se c'è ancora), altrimenti il principale.
+            const int n = Fl::screen_num(last.x + last.w / 2, last.y + 20);
+            Fl::screen_work_area(sx, sy, sw, sh, n);
+            ww = last.w;
+            wh = last.h;
+        } else {
+            Fl::screen_work_area(sx, sy, sw, sh);
+        }
         constexpr int kFrameW = 16, kFrameH = 48;  // bordi e barra del titolo (stima)
         if (sw > 0 && sh > 0) {
             const int maxW = std::max(640, sw - kFrameW), maxH = std::max(480, sh - kFrameH);
-            startMaximized = ww >= maxW || wh >= maxH;
+            startMaximized = (haveLast && last.maximized) || ww >= maxW || wh >= maxH;
             ww = std::min(ww, maxW);
             wh = std::min(wh, maxH);
         }
@@ -148,7 +159,9 @@ int main(int argc, char** argv) {
     if (!userGeometry && sw > 0 && sh > 0) {
         constexpr int kFrameH = 48;
         win->size_range(std::min(1024, ww), std::min(600, wh));
-        win->position(sx + (sw - ww) / 2, sy + std::max(kFrameH - 8, (sh - wh) / 2));
+        const bool lastFits = haveLast && last.x >= sx && last.y >= sy && last.x + ww <= sx + sw && last.y + wh <= sy + sh;
+        if (lastFits) win->position(last.x, last.y);
+        else win->position(sx + (sw - ww) / 2, sy + std::max(kFrameH - 8, (sh - wh) / 2));
     }
     // FLTK interpreta le sue opzioni standard (es. -display, -geometry).
     win->show(static_cast<int>(fltkArgs.size()), fltkArgs.data());

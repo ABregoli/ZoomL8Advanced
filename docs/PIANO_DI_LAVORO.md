@@ -434,6 +434,19 @@ CMake aggiornato, istruzioni, test e documentazione.
   progetto CMake di prova (stesso generatore) compilato, ricompilato, errore
   di compilazione con exe conservato, reinstallazione in un prefisso.
 
+- **Grafica ridimensionabile** (v0.14.0): le schermate non si deformano più
+  in proporzione (`resizable(nullptr)`); 0,12 s dopo l'ultimo cambio di misura
+  `MainWindow::relayout` le ricostruisce con gli stessi costruttori alla
+  misura nuova. Lo stato passa dai vecchi widget ai nuovi abbinati per ordine
+  di costruzione (`captureState`/`restoreState`: valori, voci di menu e liste,
+  etichette, colori, attivo/visibile, `adoptState` dei widget personalizzati),
+  in due passaggi attorno a strisce e pannelli ricostruiti dal modello.
+  Effetti da primo avvio protetti da `rebuilding_` (server remoto, archivi,
+  cartelle). Altezza delle schede fissa, testo delle schede adattato alla
+  larghezza, SETTINGS/BACKING TRACK/SCENES/LIVE sistemate sotto 1100 px,
+  posizione e misura in `config/finestra.json`. Verificate le 13 schermate a
+  1024x640, 1366x740 e 1900x1000 (openbox in Xvfb).
+
 ### Fase 11 – Test e ottimizzazione
 - Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità
   Windows/Linux, documentazione finale.

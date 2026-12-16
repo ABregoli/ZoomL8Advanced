@@ -263,7 +263,15 @@ La finestra ha la barra del titolo di sistema e si riduce a icona, si
 ingrandisce, si ridimensiona trascinando i bordi (minimo 1024x600) e si
 chiude come ogni applicazione. All'avvio viene adattata all'area utile dello
 schermo; se `ui.width`/`ui.height` occupano tutto lo schermo parte
-ingrandita. Tutte le schermate seguono la dimensione della finestra. Ridotta a icona, audio e registrazione continuano. La X (o
+ingrandita. Quando si smette di trascinare il bordo (o si ingrandisce e si
+ripristina la finestra) le schermate vengono ridisegnate per la nuova misura,
+come se il programma fosse partito così: strisce del mixer alte quanto la
+finestra, grafici e meter che occupano lo spazio, pulsanti della misura
+giusta e testi ridotti quando la finestra è stretta. Valori, selezioni, testi
+scritti e stato dei pulsanti restano quelli di prima. Posizione, misura e
+finestra ingrandita vengono ricordate alla chiusura in `config/finestra.json`
+(cancellalo per tornare alla misura di `ui.width`/`ui.height`).
+Ridotta a icona, audio e registrazione continuano. La X (o
 Alt+F4) chiede conferma; con una registrazione in corso propone **Salva e
 chiudi**, che ferma e completa i file prima di uscire; con un profilo
 modificato e il salvataggio automatico spento chiede se salvarlo. Esc non

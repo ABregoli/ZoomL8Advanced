@@ -47,10 +47,12 @@
 #include <FL/Fl_Light_Button.H>
 #include <FL/Fl_Native_File_Chooser.H>
 #include <FL/Fl_Scroll.H>
+#include <FL/Fl_Scrollbar.H>
 #include <FL/Fl_Tabs.H>
 #include <FL/Fl_Value_Input.H>
 #include <FL/Fl_Return_Button.H>
 #include <FL/Fl_Window.H>
+#include <FL/fl_draw.H>
 #include <FL/fl_ask.H>
 
 #include <algorithm>
@@ -62,6 +64,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <sstream>
+#include <typeinfo>
 
 namespace zl8::gui {
 
@@ -128,7 +131,185 @@ std::string upper(std::string s) {
     return s;
 }
 
+
+// --- Ricostruzione delle schermate a una nuova misura -----------------------
+// Le schermate si disegnano per la misura che ricevono (testi, colonne e
+// grafici calcolati su quella). Quando la finestra cambia misura vengono
+// ricostruite e lo stato visibile passa dai vecchi widget ai nuovi, abbinati
+// nello stesso ordine di costruzione: valori, voci dei menu e delle liste,
+// etichette, colori, attivo/visibile e i dati dei widget personalizzati.
+
+// Stato di un widget e dei suoi figli, copiato prima di costruire i nuovi
+// (dopo, le stringhe a cui puntano le vecchie etichette possono non esistere più).
+struct WidgetState {
+    const Fl_Widget* widget = nullptr;  // vecchio widget: resta vivo fino alla fine (dati personalizzati)
+    const std::type_info* type = nullptr;
+    bool hasLabel = false;
+    std::string label;
+    Fl_Color color = 0, labelColor = 0, selColor = 0;
+    bool active = true, visible = true;
+    enum class Kind { None, Input, Valuator, Menu, Button, Browser } kind = Kind::None;
+    std::string text;
+    double value = 0, vmin = 0, vmax = 0;
+    int index = 0, top = 0;
+    std::vector<std::string> items;
+    std::vector<void*> data;
+    bool group = false;
+    std::vector<WidgetState> children;
+};
+
+WidgetState captureState(const Fl_Widget* w) {
+    WidgetState st;
+    st.widget = w;
+    st.type = &typeid(*w);
+    st.hasLabel = w->label() != nullptr;
+    if (st.hasLabel) st.label = w->label();
+    st.color = w->color();
+    st.labelColor = w->labelcolor();
+    st.selColor = w->selection_color();
+    st.active = w->active() != 0;
+    st.visible = w->visible() != 0;
+    using K = WidgetState::Kind;
+    if (const auto* b = dynamic_cast<const Fl_Browser*>(w)) {
+        st.kind = K::Browser;
+        for (int i = 1; i <= b->size(); ++i) {
+            st.items.emplace_back(b->text(i) ? b->text(i) : "");
+            st.data.push_back(b->data(i));
+        }
+        st.index = b->value();
+        st.top = b->topline();
+        return st;  // le barre di scorrimento interne non contano
+    }
+    if (const auto* in = dynamic_cast<const Fl_Input_*>(w)) {
+        st.kind = K::Input;
+        st.text = in->value() ? in->value() : "";
+    } else if (const auto* v = dynamic_cast<const Fl_Valuator*>(w)) {
+        st.kind = K::Valuator;
+        st.value = v->value();
+        st.vmin = v->minimum();
+        st.vmax = v->maximum();
+    } else if (const auto* m = dynamic_cast<const Fl_Menu_*>(w)) {
+        st.kind = K::Menu;
+        for (int i = 0; m->menu() && i < m->size() - 1; ++i) {
+            const char* t = m->menu()[i].label();
+            st.items.emplace_back(t ? t : "");
+        }
+        st.index = m->value();
+    } else if (const auto* bt = dynamic_cast<const Fl_Button*>(w)) {
+        st.kind = K::Button;
+        st.index = bt->value();
+    }
+    if (const auto* g = w->as_group()) {
+        st.group = true;
+        for (int i = 0; i < g->children(); ++i) st.children.push_back(captureState(g->child(i)));
+    }
+    return st;
+}
+
+template <class T>
+bool adoptAs(const Fl_Widget* from, Fl_Widget* to) {
+    const auto* f = dynamic_cast<const T*>(from);
+    if (!f) return false;
+    static_cast<T*>(to)->adoptState(*f);
+    return true;
+}
+
+// Riporta lo stato sul nuovo widget (la misura resta quella nuova).
+// Restituisce il numero di widget che non è stato possibile abbinare.
+int restoreState(const WidgetState& st, Fl_Widget* to, const std::vector<const Fl_Widget*>& keepLabel, bool root = false) {
+    if (*st.type != typeid(*to)) return 1;
+    if (dynamic_cast<Fl_Scrollbar*>(to)) return 0;  // posizione ricalcolata dal contenitore
+    if (std::find(keepLabel.begin(), keepLabel.end(), to) == keepLabel.end()) {
+        const char* tl = to->label();
+        if (!st.hasLabel) {
+            if (tl) to->label(nullptr);
+        } else if (!tl || st.label != tl) {
+            to->copy_label(st.label.c_str());
+        }
+    }
+    to->color(st.color);
+    to->labelcolor(st.labelColor);
+    to->selection_color(st.selColor);
+    if (st.active) to->activate();
+    else to->deactivate();
+    if (!root) {
+        if (st.visible) to->show();
+        else to->hide();
+    }
+    // Widget personalizzati: dati propri.
+    adoptAs<SourceBadge>(st.widget, to) || adoptAs<QrView>(st.widget, to) || adoptAs<StageMap>(st.widget, to) ||
+        adoptAs<LevelMeterBank>(st.widget, to) || adoptAs<EqGraph>(st.widget, to) ||
+        adoptAs<SpectrumView>(st.widget, to) || adoptAs<WaveformView>(st.widget, to) || adoptAs<LitButton>(st.widget, to);
+
+    using K = WidgetState::Kind;
+    switch (st.kind) {
+    case K::Browser: {
+        auto* t = static_cast<Fl_Browser*>(to);
+        t->clear();
+        for (size_t i = 0; i < st.items.size(); ++i) t->add(st.items[i].c_str(), st.data[i]);
+        if (st.index > 0) t->value(st.index);
+        if (st.top > 0) t->topline(st.top);
+        return 0;
+    }
+    case K::Input: static_cast<Fl_Input_*>(to)->value(st.text.c_str()); break;
+    case K::Valuator: {
+        auto* t = static_cast<Fl_Valuator*>(to);
+        t->bounds(st.vmin, st.vmax);
+        t->value(st.value);
+        break;
+    }
+    case K::Menu: {
+        auto* t = static_cast<Fl_Menu_*>(to);
+        t->clear();
+        for (const auto& it : st.items) t->add(menuText(it).c_str());
+        if (auto* c = dynamic_cast<Fl_Choice*>(t)) c->value(st.index);
+        else t->value(st.index);
+        break;
+    }
+    case K::Button: static_cast<Fl_Button*>(to)->value(st.index); break;
+    case K::None: break;
+    }
+    int missing = 0;
+    if (auto* tg = to->as_group(); tg && st.group) {
+        // Contenuto ricostruito a parte (strisce, pannelli): abbinato al secondo passaggio.
+        if (static_cast<int>(st.children.size()) != tg->children()) return 1;
+        for (int i = 0; i < tg->children(); ++i) missing += restoreState(st.children[static_cast<size_t>(i)], tg->child(i), keepLabel);
+    }
+    return missing;
+}
+
 } // namespace
+
+bool loadWindowGeometry(const std::filesystem::path& file, WindowGeometry& g) {
+    std::ifstream in{file, std::ios::binary};
+    if (!in) return false;
+    const auto j = nlohmann::json::parse(in, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+    try {
+        WindowGeometry r;
+        r.x = j.value("x", 0);
+        r.y = j.value("y", 0);
+        r.w = j.value("width", 0);
+        r.h = j.value("height", 0);
+        r.maximized = j.value("maximized", false);
+        if (r.w < 200 || r.h < 200) return false;
+        g = r;
+        return true;
+    } catch (const std::exception&) {
+        return false;  // valori del tipo sbagliato: si usa la misura predefinita
+    }
+}
+
+bool saveWindowGeometry(const std::filesystem::path& file, const WindowGeometry& g) {
+    if (g.w < 200 || g.h < 200) return false;
+    const nlohmann::json j = {{"format", "ZoomL8Advanced.Window"}, {"x", g.x}, {"y", g.y}, {"width", g.w}, {"height", g.h},
+                              {"maximized", g.maximized}};
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    std::ofstream out{file, std::ios::binary | std::ios::trunc};
+    out << j.dump(2) << "\n";
+    return static_cast<bool>(out);
+}
 
 const char* screenName(Screen s) { return kScreens[static_cast<size_t>(s)].name; }
 int screenPhase(Screen s) { return kScreens[static_cast<size_t>(s)].phase; }
@@ -156,26 +337,9 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
     tabs_ = new Fl_Tabs(0, kHeaderH, W, H - kHeaderH - kStatusH);
     tabs_->selection_color(fl_rgb_color(230, 120, 30)); // tab attivo: arancio L-8
-    const int cy = kHeaderH + kTabH;
-    const int ch = H - cy - kStatusH;
-    for (size_t i = 0; i < screens_.size(); ++i) {
-        const auto sc = static_cast<Screen>(i);
-        screens_[i] = sc == Screen::Settings ? buildSettings(0, cy, W, ch)
-                      : sc == Screen::Mixer    ? buildMixer(0, cy, W, ch)
-                      : sc == Screen::Stage    ? buildStage(0, cy, W, ch)
-                      : sc == Screen::Spectrum  ? buildSpectrum(0, cy, W, ch)
-                      : sc == Screen::Monitor   ? buildMonitor(0, cy, W, ch)
-                      : sc == Screen::Equalizer ? buildEqualizer(0, cy, W, ch)
-                      : sc == Screen::Recording ? buildRecording(0, cy, W, ch)
-                      : sc == Screen::BackingTrack ? buildBacking(0, cy, W, ch)
-                      : sc == Screen::SongProfiles ? buildProfiles(0, cy, W, ch)
-                      : sc == Screen::Scenes    ? buildScenes(0, cy, W, ch)
-                      : sc == Screen::Setlist   ? buildSetlist(0, cy, W, ch)
-                      : sc == Screen::Live      ? buildLive(0, cy, W, ch)
-                      : sc == Screen::Remote    ? buildRemote(0, cy, W, ch)
-                                                : buildScreen(sc, 0, cy, W, ch);
-    }
     tabs_->end();
+    buildScreens(W, H - kHeaderH - kTabH - kStatusH);
+    begin();
 
     status_ = new Fl_Box(0, H - kStatusH, W, kStatusH);
     status_->box(FL_FLAT_BOX);
@@ -185,7 +349,8 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
     end();
     resizable(tabs_);
-    size_range(1024, 640);
+    size_range(1024, 600);
+    normalGeom_ = {x(), y(), W, H, false};
 
     showScreen(screenFromName(cfg_.ui.startScreen));
     refreshEqPanel();
@@ -209,6 +374,8 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
 
 MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
+    Fl::remove_timeout(relayoutCb, this);
+    saveWindowGeometry(paths_.root / "config" / "finestra.json", normalGeom_);
     setShutdownStage("finestra: arresto del controllo remoto");
     remote_.stop();  // nessun comando dal telefono durante la chiusura
     setShutdownStage("finestra: attesa della verifica aggiornamenti / git pull");
@@ -234,6 +401,119 @@ MainWindow::~MainWindow() {
         writeSessionInfo(recSessionDir_, recInfo_, err);
     }
     saveMixerState();
+}
+
+// ---------------------------------------------------------------------------
+// Schermate e ridimensionamento
+// ---------------------------------------------------------------------------
+namespace {
+constexpr double kRelayoutSec = 0.12;  // pausa del trascinamento prima della ricostruzione
+} // namespace
+
+void MainWindow::buildScreens(int W, int ch) {
+    Fl_Group::current(nullptr);
+    sizeLabels_.clear();
+    const int cy = kHeaderH + kTabH;
+    for (size_t i = 0; i < screens_.size(); ++i) {
+        const auto sc = static_cast<Screen>(i);
+        Fl_Group* g = sc == Screen::Settings ? buildSettings(0, cy, W, ch)
+                      : sc == Screen::Mixer    ? buildMixer(0, cy, W, ch)
+                      : sc == Screen::Stage    ? buildStage(0, cy, W, ch)
+                      : sc == Screen::Spectrum  ? buildSpectrum(0, cy, W, ch)
+                      : sc == Screen::Monitor   ? buildMonitor(0, cy, W, ch)
+                      : sc == Screen::Equalizer ? buildEqualizer(0, cy, W, ch)
+                      : sc == Screen::Recording ? buildRecording(0, cy, W, ch)
+                      : sc == Screen::BackingTrack ? buildBacking(0, cy, W, ch)
+                      : sc == Screen::SongProfiles ? buildProfiles(0, cy, W, ch)
+                      : sc == Screen::Scenes    ? buildScenes(0, cy, W, ch)
+                      : sc == Screen::Setlist   ? buildSetlist(0, cy, W, ch)
+                      : sc == Screen::Live      ? buildLive(0, cy, W, ch)
+                      : sc == Screen::Remote    ? buildRemote(0, cy, W, ch)
+                                                : buildScreen(sc, 0, cy, W, ch);
+        // Il contenuto non si deforma in proporzione mentre si trascina il
+        // bordo: resta com'è finché la schermata non viene ricostruita.
+        g->resizable(nullptr);
+        if (rebuilding_) g->hide();  // la scheda attiva la mostra tabs_->value()
+        screens_[i] = g;
+        tabs_->add(g);
+        Fl_Group::current(nullptr);
+    }
+    // Schede: la loro altezza resta fissa quando la finestra cambia misura.
+    tabs_->resizable(screens_[0]);
+    builtW_ = W;
+    builtH_ = ch;
+    fitTabLabels();
+}
+
+void MainWindow::fitTabLabels() {
+    // Testo delle schede più piccolo se non ci stanno tutte in larghezza.
+    int size = 14;
+    for (; size > 10; --size) {
+        fl_font(FL_HELVETICA_BOLD, size);
+        int total = 0;
+        for (auto* g : screens_) total += static_cast<int>(fl_width(g->label())) + 2 * Fl::box_dw(FL_UP_BOX) + 10;
+        if (total <= tabs_->w() - 4) break;
+    }
+    for (auto* g : screens_) g->labelsize(size);
+    tabs_->redraw();
+}
+
+void MainWindow::resize(int X, int Y, int W, int H) {
+    const bool sized = W != w() || H != h();
+    Fl_Double_Window::resize(X, Y, W, H);
+    if (shown()) {
+        normalGeom_.maximized = maximize_active() != 0;
+        if (!normalGeom_.maximized && !fullscreen_active()) normalGeom_ = {X, Y, W, H, false};
+    }
+    if (sized && builtW_ > 0) {
+        Fl::remove_timeout(relayoutCb, this);
+        Fl::add_timeout(kRelayoutSec, relayoutCb, this);
+    }
+}
+
+void MainWindow::relayoutCb(void* self) { static_cast<MainWindow*>(self)->relayout(); }
+
+void MainWindow::relayout() {
+    const int W = w(), ch = h() - kHeaderH - kTabH - kStatusH;
+    if (W == builtW_ && ch == builtH_) return;
+    // Mai mentre un controllo è premuto, un menu è aperto o c'è una finestra
+    // modale (la ricostruzione eliminerebbe il widget che la sta usando).
+    if (Fl::pushed() || Fl::grab() || Fl::modal() || ch < 100) {
+        Fl::remove_timeout(relayoutCb, this);
+        Fl::add_timeout(kRelayoutSec, relayoutCb, this);
+        return;
+    }
+    rebuilding_ = true;
+    const auto old = screens_;
+    size_t current = 0;
+    for (size_t i = 0; i < old.size(); ++i)
+        if (tabs_->value() == old[i]) current = i;
+    std::vector<WidgetState> saved;
+    for (auto* g : old) saved.push_back(captureState(g));
+    for (auto* g : old) tabs_->remove(g);
+    // Contesti delle callback creati dai costruttori delle schermate (i vecchi
+    // widget non ricevono più eventi: vengono eliminati qui sotto).
+    eqCtx_.clear();
+    btCtx_.clear();
+    buildScreens(W, ch);
+    const int tabSize = screens_[0]->labelsize();
+    // Primo passaggio: controlli fissi (servono ai contenuti ricostruiti sotto).
+    for (size_t i = 0; i < old.size(); ++i) restoreState(saved[i], screens_[i], sizeLabels_, true);
+    // Contenuti costruiti dal modello alla misura delle nuove aree.
+    rebuildMixerStrips();
+    rebuildMonitorStrips();
+    rebuildSpectrumPanels();
+    refreshEqPanel();
+    refreshMonitorPanel();
+    // Secondo passaggio: anche i contenuti appena ricostruiti.
+    int missing = 0;
+    for (size_t i = 0; i < old.size(); ++i) missing += restoreState(saved[i], screens_[i], sizeLabels_, true);
+    for (auto* g : screens_) g->labelsize(tabSize);
+    for (auto* g : old) delete g;
+    tabs_->value(screens_[current]);
+    if (missing) std::fprintf(stderr, "Ridimensionamento: %d widget senza stato precedente\n", missing);
+    rebuilding_ = false;
+    redraw();
 }
 
 void MainWindow::saveMixerState() {
@@ -301,12 +581,10 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     const int panelH = std::max(714, h - 20);
     // Su schermi bassi la colonna non ci sta: scorre in verticale invece di
     // finire sotto la barra di stato.
-    Fl_Scroll* leftScroll = nullptr;
-    if (panelH > h - 4) {
-        leftScroll = new Fl_Scroll(lx, y, lw + 20, h);
-        leftScroll->type(Fl_Scroll::VERTICAL);
-        leftScroll->box(FL_NO_BOX);
-    }
+    // Sempre presente (anche quando non serve): stessa struttura a ogni misura.
+    auto* leftScroll = new Fl_Scroll(lx, y, lw + 20, h);
+    leftScroll->type(Fl_Scroll::VERTICAL);
+    leftScroll->box(FL_NO_BOX);
     auto* ui = new SettingsPanelUI(lx, y, lw, panelH);  // si aggiunge da solo a g (o allo scroll)
     api_ = ui->api;
     inDev_ = ui->inDev;
@@ -323,7 +601,7 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     engineInfo_ = ui->engineInfo;
     engineInfo_->size(lw, y + panelH - engineInfo_->y());
     ui->init_sizes();
-    if (leftScroll) leftScroll->end();
+    leftScroll->end();
     for (unsigned r : kRates) rate_->add((std::to_string(r) + " Hz").c_str());
     for (unsigned b : kBuffers) buffer_->add(std::to_string(b).c_str());
     api_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshDevices(); }, this);
@@ -376,14 +654,21 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     // Sulla riga del titolo INGRESSI, allineato a destra: resta visibile anche a 1024 px.
     auto* resetClip = new Fl_Button(mx + mw - 140, y + 16, 140, 30, "Azzera CLIP");
     resetClip->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->engine_.resetClips(); }, this);
-    const int inH = (h - 120) * 2 / 3;
+    // Larghe: uscite e aggiornamenti affiancati sotto gli ingressi (il pannello
+    // degli aggiornamenti ha bisogno di circa 430 px, i meter si stringono fino
+    // a 330 px). Strette: uscite e aggiornamenti uno sotto l'altro.
+    const bool narrow = mw < 330 + 20 + 400;
+    constexpr int kUpdH = 200;  // titolo, versione, pulsanti, opzioni e risultato
+    const int outH = narrow ? std::max(110, (h - 50 - kUpdH - 60) / 3) : 0;
+    const int inH = narrow ? std::max(100, h - 50 - (30 + outH) - (30 + kUpdH) - 20) : (h - 120) * 2 / 3;
     inMeters_ = new LevelMeterBank(mx, y + 50, mw, inH);
-    // Meter delle uscite a sinistra, aggiornamenti a destra: il pannello degli
-    // aggiornamenti ha bisogno di circa 430 px, i meter si stringono (fino a 330 px).
-    const int outW = std::clamp(mw - 400, 330, 420);
-    sectionTitle(mx, y + 60 + inH, outW, outW >= 400 ? "USCITE (dopo il limiter, tetto -0,3 dBFS)" : "USCITE (limiter -0,3 dBFS)");
-    outMeters_ = new LevelMeterBank(mx, y + 90 + inH, outW, h - inH - 110);
-    {
+    const int outW = narrow ? mw : std::clamp(mw - 400, 330, 420);
+    sizeLabels_.push_back(sectionTitle(mx, y + 60 + inH, outW, outW >= 400 ? "USCITE (dopo il limiter, tetto -0,3 dBFS)" : "USCITE (limiter -0,3 dBFS)"));
+    outMeters_ = new LevelMeterBank(mx, y + 90 + inH, outW, narrow ? outH : h - inH - 110);
+    if (narrow) {
+        const int uy = y + 90 + inH + outH + 40;
+        buildUpdatePanel(mx, uy, mw, std::max(150, y + h - uy - 10));
+    } else {
         const int ux = mx + outW + 20;
         buildUpdatePanel(ux, y + 90 + inH, std::max(260, mx + mw - ux), h - inH - 110);
     }
@@ -1827,7 +2112,7 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h) {
     auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Recording)].name);
     g->labelsize(14);
     g->labelfont(FL_HELVETICA_BOLD);
-    recRoot_ = paths_.recordings;
+    if (recRoot_.empty()) recRoot_ = paths_.recordings;  // poi la cartella scelta dall'utente
 
     const int lx = x + 30;
     // Colonna sinistra disegnata in FLUID (ui/ZoomL8Panels.fl).
@@ -2148,7 +2433,7 @@ Fl_Group* MainWindow::buildBacking(int x, int y, int w, int h) {
     g->labelfont(FL_HELVETICA_BOLD);
     bt_[0].player = &engine_.backing();
     bt_[1].player = &engine_.multitrack();
-    btLastDir_ = paths_.root.string();
+    if (btLastDir_.empty()) btLastDir_ = paths_.root.string();
 
     const int rw = 300;                       // colonna destra: click e meter
     const int lw = w - rw - 30;
@@ -2254,7 +2539,10 @@ void MainWindow::buildPlayerPanel(unsigned k, int x, int y, int w, int h) {
     ui.file->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
     ui.file->labelsize(13);
     const int extra = multi ? 44 : 0;
-    const int wh = std::max(60, h - 34 - 48 - extra - 8);
+    // Stretto: inizio e fine del loop su una seconda riga sotto i comandi.
+    const bool narrow = w < 1020;
+    const int rangeRow = narrow ? 36 : 0;
+    const int wh = std::max(60, h - 34 - 48 - extra - rangeRow - 8);
     ui.wave = new WaveformView(x, y + 34, w, wh);
     ui.wave->tooltip("Clic: sposta la riproduzione");
     const int ty = y + 34 + wh + 6;
@@ -2265,18 +2553,21 @@ void MainWindow::buildPlayerPanel(unsigned k, int x, int y, int w, int h) {
     ui.play->tooltip("PLAY / PAUSA");
     auto* stop = new Fl_Button(x + 178, ty, 90, 40, "@square  STOP");
     stop->labelfont(FL_HELVETICA_BOLD);
-    ui.time = new Fl_Box(x + 276, ty, 300, 40);
+    const int timeW = narrow ? std::clamp(w - 276 - 88, 150, 300) : 300;
+    ui.time = new Fl_Box(x + 276, ty, timeW, 40);
     ui.time->box(FL_FLAT_BOX);
     ui.time->color(fl_rgb_color(18, 18, 20));
     ui.time->labelfont(FL_COURIER_BOLD);
     ui.time->labelsize(16);
     ui.time->labelcolor(fl_rgb_color(235, 235, 235));
-    ui.loop = new LitButton(x + 584, ty, 80, 40, "LOOP", fl_rgb_color(110, 170, 240));
-    ui.start = new Fl_Value_Input(x + 724, ty + 6, 80, 28, "Inizio");
-    auto* setStart = new Fl_Button(x + 806, ty + 6, 42, 28, "qui");
+    ui.loop = new LitButton(x + 284 + timeW, ty, 80, 40, "LOOP", fl_rgb_color(110, 170, 240));
+    // Riga dei punti: accanto ai comandi, o sotto (da x + 50) se la finestra è stretta.
+    const int rx = narrow ? x + 50 - 724 : x, ry = narrow ? ty + 46 : ty;
+    ui.start = new Fl_Value_Input(rx + 724, ry + 6, 80, 28, "Inizio");
+    auto* setStart = new Fl_Button(rx + 806, ry + 6, 42, 28, "qui");
     setStart->tooltip("Inizio = posizione attuale");
-    ui.end = new Fl_Value_Input(x + 890, ty + 6, 80, 28, "Fine");
-    auto* setEnd = new Fl_Button(x + 972, ty + 6, 42, 28, "qui");
+    ui.end = new Fl_Value_Input(rx + 890, ry + 6, 80, 28, "Fine");
+    auto* setEnd = new Fl_Button(rx + 972, ry + 6, 42, 28, "qui");
     setEnd->tooltip("Fine = posizione attuale (0 = fine del brano)");
     for (auto* v : {ui.start, ui.end}) {
         v->range(0, 36000);
@@ -2285,7 +2576,7 @@ void MainWindow::buildPlayerPanel(unsigned k, int x, int y, int w, int h) {
         v->labelsize(12);
     }
     if (multi) {
-        ui.tracks = new Fl_Box(x, ty + 46, w, extra - 4);
+        ui.tracks = new Fl_Box(x, ty + 46 + rangeRow, w, extra - 4);
         ui.tracks->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
         ui.tracks->labelsize(12);
         ui.tracks->labelcolor(fl_rgb_color(170, 200, 225));
@@ -2820,8 +3111,8 @@ Fl_Group* MainWindow::buildProfiles(int x, int y, int w, int h) {
     auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::SongProfiles)].name);
     g->labelsize(14);
     g->labelfont(FL_HELVETICA_BOLD);
-    profiles_ = std::make_unique<ProfileStore>(paths_.profiles / "Songs");
-    setlists_ = std::make_unique<SetlistStore>(paths_.setlists);
+    if (!profiles_) profiles_ = std::make_unique<ProfileStore>(paths_.profiles / "Songs");
+    if (!setlists_) setlists_ = std::make_unique<SetlistStore>(paths_.setlists);
 
     sectionTitle(x + 10, y + 6, 340, "PROFILI DEI BRANI");
     pfList_ = new Fl_Hold_Browser(x + 10, y + 34, 340, h - 44);
@@ -3172,9 +3463,13 @@ Fl_Group* MainWindow::buildScenes(int x, int y, int w, int h) {
          }},
     };
     const int bx = x + 324;
+    // Passo dei pulsanti: 106 px, meno se la finestra è stretta (tutti visibili).
+    const int nb = static_cast<int>(std::size(buttons));
+    const int step = std::min(106, (x + w - 10 - bx + 6) / nb);
     for (size_t i = 0; i < std::size(buttons); ++i) {
-        auto* b = new Fl_Button(bx + static_cast<int>(i) * 106, y + 46, 100, 36, buttons[i].label);
+        auto* b = new Fl_Button(bx + static_cast<int>(i) * step, y + 46, step - 6, 36, buttons[i].label);
         b->labelfont(FL_HELVETICA_BOLD);
+        if (step < 100) b->labelsize(12);
         b->tooltip(buttons[i].tip);
         b->callback([](Fl_Widget* wd, void* d) {
             auto* self = static_cast<MainWindow*>(wd->window());
@@ -3634,14 +3929,17 @@ Fl_Group* MainWindow::buildLive(int x, int y, int w, int h) {
     const int mw = 300;                       // meter a destra
     const int lw = w - mw - 30;
     const Fl_Color white = fl_rgb_color(240, 240, 240), blue = fl_rgb_color(150, 195, 235);
-    lvSong_ = liveBox(x + 10, y + 8, lw, 74, 40, white);
-    lvNext_ = liveBox(x + 10, y + 86, lw, 40, 20, blue);
+    // Testi grandi pensati per circa 1100 px di colonna: più piccoli se è stretta.
+    const double f = std::clamp(lw / 1100.0, 0.6, 1.0);
+    auto fs = [f](int size) { return std::max(9, static_cast<int>(std::lround(size * f))); };
+    lvSong_ = liveBox(x + 10, y + 8, lw, 74, fs(40), white);
+    lvNext_ = liveBox(x + 10, y + 86, lw, 40, fs(20), blue);
     const int iw = (lw - 20) / 3;
-    lvScene_ = liveBox(x + 10, y + 132, iw, 64, 22, fl_rgb_color(245, 170, 60));
-    lvPlayer_ = liveBox(x + 20 + iw, y + 132, iw, 64, 22, fl_rgb_color(120, 215, 130));
-    lvClick_ = liveBox(x + 30 + 2 * iw, y + 132, lw - 2 * iw - 20, 64, 22, white);
-    lvRec_ = liveBox(x + 10, y + 202, iw, 54, 18, white);
-    lvOuts_ = liveBox(x + 20 + iw, y + 202, lw - iw - 10, 54, 14, fl_rgb_color(200, 200, 200));
+    lvScene_ = liveBox(x + 10, y + 132, iw, 64, fs(22), fl_rgb_color(245, 170, 60));
+    lvPlayer_ = liveBox(x + 20 + iw, y + 132, iw, 64, fs(22), fl_rgb_color(120, 215, 130));
+    lvClick_ = liveBox(x + 30 + 2 * iw, y + 132, lw - 2 * iw - 20, 64, fs(22), white);
+    lvRec_ = liveBox(x + 10, y + 202, iw, 54, fs(18), white);
+    lvOuts_ = liveBox(x + 20 + iw, y + 202, lw - iw - 10, 54, fs(14), fl_rgb_color(200, 200, 200));
     lvOuts_->labelfont(FL_COURIER_BOLD);
 
     // Pulsanti grandi: due righe da quattro.
@@ -3664,7 +3962,7 @@ Fl_Group* MainWindow::buildLive(int x, int y, int w, int h) {
     for (size_t i = 0; i < std::size(buttons); ++i) {
         auto* b = bigButton(x + 10 + static_cast<int>(i % 4) * (bw + 10), top + static_cast<int>(i / 4) * (bh + 10), bw, bh,
                             buttons[i].label, buttons[i].color);
-        b->labelsize(24);
+        b->labelsize(fs(24));
         b->callback([](Fl_Widget* wd, void* d) {
             static_cast<MainWindow*>(wd->window())->liveAction(static_cast<int>(reinterpret_cast<intptr_t>(d)));
         }, reinterpret_cast<void*>(static_cast<intptr_t>(buttons[i].action)));
@@ -4695,7 +4993,9 @@ Fl_Group* MainWindow::buildRemote(int x, int y, int w, int h) {
     g->end();
 
     refreshRemoteAddresses();
-    if (cfg_.remote.enabled) startRemote();
+    if (rebuilding_) {
+        // Schermata ricostruita: il server resta com'è, lo stato torna dai vecchi widget.
+    } else if (cfg_.remote.enabled) startRemote();
     else {
         remStatusText_ = "Fermo. Premi Avvia per accendere il controllo da telefono.";
         remStatus_->label(remStatusText_.c_str());

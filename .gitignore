@@ -32,5 +32,6 @@ RelWithDebInfo/
 MinSizeRel/
 zl8_diag_report.json
 config/mixer.json
+config/finestra.json
 config/*.tmp
 generated/
