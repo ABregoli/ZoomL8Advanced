@@ -19,6 +19,14 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 > Procedure d'uso passo per passo (collegamento, spie su CH7/CH8, anti-Larsen,
 > registrazione, serata) in [docs/MANUALE_PROCEDURE.md](docs/MANUALE_PROCEDURE.md).
 
+![MIXER: canali dello L-8, basi e Master del programma](docs/img/mixer.png)
+
+| | |
+|---|---|
+| ![STAGE](docs/img/stage.png) **STAGE**: mappa del palco | ![MONITOR](docs/img/monitor-ritorno.png) **MONITOR**: mix per le spie |
+| ![EQUALIZER](docs/img/equalizer.png) **EQUALIZER** e anti-Larsen | ![RECORDING](docs/img/recording.png) **RECORDING** multitraccia |
+| ![SETLIST](docs/img/setlist.png) **SETLIST** con precarico | ![LIVE](docs/img/live.png) **LIVE** per il concerto |
+
 ## Requisiti
 
 | | Windows | Linux |
@@ -208,6 +216,8 @@ installare, basta il browser.
 3. Inquadra il **QR code** con la fotocamera del telefono, o scrivi
    l'indirizzo mostrato (es. `http://192.168.137.1:8080`), e inserisci il PIN.
 
+<img src="docs/img/remote.png" alt="Schermata REMOTE" width="620"> <img src="docs/img/telefono-monitor.png" alt="Pagina sul telefono" width="180">
+
 Dal telefono: fader, mute, solo e pan dei canali e del Master, le mandate dei
 4 MONITOR (ogni musicista può regolarsi il proprio ascolto) e i pulsanti della
 schermata LIVE. Lo stato si aggiorna 4 volte al secondo, con i livelli.
@@ -226,6 +236,8 @@ nome, uscite L/R, MONO, MUTE, fader generale, meter e preset
 stereo, da alzare nei MIX A/B/C del mixer. Se un monitor rimanda allo L-8 un
 canale che contiene già la sua uscita (CH7, CH8 o MASTER) compare un avviso di
 anello audio.
+
+![Schema del ritorno su CH7 e CH8](docs/img/schema-ritorno.svg)
 
 **RITORNO CH7 / CH8** (pannello a destra di MONITOR) prepara in un clic l'uso
 dei MIX A/B/C come uscite elaborate dal PC: MONITOR 1 esce su USB 1-2 e torna

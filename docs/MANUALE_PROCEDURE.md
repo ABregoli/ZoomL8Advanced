@@ -62,6 +62,8 @@ Tre regole da ricordare:
 5. Premi **Avvia**, poi **Salva**.
 6. Controllo: in **MIXER** i meter di CH1-CH6 si muovono quando suoni.
 
+![SETTINGS: dispositivo audio, tono di prova, misura di latenza e stato del motore](img/settings-audio.png)
+
 Se qualcosa non torna, `zl8_diag --list` mostra se il dispositivo è
 riconosciuto (riga marcata `<-- Zoom L-8`).
 
@@ -77,6 +79,8 @@ Serve per ascoltare in sala o in cuffia il mix fatto nel programma.
 4. Lascia in **MUTE** i canali MASTER L/R in ingresso nel programma: se li
    riattivi il Master rientra in sé stesso e si crea un anello audio.
 
+![MIXER: a destra il Master del programma esce su USB1 > CH7 L e USB2 > CH7 R](img/mixer.png)
+
 Non si può usare insieme alla procedura 3: il pulsante RITORNO CH7 / CH8
 toglie il Master del programma da USB 1-4.
 
@@ -84,6 +88,8 @@ toglie il Master del programma da USB 1-4.
 
 Esempio: il cantante vuole in spia solo voce e chitarra, filtrate
 dall'EQ e dall'anti-Larsen del programma, sull'uscita **MONITOR OUT A**.
+
+![Schema: il PC rimanda due mix filtrati su CH7 e CH8, lo L-8 li porta su MIX A e MIX B](img/schema-ritorno.svg)
 
 **Nel programma**
 1. Apri **MONITOR** e premi **RITORNO CH7 / CH8** (pannello a destra).
@@ -93,9 +99,13 @@ dall'EQ e dall'anti-Larsen del programma, sull'uscita **MONITOR OUT A**.
    - toglie da questi due mix MASTER, CH7 e CH8, che creerebbero un anello;
    - se il mix era vuoto porta CH1-CH6 a -6 dB come punto di partenza;
    - toglie il Master del programma e i monitor 3-4 dalle uscite USB 1-4.
-2. Seleziona **MONITOR 1** e regola le mandate: alza voce e chitarra,
+   ![Conferma del pulsante RITORNO CH7 / CH8](img/ritorno-conferma.png)
+
+2. Seleziona **RITORNO CH7** (il vecchio MONITOR 1) e regola le mandate: alza voce e chitarra,
    abbassa il resto.
-3. In **EQUALIZER** scegli MONITOR 1 e imposta EQ e anti-Larsen
+   ![MONITOR dopo RITORNO CH7 / CH8: CH1-CH6 a -6 dB, uscita USB1 > CH7 L / USB2 > CH7 R](img/monitor-ritorno.png)
+
+3. In **EQUALIZER** scegli RITORNO CH7 e imposta EQ e anti-Larsen
    (procedura 5).
 
 **Sullo L-8**
@@ -123,12 +133,14 @@ dall'EQ e dall'anti-Larsen del programma, sull'uscita **MONITOR OUT A**.
 | Sala | MASTER OUT | fader di CH1-CH6 in MASTER | no |
 
 1. Esegui la procedura 3 per la spia 1 (MONITOR 1, CH7, MIX A).
-2. Ripeti per la spia 2: nel programma regola **MONITOR 2** e il suo EQ;
+2. Ripeti per la spia 2: nel programma regola **RITORNO CH8** (il vecchio MONITOR 2) e il suo EQ;
    sullo L-8 INPUT SEL del canale 8 su **USB**, in **MIX B** alza solo
    **CH8**.
 3. Spia 3: sullo L-8 in **MIX C** alza i canali CH1-CH6 che servono e tieni
    **giù CH7 e CH8**.
 4. In **MASTER** tieni giù CH7 e CH8.
+
+![Schema delle tre spie: A e B filtrate dal PC, C dai fader dello L-8](img/schema-ritorno.svg)
 
 Per avere tre o quattro spie tutte filtrate serve una scheda audio esterna.
 
@@ -139,10 +151,14 @@ Per avere tre o quattro spie tutte filtrate serve una scheda audio esterna.
    - **Assistito** (consigliato): le frequenze sospette compaiono in rosso;
      premi il pulsante sotto il grafico per applicare il notch.
    - **Automatico**: i notch si creano da soli entro *Notch auto* e *Att. max*.
+   ![ANTI-LARSEN in modalità Assistito: frequenza sospetta a 220 Hz e pulsante per il notch](img/antilarsen.png)
+
 3. Per un taglio a mano: trascina un punto sul grafico (frequenza e
    guadagno), rotella per la Q, doppio clic per accendere o spegnere la banda.
 4. Prima del concerto: alza piano la spia con i microfoni aperti finché
    compare il primo fischio, applica il notch, ripeti 2-3 volte.
+
+![EQUALIZER di RITORNO CH8: spettro dell'uscita e tabella delle 20 bande](img/equalizer.png)
 
 L'anti-Larsen aiuta ma non garantisce l'assenza di fischi: posizione di
 microfoni e spie resta la prima difesa.
@@ -155,6 +171,8 @@ microfoni e spie resta la prima difesa.
 3. **REC** per partire, **PAUSA** e **STOP** valgono per tutte le tracce.
 4. I file sono in `Recordings/<nome sessione>/Audio/`.
 
+![RECORDING durante una registrazione](img/recording.png)
+
 Se chiudi il programma durante una registrazione, scegli **Salva e chiudi**.
 
 ## 7. Preparare una serata: profili, scene e scaletta
@@ -163,11 +181,17 @@ Se chiudi il programma durante una registrazione, scegli **Salva e chiudi**.
    **SONG PROFILES** premi **NUOVO** (o **SALVA**).
 2. In **SCENES** crea le parti del brano (intro, strofa, ritornello) con
    **NUOVA**; **AGGIORNA** per correggerle.
+   ![SCENES: le parti del brano come pulsanti grandi](img/scenes.png)
+
 3. In **SETLIST** crea la scaletta e con **AGGIUNGI** inserisci i brani
    nell'ordine della serata.
 4. Dal vivo usa la schermata **LIVE**: **PagGiù/PagSu** brano, **Invio**
    carica, **Spazio** PLAY/PAUSA, **frecce giù/su** scena. Il brano
    successivo è già precaricato.
+   ![SETLIST con tre brani; il successivo è già precaricato](img/setlist.png)
+
+   ![LIVE: brano, scena, registrazione in corso e pulsanti grandi](img/live.png)
+
 5. A fine preparazione attiva **LOCK** sui profili per non modificarli per
    sbaglio.
 
@@ -180,11 +204,17 @@ Se chiudi il programma durante una registrazione, scegli **Salva e chiudi**.
    mandate del proprio monitor (MONITOR 1 = spia su CH7, MONITOR 2 = spia
    su CH8 se usi la procedura 3).
 
+![REMOTE: indirizzo e QR code da inquadrare](img/remote.png)
+
+<img src="img/telefono-monitor.png" alt="Pagina sul telefono: mandate del monitor" width="280">
+
 ## 9. Recuperare una registrazione dopo un blocco
 
 Non serve fare nulla: al riavvio il programma ripara le sessioni rimaste
 aperte e mostra cosa ha recuperato (si perdono al massimo gli ultimi
 2 secondi). In `InfoSessione.json` compare `"recovered": true`.
+
+![Messaggio di recupero di una registrazione interrotta](img/recupero-registrazione.png)
 
 ## 10. Aggiornare il programma
 
@@ -193,3 +223,5 @@ aperte e mostra cosa ha recuperato (si perdono al massimo gli ultimi
    **Riavvia ora / Più tardi**. Con una registrazione in corso il riavvio
    viene rimandato.
 3. In caso di errore leggi `config/aggiornamento.log`.
+
+![Riquadro AGGIORNAMENTI in SETTINGS](img/aggiornamenti.png)
