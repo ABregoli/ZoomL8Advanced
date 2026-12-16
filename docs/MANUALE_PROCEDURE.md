@@ -71,15 +71,15 @@ riconosciuto (riga marcata `<-- Zoom L-8`).
 
 Serve per ascoltare in sala o in cuffia il mix fatto nel programma.
 
-1. Programma: in **MIXER**, striscia del Master, scegli come uscite
-   **USB 1-2** (canale 7 dello L-8).
+1. Programma: in **MIXER**, con il tasto **MASTER** acceso, nel pannello a
+   destra scegli come uscite **USB 1-2** (canale 7 dello L-8).
 2. L-8: **INPUT SEL** del canale 7 su **USB**.
 3. L-8: alza il fader di **CH7** nel MASTER e abbassa CH1-CH6 (altrimenti
    li senti due volte: una diretta e una dal PC).
 4. Lascia in **MUTE** i canali MASTER L/R in ingresso nel programma: se li
    riattivi il Master rientra in sé stesso e si crea un anello audio.
 
-![MIXER: a destra il Master del programma esce su USB1 > CH7 L e USB2 > CH7 R](img/mixer.png)
+![MIXER in vista MASTER: a destra il Master del programma esce su USB1 > CH7 L e USB2 > CH7 R](img/mixer.png)
 
 Non si può usare insieme alla procedura 3: il pulsante RITORNO CH7 / CH8
 toglie il Master del programma da USB 1-4.
@@ -92,7 +92,8 @@ dall'EQ e dall'anti-Larsen del programma, sull'uscita **MONITOR OUT A**.
 ![Schema: il PC rimanda due mix filtrati su CH7 e CH8, lo L-8 li porta su MIX A e MIX B](img/schema-ritorno.svg)
 
 **Nel programma**
-1. Apri **MONITOR** e premi **RITORNO CH7 / CH8** (pannello a destra).
+1. Apri **MIXER**, premi il tasto **MONITOR 1** in alto e poi
+   **RITORNO CH7 / CH8** nel pannello a destra.
    Il programma:
    - manda MONITOR 1 (rinominato *RITORNO CH7*) su USB 1-2, cioè sul canale 7;
    - manda MONITOR 2 (*RITORNO CH8*) su USB 3-4, cioè sul canale 8;
@@ -101,9 +102,9 @@ dall'EQ e dall'anti-Larsen del programma, sull'uscita **MONITOR OUT A**.
    - toglie il Master del programma e i monitor 3-4 dalle uscite USB 1-4.
    ![Conferma del pulsante RITORNO CH7 / CH8](img/ritorno-conferma.png)
 
-2. Seleziona **RITORNO CH7** (il vecchio MONITOR 1) e regola le mandate: alza voce e chitarra,
+2. Con il tasto **RITORNO CH7** (il vecchio MONITOR 1) acceso regola le mandate: alza voce e chitarra,
    abbassa il resto.
-   ![MONITOR dopo RITORNO CH7 / CH8: CH1-CH6 a -6 dB, uscita USB1 > CH7 L / USB2 > CH7 R](img/monitor-ritorno.png)
+   ![MIXER in vista RITORNO CH7 dopo il pulsante: CH1-CH6 a -6 dB, uscita USB1 > CH7 L / USB2 > CH7 R](img/monitor-ritorno.png)
 
 3. In **EQUALIZER** scegli RITORNO CH7 e imposta EQ e anti-Larsen
    (procedura 5).

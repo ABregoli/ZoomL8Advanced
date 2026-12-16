@@ -23,7 +23,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 
 | | |
 |---|---|
-| ![STAGE](docs/img/stage.png) **STAGE**: mappa del palco | ![MONITOR](docs/img/monitor-ritorno.png) **MONITOR**: mix per le spie |
+| ![STAGE](docs/img/stage.png) **STAGE**: mappa del palco | ![MIXER, vista monitor](docs/img/monitor-ritorno.png) **MIXER** in vista monitor: mix per le spie |
 | ![EQUALIZER](docs/img/equalizer.png) **EQUALIZER** e anti-Larsen | ![RECORDING](docs/img/recording.png) **RECORDING** multitraccia |
 | ![SETLIST](docs/img/setlist.png) **SETLIST** con precarico | ![LIVE](docs/img/live.png) **LIVE** per il concerto |
 
