@@ -317,6 +317,8 @@ unsigned SpectrumAnalyzer::analyzeNow() {
 
         std::vector<float> avgDb(nb);
         for (unsigned k = 0; k < nb; ++k) avgDb[k] = powerToDb(s.avg[k]);
+        std::vector<float> rawDb(nb);
+        for (unsigned k = 0; k < nb; ++k) rawDb[k] = powerToDb(power_[k]);
         auto peaks = findSpectrumPeaks(avgDb.data(), nb, n, sampleRate_, 5, -80.0f);
         std::lock_guard<std::mutex> lr(results_);
         auto& f = frames_[si];
@@ -326,6 +328,7 @@ unsigned SpectrumAnalyzer::analyzeNow() {
         f.serial = s.serial;
         f.avgDb.swap(avgDb);
         f.holdDb.assign(s.hold.begin(), s.hold.end());
+        f.rawDb.swap(rawDb);
         f.peaks = std::move(peaks);
         s.published = true;
     }
@@ -616,19 +619,23 @@ namespace {
 constexpr float kMaxDriftCents = 25.0f;     // il Larsen resta fermo in frequenza
 constexpr float kMinSlopeDbPerSec = -3.0f;  // una nota che si spegne non è Larsen
 constexpr float kMaxHarmonicRatio = 0.3f;   // parte di una serie armonica = musica
+constexpr float kRiseDbPerSec = 6.0f;       // crescita tipica di un Larsen che si innesca
 constexpr double kTrackWindowOct = 1.0 / 24.0;
 constexpr double kLevelHistorySec = 2.0;
+constexpr double kDriftWindowSec = 1.0;     // la deriva si misura solo sul comportamento recente
+constexpr float kMaxFallDb = 8.0f;
+constexpr float kMaxBelowLoudestDb = 30.0f; // un picco molto sotto il più forte non è un Larsen in corso          // somma delle discese nell'ultimo secondo: la musica va su e giù
 
-// true se a e b stanno in rapporto intero 2..6 (uno è armonica dell'altro).
-bool harmonicPair(double a, double b) {
+// Rapporto intero 2..12 fra a e b (uno è armonica dell'altro), altrimenti 0.
+int harmonicOrder(double a, double b) {
     const double r = a > b ? a / b : b / a;
     const double n = std::round(r);
-    return n >= 2.0 && n <= 6.0 && std::fabs(r - n) / n < 0.006;
+    return n >= 2.0 && n <= 12.0 && std::fabs(r - n) / n < 0.006 ? static_cast<int>(n) : 0;
 }
 } // namespace
 
 void FeedbackDetector::update(const float* db, unsigned bins, unsigned fftSize, unsigned sampleRate,
-                              double timeSec) {
+                              double timeSec, const float* rawDb) {
     if (!db || bins < 16 || fftSize == 0 || sampleRate == 0 || !std::isfinite(timeSec)) return;
     if (lastTime_ >= 0 && timeSec <= lastTime_) return;
     const double dt = lastTime_ < 0 ? 0.0 : timeSec - lastTime_;
@@ -637,16 +644,19 @@ void FeedbackDetector::update(const float* db, unsigned bins, unsigned fftSize, 
 
     float maxDb = kSpectrumFloorDb;
     for (unsigned k = 1; k < bins; ++k) maxDb = std::max(maxDb, db[k]);
-    const auto peaks = findSpectrumPeaks(db, bins, fftSize, sampleRate, 12, std::max(maxDb - 45.0f, -90.0f));
+    const auto peaks = findSpectrumPeaks(db, bins, fftSize, sampleRate, 16, std::max(maxDb - 50.0f, -90.0f));
+    const float loudest = peaks.empty() ? kSpectrumFloorDb : peaks.front().db;
 
     // Prominenza: picco meno la mediana dello spettro entro ±1/3 di ottava
-    // (escluso il lobo del picco stesso).
+    // (escluso il lobo del picco stesso). In basso 1/3 di ottava copre pochi
+    // bin: la finestra non scende sotto ±12 bin, altrimenti sotto ~250 Hz non
+    // resterebbe nulla con cui confrontare il picco.
     std::vector<float> prom(peaks.size(), 0.0f);
     std::vector<bool> harm(peaks.size(), false);
     for (size_t i = 0; i < peaks.size(); ++i) {
         const double k0 = peaks[i].hz / binHz;
-        const auto lo = static_cast<long>(std::floor(k0 / std::pow(2.0, 1.0 / 3.0)));
-        const auto hi = static_cast<long>(std::ceil(k0 * std::pow(2.0, 1.0 / 3.0)));
+        const auto lo = static_cast<long>(std::floor(std::min(k0 / std::pow(2.0, 1.0 / 3.0), k0 - 12.0)));
+        const auto hi = static_cast<long>(std::ceil(std::max(k0 * std::pow(2.0, 1.0 / 3.0), k0 + 12.0)));
         scratch_.clear();
         for (long k = std::max(1L, lo); k <= std::min<long>(bins - 1, hi); ++k)
             if (std::fabs(static_cast<double>(k) - k0) > 3.0) scratch_.push_back(db[k]);
@@ -658,14 +668,45 @@ void FeedbackDetector::update(const float* db, unsigned bins, unsigned fftSize, 
         // non molto più debole, oppure fondamentale con almeno due armoniche.
         // Un Larsen che cade per caso su un multiplo di una nota è molto più
         // forte dell'armonica attesa e non viene escluso.
-        unsigned uppers = 0;
+        unsigned uppers = 0, evenUppers = 0;
+        float strongestUpper = kSpectrumFloorDb;
         for (size_t j = 0; j < peaks.size(); ++j) {
-            if (j == i || !harmonicPair(peaks[i].hz, peaks[j].hz)) continue;
-            if (peaks[j].hz < peaks[i].hz && peaks[i].db <= peaks[j].db + 6.0f) harm[i] = true;
-            if (peaks[j].hz > peaks[i].hz && peaks[j].db <= peaks[i].db + 6.0f && peaks[j].db > peaks[i].db - 30.0f) ++uppers;
+            const int order = j == i ? 0 : harmonicOrder(peaks[i].hz, peaks[j].hz);
+            if (order == 0) continue;
+            // Armonica di un picco più basso: fino alla 6a basta che non sia molto
+            // più forte; oltre (7a-12a) deve essere ben più debole, altrimenti
+            // quasi ogni frequenza risulterebbe multiplo di qualche nota.
+            if (peaks[j].hz < peaks[i].hz && peaks[i].db <= peaks[j].db + (order <= 6 ? 6.0f : -10.0f)) harm[i] = true;
+            if (peaks[j].hz > peaks[i].hz && order <= 6 && peaks[j].db <= peaks[i].db + 6.0f &&
+                peaks[j].db > peaks[i].db - 30.0f) {
+                ++uppers;
+                if (order % 2 == 0) ++evenUppers;
+                strongestUpper = std::max(strongestUpper, peaks[j].db);
+            }
         }
-        if (uppers >= 2) harm[i] = true;
+        // Un Larsen forte satura cassa e preamplificatori: la sinusoide si
+        // squadra e compaiono armoniche, soprattutto dispari. Se il picco è il
+        // più forte dello spettro e le sue "armoniche" sono solo dispari, o
+        // tutte molto più deboli, è distorsione del Larsen, non una nota.
+        const bool dominant = peaks[i].db >= loudest - 1.0f;
+        const bool distortion = dominant && peaks[i].db >= -30.0f && (evenUppers == 0 || strongestUpper <= peaks[i].db - 15.0f);
+        if (uppers >= 2 && !distortion) harm[i] = true;
     }
+
+    // Frequenza istantanea di ogni picco: massimo dello spettro senza media
+    // entro ±2 bin, con interpolazione parabolica.
+    auto instantHz = [&](double hz) {
+        if (!rawDb) return hz;
+        const long k0 = std::lround(hz / binHz);
+        long best = -1;
+        for (long k = std::max(1L, k0 - 2); k <= std::min<long>(bins - 2, k0 + 2); ++k)
+            if (best < 0 || rawDb[k] > rawDb[best]) best = k;
+        if (best < 1) return hz;
+        const float a = rawDb[best - 1], b = rawDb[best], c = rawDb[best + 1];
+        const float den = a - 2.0f * b + c;
+        const double p = den < 0.0f ? std::clamp(0.5f * (a - c) / den, -0.5f, 0.5f) : 0.0f;
+        return (static_cast<double>(best) + p) * binHz;
+    };
 
     for (auto& t : tracks_) t.matched = false;
     for (size_t i = 0; i < peaks.size(); ++i) {
@@ -679,21 +720,19 @@ void FeedbackDetector::update(const float* db, unsigned bins, unsigned fftSize, 
         if (!best) {
             tracks_.push_back(Track{});
             best = &tracks_.back();
-            best->hz = best->minHz = best->maxHz = hz;
+            best->hz = hz;
             best->firstSeen = timeSec;
             best->prominence = prom[i];
         }
         Track& t = *best;
         t.hz = 0.7 * t.hz + 0.3 * hz;
-        t.minHz = std::min(t.minHz, hz);
-        t.maxHz = std::max(t.maxHz, hz);
         t.db = peaks[i].db;
         t.prominence = 0.5f * t.prominence + 0.5f * prom[i];
         ++t.frames;
         // Media mobile (~0,3 s): conta il comportamento recente del picco.
         t.harmonic = t.frames == 1 ? (harm[i] ? 1.0f : 0.0f) : t.harmonic + 0.15f * ((harm[i] ? 1.0f : 0.0f) - t.harmonic);
-        t.levels.emplace_back(timeSec, peaks[i].db);
-        while (!t.levels.empty() && t.levels.front().first < timeSec - kLevelHistorySec) t.levels.erase(t.levels.begin());
+        t.levels.push_back(Track::Sample{timeSec, peaks[i].db, instantHz(hz)});
+        while (!t.levels.empty() && t.levels.front().t < timeSec - kLevelHistorySec) t.levels.erase(t.levels.begin());
         t.lastSeen = timeSec;
         t.matched = true;
     }
@@ -705,42 +744,75 @@ void FeedbackDetector::update(const float* db, unsigned bins, unsigned fftSize, 
 
     out_.clear();
     const float minProm = minProminenceDb(), minAge = minAgeSec();
-    for (const auto& t : tracks_) {
+    for (auto& t : tracks_) {
         if (!t.matched) continue;
         FeedbackCandidate c;
         c.hz = static_cast<float>(t.hz);
         c.db = t.db;
         c.prominenceDb = t.prominence;
         c.ageSec = static_cast<float>(timeSec - t.firstSeen);
-        c.driftCents = static_cast<float>(1200.0 * std::log2(t.maxHz / t.minHz));
         c.harmonicRatio = t.harmonic;
-        if (t.levels.size() >= 3 && t.levels.back().first - t.levels.front().first >= 0.3) {
+        // Deriva sull'ultimo secondo: mentre il Larsen si innesca la media
+        // dello spettro sposta un po' il picco, poi resta fermo. La tolleranza
+        // non scende sotto 1/3 di bin (la stima del picco in basso è più grossolana).
+        // Nello stesso intervallo si sommano le discese di livello: il Larsen
+        // cresce o resta fermo, le note musicali ripartono e si spengono.
+        double minHz = t.hz, maxHz = t.hz;
+        float fall = 0.0f, prevDb = 0.0f;
+        bool havePrev = false;
+        for (const auto& s : t.levels) {
+            if (s.t < timeSec - kDriftWindowSec) continue;
+            minHz = std::min(minHz, s.hz);
+            maxHz = std::max(maxHz, s.hz);
+            if (havePrev && s.db < prevDb) fall += prevDb - s.db;
+            prevDb = s.db;
+            havePrev = true;
+        }
+        c.driftCents = static_cast<float>(1200.0 * std::log2(maxHz / minHz));
+        c.fallDb = fall;
+        const float driftTol = std::max(kMaxDriftCents, static_cast<float>(1200.0 * std::log2(1.0 + binHz / 3.0 / t.hz)));
+        if (t.levels.size() >= 3 && t.levels.back().t - t.levels.front().t >= 0.3) {
             double st = 0, sl = 0, stt = 0, stl = 0;
-            const double n = static_cast<double>(t.levels.size()), t0 = t.levels.front().first;
-            for (const auto& [tt, l] : t.levels) {
-                const double x = tt - t0;
-                st += x; sl += l; stt += x * x; stl += x * l;
+            const double n = static_cast<double>(t.levels.size()), t0 = t.levels.front().t;
+            for (const auto& s : t.levels) {
+                const double x = s.t - t0;
+                st += x; sl += s.db; stt += x * x; stl += x * s.db;
             }
             const double den = n * stt - st * st;
             if (den > 1e-12) c.slopeDbPerSec = static_cast<float>((n * stl - st * sl) / den);
         }
         const bool promOk = c.prominenceDb >= minProm;
         const bool ageOk = c.ageSec >= minAge;
-        const bool driftOk = c.driftCents <= kMaxDriftCents;
+        const bool driftOk = c.driftCents <= driftTol;
         const bool slopeOk = c.slopeDbPerSec >= kMinSlopeDbPerSec;
         const bool harmOk = c.harmonicRatio < kMaxHarmonicRatio;
-        c.feedback = promOk && ageOk && driftOk && slopeOk && harmOk && c.db > -90.0f;
+        const bool steadyOk = fall <= kMaxFallDb;
+        // Via rapida: un picco che cresce di almeno 6 dB/s a frequenza ferma ed
+        // è già ben sopra il resto è un Larsen che si sta innescando: si
+        // segnala prima, senza aspettare tutto il tempo minimo.
+        const bool rising = c.slopeDbPerSec >= kRiseDbPerSec && c.ageSec >= std::min(minAge, 0.6f) &&
+                            c.prominenceDb >= minProm - 4.0f;
+        const bool loudOk = c.db >= loudest - kMaxBelowLoudestDb && c.db > -90.0f;
+        c.feedback = ((promOk && ageOk) || rising) && driftOk && slopeOk && harmOk && steadyOk && loudOk;
+        // Un Larsen già riconosciuto resta tale finché c'è, fermo e forte,
+        // anche se saturando si riempie di armoniche o il notch lo abbassa un po'.
+        if (t.confirmed && driftOk && steadyOk && loudOk && c.slopeDbPerSec >= -6.0f && c.prominenceDb >= minProm - 6.0f)
+            c.feedback = true;
         // Punteggio indicativo per l'interfaccia: media dei criteri (0..1).
         const float sProm = std::clamp(c.prominenceDb / minProm, 0.0f, 1.0f);
-        const float sAge = std::clamp(c.ageSec / minAge, 0.0f, 1.0f);
+        const float sAge = rising ? 1.0f : std::clamp(c.ageSec / minAge, 0.0f, 1.0f);
         const float sDrift = driftOk ? 1.0f : 0.0f;
-        const float sSlope = slopeOk ? 1.0f : 0.0f;
+        const float sSlope = slopeOk && steadyOk ? 1.0f : 0.0f;
         const float sHarm = std::clamp(1.0f - c.harmonicRatio / kMaxHarmonicRatio, 0.0f, 1.0f);
         c.score = (sProm + sAge + sDrift + sSlope + sHarm) / 5.0f;
         if (!c.feedback) c.score = std::min(c.score, 0.8f);
+        t.confirmed = c.feedback;
         out_.push_back(c);
     }
-    std::sort(out_.begin(), out_.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
+    std::sort(out_.begin(), out_.end(), [](const auto& a, const auto& b) {
+        if (a.score != b.score) return a.score > b.score;
+        return a.db > b.db;  // a parità, prima il più forte
+    });
 }
 
 std::vector<FeedbackCandidate> FeedbackDetector::suspects() const {
@@ -748,6 +820,20 @@ std::vector<FeedbackCandidate> FeedbackDetector::suspects() const {
     for (const auto& c : out_)
         if (c.feedback) s.push_back(c);
     return s;
+}
+
+std::vector<FeedbackCandidate> mergeFeedbackCandidates(std::vector<FeedbackCandidate> a,
+                                                       const std::vector<FeedbackCandidate>& b) {
+    for (const auto& c : b) {
+        if (!(c.hz > 0.0f)) continue;
+        auto same = std::find_if(a.begin(), a.end(), [&](const FeedbackCandidate& x) {
+            return x.hz > 0.0f && std::fabs(std::log2(x.hz / c.hz)) < 1.0 / 12.0;
+        });
+        if (same == a.end()) a.push_back(c);
+        else if (c.score > same->score) *same = c;
+    }
+    std::stable_sort(a.begin(), a.end(), [](const auto& x, const auto& y) { return x.score > y.score; });
+    return a;
 }
 
 int applyFeedbackNotch(EqSettings& eq, float hz, float cutDb, float q, float stepDb, float maxCutDb) {

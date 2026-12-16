@@ -743,6 +743,7 @@ struct FeedbackCandidate {
     float ageSec = 0;          // da quanto è presente
     float driftCents = 0;      // variazione massima di frequenza
     float slopeDbPerSec = 0;   // andamento del livello
+    float fallDb = 0;          // somma delle discese di livello nell'ultimo secondo
     float harmonicRatio = 0;   // quota recente dei frame in cui sembrava parte di una serie armonica
     float score = 0;           // 0..1 (1 = Larsen molto probabile)
     bool feedback = false;     // supera tutte le soglie
@@ -755,7 +756,11 @@ public:
     float sensitivity() const { return sensitivity_; }
     // db: spettro in dB (bins valori) calcolato con FFT di fftSize campioni.
     // timeSec: istante dello spettro (crescente).
-    void update(const float* db, unsigned bins, unsigned fftSize, unsigned sampleRate, double timeSec);
+    // rawDb (facoltativo, stessi bin): ultimo spettro senza media. La media
+    // nasconde il vibrato di voci e strumenti; sullo spettro istantaneo il
+    // Larsen resta fermo in frequenza, una nota cantata no.
+    void update(const float* db, unsigned bins, unsigned fftSize, unsigned sampleRate, double timeSec,
+                const float* rawDb = nullptr);
     const std::vector<FeedbackCandidate>& candidates() const { return out_; }
     std::vector<FeedbackCandidate> suspects() const;  // solo feedback == true, dal più probabile
 
@@ -765,13 +770,18 @@ public:
 
 private:
     struct Track {
+        struct Sample {
+            double t;
+            float db;
+            double hz;
+        };
         double hz = 0, firstSeen = 0, lastSeen = 0;
-        double minHz = 0, maxHz = 0;
         float db = 0, prominence = 0;
         unsigned frames = 0;
         float harmonic = 0;  // media recente dei frame in cui era un'armonica
-        std::vector<std::pair<double, float>> levels;  // (tempo, dB) recenti
+        std::vector<Sample> levels;  // (tempo, dB, frequenza) recenti
         bool matched = false;
+        bool confirmed = false;  // riconosciuto come Larsen al frame precedente
     };
     std::vector<Track> tracks_;
     std::vector<FeedbackCandidate> out_;
@@ -779,6 +789,12 @@ private:
     float sensitivity_ = 0.5f;
     double lastTime_ = -1;
 };
+
+// Unisce due liste di sospetti (per esempio quelli di un'uscita e quelli
+// degli ingressi che le arrivano): frequenze entro 1/12 di ottava contano una
+// volta sola (tiene il punteggio più alto). Risultato dal più probabile.
+std::vector<FeedbackCandidate> mergeFeedbackCandidates(std::vector<FeedbackCandidate> a,
+                                                       const std::vector<FeedbackCandidate>& b);
 
 // Notch suggerito per una frequenza: Q stretto (circa 1/15 di ottava).
 inline constexpr float kSuggestedNotchQ = 20.0f;
@@ -870,6 +886,7 @@ struct SpectrumFrame {
     uint64_t serial = 0;              // cresce a ogni nuova analisi
     std::vector<float> avgDb;         // spettro mediato (bins valori)
     std::vector<float> holdDb;        // peak hold
+    std::vector<float> rawDb;         // ultimo spettro senza media (anti-Larsen: stabilità della frequenza)
     std::vector<SpectrumPeak> peaks;  // frequenze dominanti
 };
 
