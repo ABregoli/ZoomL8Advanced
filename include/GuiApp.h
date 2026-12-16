@@ -657,6 +657,22 @@ private:
     std::array<uint64_t, kMonitorBuses> fbSerial_{};
     std::array<std::vector<FeedbackCandidate>, kMonitorBuses> fbSuspects_{};
     std::array<float, kMonitorBuses> fbAnnounced_{};   // ultima frequenza segnalata in barra di stato
+    // Anche gli ingressi fisici vengono analizzati: il Larsen nasce sul
+    // microfono e spesso arriva alla cassa dallo L-8 senza passare dal PC
+    // (MASTER e MIX A/B/C), dove nessun filtro del programma può agire.
+    std::array<FeedbackDetector, kMonitorSourceBase> fbInDetect_{};
+    std::array<uint64_t, kMonitorSourceBase> fbInSerial_{};
+    std::array<std::vector<FeedbackCandidate>, kMonitorSourceBase> fbInSuspects_{};
+    std::array<float, kMonitorSourceBase> fbInAnnounced_{};
+    // Sospetti mostrati per ogni uscita: i suoi più quelli degli ingressi che le arrivano.
+    std::array<std::vector<FeedbackCandidate>, kMonitorBuses> fbBusView_{};
+    // Larsen su un ingresso che non raggiunge nessuna uscita del programma.
+    struct OutsideLarsen {
+        unsigned channel = 0;
+        float hz = 0;
+    };
+    std::vector<OutsideLarsen> fbOutside_;
+    void syncAnalyzerSources();
     std::chrono::steady_clock::time_point fbStart_ = std::chrono::steady_clock::now();
     Fl_Choice* alMode_ = nullptr;
     Fl_Choice* alSens_ = nullptr;
@@ -664,6 +680,7 @@ private:
     Fl_Choice* alMaxCut_ = nullptr;
     Fl_Box* alInfo_ = nullptr;
     std::string alInfoText_;
+    std::string alInfoTip_;
     static constexpr unsigned kSuspectButtons = 4;
     std::array<Fl_Button*, kSuspectButtons> alApply_{};
     std::array<std::string, kSuspectButtons> alApplyText_{};

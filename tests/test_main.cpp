@@ -1411,7 +1411,7 @@ zl8::FeedbackDetector runDetector(Gen gen, double seconds, float sensitivity = 0
     core.prepare(n);
     zl8::FeedbackDetector det;
     det.setSensitivity(sensitivity);
-    std::vector<float> win(n), power(core.bins()), avg(core.bins(), 0.0f), db(core.bins());
+    std::vector<float> win(n), power(core.bins()), avg(core.bins(), 0.0f), db(core.bins()), raw(core.bins());
     const float a = 1.0f - std::exp(-static_cast<float>(hop) / (0.3f * sr));
     bool first = true;
     for (size_t start = 0; start + n < static_cast<size_t>(seconds * sr); start += hop) {
@@ -1420,9 +1420,10 @@ zl8::FeedbackDetector runDetector(Gen gen, double seconds, float sensitivity = 0
         for (unsigned k = 0; k < core.bins(); ++k) {
             avg[k] = first ? power[k] : avg[k] + a * (power[k] - avg[k]);
             db[k] = zl8::powerToDb(avg[k]);
+            raw[k] = zl8::powerToDb(power[k]);
         }
         first = false;
-        det.update(db.data(), core.bins(), n, sr, static_cast<double>(start + n) / sr);
+        det.update(db.data(), core.bins(), n, sr, static_cast<double>(start + n) / sr, raw.data());
     }
     return det;
 }
@@ -1491,6 +1492,94 @@ static void testAntiLarsen() {
                    0.3f * std::pow(10.0f, static_cast<float>(-10.0 * t / 20.0)) * static_cast<float>(std::sin(2 * kPi * 880.0 * t));
         }, 4.0, 1.0f);
         CHECK(det.suspects().empty());
+    }
+    // 3b. Larsen reale (microfono davanti alla cassa): cresce in fretta e poi
+    // satura, quindi la distorsione aggiunge armoniche dispari (3a, 5a). Prima
+    // veniva scambiato per una nota musicale ed escluso.
+    for (const double fb : {1250.0, 3150.0}) {
+        Noise nz;
+        auto det = runDetector([&](size_t i) {
+            const double t = i / sr;
+            float v = 0.003f * nz.next();
+            if (t > 0.5) {
+                const float drive = 0.02f * std::pow(10.0f, static_cast<float>(std::min(t - 0.5, 0.8)) * 2.5f);
+                v += 0.9f * std::tanh(drive * static_cast<float>(std::sin(2 * kPi * fb * t)));
+            }
+            return v;
+        }, 4.0);
+        const auto sus = det.suspects();
+        CHECK(!sus.empty());
+        CHECK(!sus.empty() && std::fabs(sus[0].hz - fb) < fb * 0.01);
+        for (const auto& c : sus) CHECK(std::fabs(c.hz - fb) < fb * 0.01); // le armoniche non sono Larsen a sé
+    }
+    // 3c. Larsen in basso (160 Hz): la mediana attorno al picco va presa su
+    // abbastanza bin anche dove 1/3 di ottava è più stretto della finestra FFT.
+    {
+        Noise nz;
+        auto det = runDetector([&](size_t i) {
+            const double t = i / sr;
+            float v = 0.003f * nz.next();
+            if (t > 0.5) v += std::min(0.5f, 0.01f * std::pow(10.0f, static_cast<float>(t - 0.5) * 1.5f)) *
+                             static_cast<float>(std::sin(2 * kPi * 160.0 * t));
+            return v;
+        }, 4.0);
+        const auto sus = det.suspects();
+        CHECK(!sus.empty() && std::fabs(sus[0].hz - 160.0f) < 3.0f);
+    }
+    // 3d. Larsen sopra una voce/musica continua: trovato in meno di 1,5 s da
+    // quando supera il resto (crescita rapida a frequenza ferma).
+    {
+        static const double notes[] = {196.0, 220.0, 246.94, 261.63};
+        Noise nz;
+        double firstAt = -1;
+        const unsigned srI = 48000, n = 4096, hop = 1600;
+        zl8::SpectrumCore core;
+        core.prepare(n);
+        zl8::FeedbackDetector d;
+        std::vector<float> win(n), power(core.bins()), avg(core.bins(), 0.0f), db(core.bins());
+        const float a = 1.0f - std::exp(-static_cast<float>(hop) / (0.3f * srI));
+        std::vector<float> sig(static_cast<size_t>(5 * sr));
+        for (size_t i = 0; i < sig.size(); ++i) {
+            const double t = i / sr;
+            float v = 0.002f * nz.next() + note(notes[static_cast<size_t>(t / 0.5) % 4], t, 0.05f);
+            if (t > 1.0) v += std::min(0.6f, 0.002f * std::pow(10.0f, static_cast<float>(t - 1.0) * 2.0f)) *
+                             static_cast<float>(std::sin(2 * kPi * 2000.0 * t));
+            sig[i] = v;
+        }
+        for (size_t start = 0; start + n < sig.size(); start += hop) {
+            for (unsigned i = 0; i < n; ++i) win[i] = sig[start + i];
+            core.compute(win.data(), power.data());
+            for (unsigned k = 0; k < core.bins(); ++k) {
+                avg[k] = start == 0 ? power[k] : avg[k] + a * (power[k] - avg[k]);
+                db[k] = zl8::powerToDb(avg[k]);
+            }
+            const double t = static_cast<double>(start + n) / sr;
+            d.update(db.data(), core.bins(), n, srI, t);
+            for (const auto& c : d.suspects())
+                if (firstAt < 0 && std::fabs(c.hz - 2000.0f) < 20.0f) firstAt = t;
+        }
+        // Il Larsen supera la musica verso 1,6 s.
+        CHECK(firstAt > 0 && firstAt < 3.2);
+        for (const auto& c : d.suspects()) CHECK(std::fabs(c.hz - 2000.0f) < 20.0f); // nessuna nota scambiata per Larsen
+    }
+    // 3e. Voce tenuta con vibrato (±30 cent, 5 Hz): non è Larsen.
+    {
+        Noise nz;
+        double ph = 0;
+        auto det = runDetector([&](size_t i) {
+            const double t = i / sr;
+            const double f = 440.0 * std::pow(2.0, 0.3 / 12.0 * std::sin(2 * kPi * 5.0 * t));
+            ph += 2 * kPi * f / sr;
+            return 0.002f * nz.next() + 0.2f * static_cast<float>(std::sin(ph));
+        }, 4.0, 1.0f);
+        CHECK(det.suspects().empty());
+    }
+    // 3f. Unione dei sospetti di un'uscita e dei suoi ingressi.
+    {
+        auto mk = [](float hz, float score) { zl8::FeedbackCandidate c; c.hz = hz; c.score = score; c.feedback = true; return c; };
+        auto m = zl8::mergeFeedbackCandidates({mk(1000.0f, 0.7f), mk(3000.0f, 0.9f)}, {mk(1020.0f, 0.95f), mk(500.0f, 0.5f)});
+        CHECK(m.size() == 3);
+        CHECK(m.size() == 3 && m[0].hz == 1020.0f && m[1].hz == 3000.0f && m[2].hz == 500.0f);
     }
     // 4. Sensibilità: soglie più basse con sensibilità alta.
     {

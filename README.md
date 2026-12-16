@@ -255,6 +255,15 @@ approfonditi da soli, entro *Notch auto* e *Att. max*. Il rilevatore esclude
 le frequenze che si spostano, che si spengono o che fanno parte di una serie
 armonica (note musicali), ma **non garantisce l'assenza di Larsen**.
 
+Il rilevatore guarda sia le 4 uscite monitor sia **gli ingressi** (microfoni,
+MASTER L/R dello L-8). I filtri del programma agiscono **solo su ciò che esce
+dal PC** (MONITOR 1/2 rimandati sui canali 7/8 dello L-8 con RITORNO CH7/CH8):
+se la cassa suona il MASTER o un MIX A/B/C fatto dai fader dello L-8, il
+fischio non passa dal PC e nessun notch può fermarlo. In quel caso sotto il
+grafico compare "CHx … Hz: fuori dal PC" e la barra di stato dice quale
+canale abbassare sullo L-8. "Senza uscita: EQ inattivo" avvisa che l'uscita
+scelta non è assegnata a nessuna uscita USB.
+
 ### Registrazione (RECORDING)
 
 **REC** avvia la registrazione delle tracce scelte (ingressi, Mix Master,

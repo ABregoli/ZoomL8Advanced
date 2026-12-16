@@ -231,6 +231,30 @@ CMake aggiornato, istruzioni, test e documentazione.
   può essere segnalata; un Larsen che nasce e cresce in meno del tempo di
   persistenza viene visto solo dopo. La modalità automatica va usata con limiti
   prudenti e il controllo dei volumi resta al fonico.
+- **v0.17.0 – rilevamento migliorato** (prova reale: microfono davanti alla
+  cassa, fischio non riconosciuto e notch manuale senza effetto). Cause e
+  correzioni:
+  - si analizzavano solo le uscite monitor: se il microfono non era mandato a
+    un MONITOR lo spettro era vuoto. Ora si analizzano anche gli ingressi
+    fisici (analizzatore acceso per loro quando l'anti-Larsen non è spento);
+    i sospetti di un ingresso valgono anche per le uscite che lo ricevono
+    (`mergeFeedbackCandidates`), la modalità automatica mette lì i notch;
+  - se l'ingresso non arriva a nessuna uscita con destinazione, il Larsen
+    passa solo dallo L-8 (MASTER, MIX A/B/C): avviso esplicito invece di
+    silenzio, perché nessun filtro del PC può agire;
+  - un Larsen forte satura e si riempie di armoniche dispari: veniva escluso
+    come "nota musicale". Il picco più forte dello spettro (sopra -30 dBFS)
+    con armoniche solo dispari, o tutte 15 dB più deboli, è distorsione;
+    le armoniche fino alla 12a sono riconosciute come tali;
+  - sotto ~250 Hz la mediana attorno al picco (±1/3 di ottava) aveva meno di
+    4 bin e la prominenza restava 0: finestra minima ±12 bin;
+  - via rapida: un picco che cresce ≥ 6 dB/s a frequenza ferma ed è quasi
+    alla prominenza richiesta viene segnalato dopo 0,6 s;
+  - un Larsen riconosciuto resta tale finché è fermo e forte (isteresi);
+  - meno falsi allarmi: deriva misurata sull'ultimo secondo e sullo spettro
+    senza media (`SpectrumFrame::rawDb`, il vibrato di una voce si vede),
+    somma delle discese di livello ≤ 8 dB/s (la musica va su e giù), picco
+    entro 30 dB dal più forte.
 
 ### Fase 7 – Registrazione ✅ (da provare con il sistema reale)
 - Dipendenza: **dr_libs** (dr_wav, file singoli in C, FetchContent) al posto

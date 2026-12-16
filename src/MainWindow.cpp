@@ -1340,8 +1340,7 @@ void MainWindow::applyAnalyzerControls() {
 void MainWindow::rebuildSpectrumPanels() {
     const unsigned n = meterIn_;
     specState_.resize(n);
-    for (unsigned c = 0; c < kMonitorSourceBase; ++c)
-        engine_.analyzer().setEnabled(c, c < n && specState_[c].on);
+    syncAnalyzerSources();
 
     // Menu della vista: tutti o un solo ingresso.
     const int prevView = specView_->value();
@@ -1410,7 +1409,7 @@ void MainWindow::rebuildSpectrumPanels() {
             const bool v = static_cast<LitButton*>(w)->value() != 0;
             if (w == ui2.on) {
                 st.on = v;
-                self->engine_.analyzer().setEnabled(chn, v);
+                self->syncAnalyzerSources();
             } else if (w == ui2.freeze) {
                 st.freeze = v;
             } else {
@@ -1915,6 +1914,10 @@ Fl_Group* MainWindow::buildEqualizer(int x, int y, int w, int h) {
     alInfo_ = new Fl_Box(x + 600, sy, 190, 28);
     alInfo_->labelsize(12);
     alInfo_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+    // Schermata ricostruita (ridimensionamento): i testi vanno riassegnati ai nuovi widget.
+    alInfoText_.clear();
+    alInfoTip_.clear();
+    for (auto& t : alApplyText_) t.clear();
     for (unsigned k = 0; k < kSuspectButtons; ++k) {
         // Solo i pulsanti che stanno nella larghezza della finestra.
         const int bxk = x + 795 + static_cast<int>(k) * 236;
@@ -2064,51 +2067,146 @@ void MainWindow::applyAntiLarsenControls() {
     static const float kCuts[] = {-6, -9, -12, -15, -18, -24, -30};
     al.maxCutDb = kCuts[std::clamp(alMaxCut_->value(), 0, 6)];
     for (auto& d : fbDetect_) d.setSensitivity(al.sensitivity);
+    for (auto& d : fbInDetect_) d.setSensitivity(al.sensitivity);
     if (al.mode == AntiLarsenMode::Off) {
         for (auto& d : fbDetect_) d.reset();
+        for (auto& d : fbInDetect_) d.reset();
         for (auto& s : fbSuspects_) s.clear();
+        for (auto& s : fbInSuspects_) s.clear();
+        for (auto& s : fbBusView_) s.clear();
+        fbOutside_.clear();
     }
+    syncAnalyzerSources();
     std::string err;
     if (!saveConfig(paths_.userConfig, cfg_, err)) setStatus("Impostazioni anti-Larsen non salvate: " + err);
     refreshSuspectButtons();
 }
 
-// Thread GUI, a ogni tick: analizza lo spettro delle 4 uscite monitor.
+// Spettro attivo per un ingresso se lo chiede la schermata SPECTRUM o se
+// l'anti-Larsen è acceso (rilevamento sugli ingressi).
+void MainWindow::syncAnalyzerSources() {
+    const unsigned n = std::min<unsigned>(meterIn_, kMonitorSourceBase);
+    const bool al = cfg_.antiLarsen.mode != AntiLarsenMode::Off;
+    for (unsigned c = 0; c < kMonitorSourceBase; ++c) {
+        const bool spec = c < specState_.size() && specState_[c].on;
+        engine_.analyzer().setEnabled(c, c < n && (spec || al));
+    }
+}
+
+// Thread GUI, a ogni tick: analizza lo spettro delle 4 uscite monitor e degli
+// ingressi fisici.
 void MainWindow::updateAntiLarsen() {
     const auto& al = cfg_.antiLarsen;
     if (al.mode == AntiLarsenMode::Off) return;
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - fbStart_).count();
+
+    // 1. Ingressi fisici.
+    const unsigned nIn = std::min<unsigned>(meterIn_, kMonitorSourceBase);
+    bool inputsChanged = false;
+    for (unsigned c = 0; c < kMonitorSourceBase; ++c) {
+        if (c >= nIn) {
+            if (!fbInSuspects_[c].empty()) { fbInSuspects_[c].clear(); inputsChanged = true; }
+            continue;
+        }
+        if (!engine_.analyzer().read(c, specFrame_) || specFrame_.serial == fbInSerial_[c]) continue;
+        fbInSerial_[c] = specFrame_.serial;
+        fbInDetect_[c].setSensitivity(al.sensitivity);
+        fbInDetect_[c].update(specFrame_.avgDb.data(), static_cast<unsigned>(specFrame_.avgDb.size()), specFrame_.fftSize,
+                              specFrame_.sampleRate, now,
+                                specFrame_.rawDb.size() == specFrame_.avgDb.size() ? specFrame_.rawDb.data() : nullptr);
+        auto sus = fbInDetect_[c].suspects();
+        if (!sus.empty() || !fbInSuspects_[c].empty()) inputsChanged = true;
+        fbInSuspects_[c] = std::move(sus);
+    }
+    // Quali ingressi arrivano a quali uscite (mandata non nulla e uscita assegnata).
+    bool anyInput = false;
+    for (const auto& v : fbInSuspects_) anyInput = anyInput || !v.empty();
+    MonitorSnapshot snap;
+    if (anyInput || inputsChanged) snap = mixer_.monitorSnapshot();
+    auto reaches = [&](unsigned b, unsigned c) {
+        const auto& o = snap.bus[b];
+        return (o.outLeft >= 0 || o.outRight >= 0) && (o.gainL[c] > 0.0f || o.gainR[c] > 0.0f);
+    };
+
+    // 2. Uscite monitor: i loro sospetti più quelli degli ingressi che le raggiungono.
     bool eqChanged = false;
     for (unsigned b = 0; b < kMonitorBuses; ++b) {
-        if (!engine_.analyzer().read(kMonitorSourceBase + b, specFrame_) || specFrame_.serial == fbSerial_[b]) continue;
-        fbSerial_[b] = specFrame_.serial;
-        fbDetect_[b].setSensitivity(al.sensitivity);
-        fbDetect_[b].update(specFrame_.avgDb.data(), static_cast<unsigned>(specFrame_.avgDb.size()), specFrame_.fftSize,
-                            specFrame_.sampleRate, now);
-        fbSuspects_[b] = fbDetect_[b].suspects();
+        bool fresh = false;
+        if (engine_.analyzer().read(kMonitorSourceBase + b, specFrame_) && specFrame_.serial != fbSerial_[b]) {
+            fbSerial_[b] = specFrame_.serial;
+            fbDetect_[b].setSensitivity(al.sensitivity);
+            fbDetect_[b].update(specFrame_.avgDb.data(), static_cast<unsigned>(specFrame_.avgDb.size()),
+                                specFrame_.fftSize, specFrame_.sampleRate, now,
+                                specFrame_.rawDb.size() == specFrame_.avgDb.size() ? specFrame_.rawDb.data() : nullptr);
+            fbSuspects_[b] = fbDetect_[b].suspects();
+            fresh = true;
+        }
+        if (!fresh && !inputsChanged) continue;
+        auto view = fbSuspects_[b];
+        if (anyInput)
+            for (unsigned c = 0; c < nIn; ++c)
+                if (!fbInSuspects_[c].empty() && reaches(b, c)) view = mergeFeedbackCandidates(std::move(view), fbInSuspects_[c]);
+        fbBusView_[b] = std::move(view);
         auto& eq = mixer_.monitor(b).eq;
-        if (fbAuto_[b].step(eq, fbSuspects_[b], al, now)) {
+        if (fbAuto_[b].step(eq, fbBusView_[b], al, now)) {
             eqChanged = true;
             if (b == eqSel_) refreshEqPanel();
         }
         // Barra di stato: una volta per ogni nuova frequenza.
-        if (!fbSuspects_[b].empty() && std::fabs(fbSuspects_[b][0].hz - fbAnnounced_[b]) > fbAnnounced_[b] * 0.03f) {
-            fbAnnounced_[b] = fbSuspects_[b][0].hz;
+        if (!fbBusView_[b].empty() && std::fabs(fbBusView_[b][0].hz - fbAnnounced_[b]) > fbAnnounced_[b] * 0.03f) {
+            fbAnnounced_[b] = fbBusView_[b][0].hz;
             char t[128];
             std::snprintf(t, sizeof t, "%s: possibile Larsen a %.0f Hz%s", mixer_.monitor(b).name.c_str(),
-                          fbSuspects_[b][0].hz, al.mode == AntiLarsenMode::Auto ? " (notch automatico)" : "");
+                          fbBusView_[b][0].hz, al.mode == AntiLarsenMode::Auto ? " (notch automatico)" : "");
             setStatus(t);
-        } else if (fbSuspects_[b].empty()) {
+        } else if (fbBusView_[b].empty()) {
             fbAnnounced_[b] = 0;
         }
     }
     if (eqChanged) publishMonitors();
+
+    // 3. Larsen sugli ingressi che non arrivano a nessuna uscita del programma:
+    // il fischio passa solo dallo L-8 (MASTER, MIX A/B/C) e un notch qui non
+    // cambierebbe nulla. Lo si dice chiaramente invece di tacere.
+    if (inputsChanged) {
+        fbOutside_.clear();
+        for (unsigned c = 0; c < nIn; ++c) {
+            if (fbInSuspects_[c].empty()) { fbInAnnounced_[c] = 0; continue; }
+            bool reached = false;
+            for (unsigned b = 0; b < kMonitorBuses; ++b) reached = reached || reaches(b, c);
+            if (!reached) fbOutside_.push_back({c, fbInSuspects_[c][0].hz});
+        }
+        // Prima i canali dei microfoni, poi il MASTER (che riceve lo stesso fischio).
+        auto isMaster = [&](unsigned c) { return engine_.inputChannelName(c).find("MASTER") != std::string::npos; };
+        std::stable_sort(fbOutside_.begin(), fbOutside_.end(),
+                         [&](const OutsideLarsen& x, const OutsideLarsen& y) { return !isMaster(x.channel) && isMaster(y.channel); });
+        // Un solo messaggio per frequenza nuova.
+        for (const auto& o : fbOutside_) {
+            if (std::fabs(o.hz - fbInAnnounced_[o.channel]) <= fbInAnnounced_[o.channel] * 0.03f) continue;
+            for (const auto& x : fbOutside_)
+                if (std::fabs(x.hz - o.hz) <= o.hz * 0.03f) fbInAnnounced_[x.channel] = x.hz;
+            char t[256];
+            const std::string name = engine_.inputChannelName(o.channel);
+            if (isMaster(o.channel))
+                std::snprintf(t, sizeof t,
+                              "Larsen sul %s a %.0f Hz: esce dallo L-8 senza passare dal PC, i filtri non possono "
+                              "agire. Abbassa sullo L-8 il canale del microfono o il MASTER.", name.c_str(), o.hz);
+            else
+                std::snprintf(t, sizeof t,
+                              "Larsen su %s a %.0f Hz: arriva alla cassa dallo L-8 senza passare dal PC, i filtri non "
+                              "possono agire. Abbassa gain/fader di %s sullo L-8 o usa RITORNO CH7/CH8.",
+                              name.c_str(), o.hz, name.c_str());
+            setStatus(t);
+            break;
+        }
+    }
+
     for (unsigned b = 0; b < kMonitorBuses; ++b) {
         // Selettore dell'uscita in rosso se ci sono sospetti.
-        const Fl_Color c = fbSuspects_[b].empty() ? fl_rgb_color(230, 120, 30) : fl_rgb_color(255, 40, 30);
+        const Fl_Color c = fbBusView_[b].empty() ? fl_rgb_color(230, 120, 30) : fl_rgb_color(255, 40, 30);
         if (eqSelBtn_[b]->selection_color() != c) {
             eqSelBtn_[b]->selection_color(c);
-            eqSelBtn_[b]->labelcolor(fbSuspects_[b].empty() ? FL_FOREGROUND_COLOR : fl_rgb_color(255, 90, 70));
+            eqSelBtn_[b]->labelcolor(fbBusView_[b].empty() ? FL_FOREGROUND_COLOR : fl_rgb_color(255, 90, 70));
             eqSelBtn_[b]->redraw();
         }
     }
@@ -2118,16 +2216,40 @@ void MainWindow::updateAntiLarsen() {
 void MainWindow::refreshSuspectButtons() {
     if (!alInfo_) return;
     const auto& al = cfg_.antiLarsen;
-    const auto& sus = fbSuspects_[eqSel_];
-    std::string info;
-    if (al.mode == AntiLarsenMode::Off) info = "Anti-Larsen spento";
-    else if (sus.empty()) info = "Nessuna frequenza sospetta";
-    else info = "Possibile Larsen (" + std::to_string(sus.size()) + "):";
-    if (info != alInfoText_) {
+    const auto& sus = fbBusView_[eqSel_];
+    const auto& bus = mixer_.monitor(eqSel_);
+    const bool noOutput = bus.outLeft < 0 && bus.outRight < 0;
+    std::string info, tip;
+    bool warn = false;
+    if (al.mode == AntiLarsenMode::Off) {
+        info = "Anti-Larsen spento";
+    } else if (!sus.empty()) {
+        info = "Possibile Larsen (" + std::to_string(sus.size()) + "):";
+        warn = true;
+    } else if (!fbOutside_.empty()) {
+        char t[96];
+        std::snprintf(t, sizeof t, "%s %.0f Hz: fuori dal PC", engine_.inputChannelName(fbOutside_[0].channel).c_str(),
+                      fbOutside_[0].hz);
+        info = t;
+        tip = "Il Larsen c'è sull'ingresso, ma quel canale non arriva a nessuna uscita del programma:\n"
+              "arriva alla cassa direttamente dallo L-8 (MASTER o MIX A/B/C), dove i filtri del PC non agiscono.\n"
+              "Abbassa gain o fader del canale sullo L-8, oppure fai passare la cassa dal programma\n"
+              "(MONITOR 1/2 con RITORNO CH7/CH8 e i canali tolti dal MASTER sullo L-8).";
+        warn = true;
+    } else if (noOutput) {
+        info = "Senza uscita: EQ inattivo";
+        tip = "Questa uscita non è assegnata a nessuna uscita USB: i filtri e i notch non cambiano il suono.\n"
+              "Assegna l'uscita in MIXER > MONITOR o usa RITORNO CH7/CH8.";
+        warn = true;
+    } else {
+        info = "Nessuna frequenza sospetta";
+    }
+    if (info != alInfoText_ || tip != alInfoTip_) {
         alInfoText_ = info;
+        alInfoTip_ = tip;
         alInfo_->label(alInfoText_.c_str());
-        alInfo_->labelcolor(sus.empty() || al.mode == AntiLarsenMode::Off ? fl_rgb_color(170, 170, 170)
-                                                                           : fl_rgb_color(255, 90, 70));
+        alInfo_->tooltip(alInfoTip_.empty() ? nullptr : alInfoTip_.c_str());
+        alInfo_->labelcolor(warn ? fl_rgb_color(255, 90, 70) : fl_rgb_color(170, 170, 170));
         alInfo_->redraw();
     }
     for (unsigned k = 0; k < kSuspectButtons; ++k) {
