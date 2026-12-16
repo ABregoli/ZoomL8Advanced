@@ -5,7 +5,7 @@
 // prova, misura di latenza, meter di ingresso e uscita).
 // Fase 3: schermata MIXER (strisce di canale con nome, pan, mute, solo,
 // fader e meter; Master con uscite selezionabili). Stato in config/mixer.json.
-// Fase 5: schermate MONITOR 1-4 (strisce delle mandate o matrice di routing,
+// Fase 5: monitor 1-4 nella schermata MIXER (strisce delle mandate o matrice di routing,
 // uscite, mono, mute, fader, meter, preset, avviso di anello) ed EQUALIZER
 // (20 bande per uscita, grafico con curva e spettro dell'uscita).
 // Fase 4: schermata SPECTRUM (un analizzatore per ingresso, FFT, media, peak
@@ -81,10 +81,9 @@ struct ScreenInfo {
 };
 
 constexpr ScreenInfo kScreens[] = {
-    {"MIXER", 3, "Mixer principale con tutti gli ingressi: fader, meter, mute, solo, pan."},
+    {"MIXER", 3, "Mixer: Master del software e i 4 monitor (tasti in alto), matrice di routing."},
     {"STAGE", 10, "Mappa del palco: dove sono le sorgenti, con livello e regolazione rapida."},
     {"SPECTRUM", 4, "Analizzatori FFT individuali per ogni ingresso, 20 Hz - 20 kHz."},
-    {"MONITOR 1-4", 5, "Quattro mix monitor indipendenti dal Master e matrice di routing."},
     {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor e anti-Larsen (Fase 6)."},
     {"BACKING TRACK", 8, "Base stereo, multitraccia sincronizzata, loop e click."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sincronizzata, con sessioni."},
@@ -420,7 +419,6 @@ void MainWindow::buildScreens(int W, int ch) {
                       : sc == Screen::Mixer    ? buildMixer(0, cy, W, ch)
                       : sc == Screen::Stage    ? buildStage(0, cy, W, ch)
                       : sc == Screen::Spectrum  ? buildSpectrum(0, cy, W, ch)
-                      : sc == Screen::Monitor   ? buildMonitor(0, cy, W, ch)
                       : sc == Screen::Equalizer ? buildEqualizer(0, cy, W, ch)
                       : sc == Screen::Recording ? buildRecording(0, cy, W, ch)
                       : sc == Screen::BackingTrack ? buildBacking(0, cy, W, ch)
@@ -692,29 +690,72 @@ Fl_Group* MainWindow::buildMixer(int x, int y, int w, int h) {
     g->labelsize(14);
     g->labelfont(FL_HELVETICA_BOLD);
 
+    // Tasti in alto, come MASTER e MIX A/B/C dello L-8: quale mix regolano le strisce.
+    constexpr int kTop = 44;
+    const int bw = std::clamp((w - 330) / 7, 90, 122), step = bw + 6;
+    masterSelBtn_ = new LitButton(x + 10, y + 8, bw, 30, "MASTER", fl_rgb_color(240, 130, 30));
+    masterSelBtn_->labelsize(13);
+    masterSelBtn_->tooltip("Mix del software: registrato come MIX L/R e mandato alle uscite scelte");
+    masterSelBtn_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->selectMasterView(); }, this);
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        auto* bt = new LitButton(x + 10 + static_cast<int>(b + 1) * step, y + 8, bw, 30, "", fl_rgb_color(230, 120, 30));
+        bt->labelsize(13);
+        bt->copy_label(mixer_.monitor(b).name.c_str());
+        bt->tooltip("Mix monitor: mandate pre-fader, indipendenti dal Master");
+        bt->callback([](Fl_Widget* w, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            for (unsigned i = 0; i < kMonitorBuses; ++i)
+                if (self->monSelBtn_[i] == w) self->selectMonitor(i);
+        }, this);
+        monSelBtn_[b] = bt;
+    }
+    int bx = x + 10 + 5 * step + 14;
+    matrixBtn_ = new LitButton(bx, y + 8, bw, 30, "MATRICE", fl_rgb_color(90, 160, 240));
+    matrixBtn_->tooltip("Matrice di routing: tutti gli ingressi verso i 4 monitor");
+    matrixBtn_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->selectMonitor(self->monSel_);
+    }, this);
+    bx += step;
+    auto* eqBtn = mixEqBtn_ = new Fl_Button(bx, y + 8, bw, 30, "EQ uscita");
+    eqBtn->labelsize(13);
+    eqBtn->tooltip("Apre l'EQUALIZER del monitor scelto");
+    eqBtn->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->selectEqBus(self->monSel_);
+        self->showScreen(Screen::Equalizer);
+    }, this);
+    bx += step + 4;
+    mixHint_ = new Fl_Box(bx, y + 4, std::max(0, x + w - 10 - bx), 38);
+    mixHint_->labelsize(12);
+    mixHint_->labelcolor(fl_rgb_color(170, 170, 170));
+    mixHint_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP | FL_ALIGN_WRAP);
+
+    // Vista MASTER: strisce dei canali e pannello del Master.
+    masterPane_ = new Fl_Group(x, y + kTop, w, h - kTop);
+    const int py = y + kTop, ph = h - kTop;
     mixerNote_ = new Fl_Box(x + 10, y + h - 26, w - kMasterW - 20, 22);
     mixerNote_->labelsize(12);
     mixerNote_->labelcolor(fl_rgb_color(170, 170, 170));
-    mixerNote_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    mixerNote_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
 
-    // Area delle strisce: ricostruita quando cambia il dispositivo.
-    // Area delle strisce scorrevole: con molti canali o finestra stretta le
-    // strisce non finiscono sotto il pannello Master.
-    mixerArea_ = new Fl_Scroll(x, y, w - kMasterW, h - 30);
+    // Area delle strisce scorrevole, ricostruita quando cambia il dispositivo:
+    // con molti canali o finestra stretta le strisce non finiscono sotto il pannello Master.
+    mixerArea_ = new Fl_Scroll(x, py, w - kMasterW, ph - 30);
     mixerArea_->type(Fl_Scroll::HORIZONTAL);
     mixerArea_->end();
 
     // Master a destra.
     const int mx = x + w - kMasterW, mw = kMasterW - 10;
-    auto* panel = new Fl_Group(mx, y + 6, mw, h - 12);
+    auto* panel = new Fl_Group(mx, py, mw, ph - 6);
     panel->box(FL_FLAT_BOX);
     panel->color(fl_rgb_color(30, 30, 33));
-    auto* title = new Fl_Box(mx, y + 12, mw, 26, "MASTER");
+    auto* title = new Fl_Box(mx, py + 6, mw, 26, "MASTER");
     title->labelfont(FL_HELVETICA_BOLD);
     title->labelsize(16);
     title->labelcolor(fl_rgb_color(240, 130, 30));
-    masterOutL_ = new Fl_Choice(mx + 70, y + 46, mw - 80, 26, "Uscita L");
-    masterOutR_ = new Fl_Choice(mx + 70, y + 76, mw - 80, 26, "Uscita R");
+    masterOutL_ = new Fl_Choice(mx + 70, py + 40, mw - 80, 26, "Uscita L");
+    masterOutR_ = new Fl_Choice(mx + 70, py + 70, mw - 80, 26, "Uscita R");
     masterOutL_->labelsize(12);
     masterOutR_->labelsize(12);
     auto outCb = [](Fl_Widget*, void* d) {
@@ -722,16 +763,17 @@ Fl_Group* MainWindow::buildMixer(int x, int y, int w, int h) {
         self->mixer_.master().outLeft = self->masterOutL_->value() - 1; // voce 0 = nessuna
         self->mixer_.master().outRight = self->masterOutR_->value() - 1;
         self->publishMixer();
+        self->refreshMixerNote();
     };
     masterOutL_->callback(outCb, this);
     masterOutR_->callback(outCb, this);
-    masterMute_ = new LitButton(mx + 20, y + 112, mw - 40, 30, "MUTE", fl_rgb_color(230, 40, 40));
+    masterMute_ = new LitButton(mx + 20, py + 106, mw - 40, 30, "MUTE", fl_rgb_color(230, 40, 40));
     masterMute_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         self->mixer_.master().mute = self->masterMute_->value() != 0;
         self->publishMixer();
     }, this);
-    const int fy = y + 152, fh = h - 12 - (fy - y) - 40;
+    const int fy = py + 146, fh = py + ph - 6 - fy - 34;
     masterFader_ = new L8Fader(mx + 10, fy, 110, fh);
     masterFader_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
@@ -745,10 +787,46 @@ Fl_Group* MainWindow::buildMixer(int x, int y, int w, int h) {
     masterDb_->labelfont(FL_COURIER_BOLD);
     panel->end();
     panel->resizable(masterFader_);
+    masterPane_->resizable(mixerArea_);
+    masterPane_->end();
 
-    g->resizable(mixerArea_);
+    // Vista MONITOR 1-4 / MATRICE.
+    buildMonitorPane(x, y + kTop, w, h - kTop);
+
+    g->resizable(masterPane_);
     g->end();
+    selectMasterView();
     return g;
+}
+
+void MainWindow::selectMasterView() {
+    masterSelBtn_->value(1);
+    for (auto* b : monSelBtn_) b->value(0);
+    matrixBtn_->value(0);
+    monPane_->hide();
+    masterPane_->show();
+    mixEqBtn_->deactivate();
+    mixHint_->label("MASTER: mix del software, per la registrazione (MIX L/R) e le uscite a destra.");
+    if (auto* p = masterPane_->parent()) p->redraw();
+}
+
+void MainWindow::refreshMixerNote() {
+    const auto& ms = mixer_.master();
+    if (!meterL8_) {
+        mixerNoteText_ = "Il Master del software esce sulle uscite scelte a destra.";
+    } else if (ms.outLeft < 0 && ms.outRight < 0) {
+        mixerNoteText_ = "Zoom L-8: Master senza uscite (USB 1-4 libere per i ritorni): finisce solo nella registrazione (MIX L/R).";
+    } else {
+        // Uscite USB 1-2 -> canale 7, USB 3-4 -> canale 8 dello L-8.
+        const auto ch = [](int o) { return o < 0 ? 0 : o < 2 ? 7 : o < 4 ? 8 : 0; };
+        const int a = ch(ms.outLeft), b = ch(ms.outRight);
+        std::string where = a && b && a != b ? "nei canali 7 e 8" : "nel canale " + std::to_string(a ? a : b);
+        mixerNoteText_ = (a || b) ? "Zoom L-8: il Master esce su USB e rientra " + where +
+                                        ". MASTER L/R partono in MUTE per evitare un anello audio."
+                                  : "Zoom L-8: MASTER L/R partono in MUTE per evitare un anello audio.";
+    }
+    mixerNote_->label(mixerNoteText_.c_str());
+    mixerNote_->redraw();
 }
 
 void MainWindow::rebuildMixerStrips() {
@@ -870,10 +948,7 @@ void MainWindow::rebuildMixerStrips() {
     masterFader_->setDb(mixer_.master().faderDb);
     masterMute_->value(mixer_.master().mute);
 
-    mixerNoteText_ = meterL8_ ? "Zoom L-8: il Master del software esce su USB1-2 (canale 7 del mixer). "
-                                "MASTER L/R partono in MUTE per evitare un anello audio."
-                              : "Il Master del software esce sulle uscite scelte a destra.";
-    mixerNote_->label(mixerNoteText_.c_str());
+    refreshMixerNote();
     publishMixer();
     refreshStageList();
     if (stPop_ && stPop_->shown()) {
@@ -1101,7 +1176,8 @@ void MainWindow::onTimer() {
         inMeters_->redraw();
         outMeters_->redraw();
     }
-    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Mixer)]) {
+    const bool mixerTab = tabs_->value() == screens_[static_cast<size_t>(Screen::Mixer)];
+    if (mixerTab && masterPane_->visible()) {
         for (auto& st : strips_) st.meter->redraw();
         masterMeter_->redraw();
     }
@@ -1115,7 +1191,7 @@ void MainWindow::onTimer() {
             if (b == monSel_) monMeter_->update(side, m.peak, m.rms, m.clip, dt);
             if (lvMeters_) lvMeters_->update(2 + b * 2 + side, m.peak, m.rms, m.clip, dt);
         }
-    if (tabs_->value() == screens_[static_cast<size_t>(Screen::Monitor)]) {
+    if (mixerTab && monPane_->visible()) {
         for (auto& st : monStrips_) st.meter->redraw();
         monMeter_->redraw();
     }
@@ -1372,7 +1448,7 @@ void MainWindow::updateSpectrum() {
 }
 
 // ---------------------------------------------------------------------------
-// Schermata MONITOR 1-4 (Fase 5)
+// MONITOR 1-4 (Fase 5): seconda vista della schermata MIXER
 // ---------------------------------------------------------------------------
 namespace {
 constexpr int kBusPanelW = 260;
@@ -1395,50 +1471,18 @@ std::string presetFileName(const std::string& name) {
 }
 } // namespace
 
-Fl_Group* MainWindow::buildMonitor(int x, int y, int w, int h) {
-    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Monitor)].name);
-    g->labelsize(14);
-    g->labelfont(FL_HELVETICA_BOLD);
-
-    // Scelta del monitor e vista strisce/matrice.
-    for (unsigned b = 0; b < kMonitorBuses; ++b) {
-        static const char* labels[] = {"MONITOR 1", "MONITOR 2", "MONITOR 3", "MONITOR 4"};
-        auto* bt = new LitButton(x + 10 + static_cast<int>(b) * 128, y + 8, 122, 30, labels[b], fl_rgb_color(230, 120, 30));
-        bt->labelsize(13);
-        bt->callback([](Fl_Widget* w, void* d) {
-            auto* self = static_cast<MainWindow*>(d);
-            for (unsigned i = 0; i < kMonitorBuses; ++i)
-                if (self->monSelBtn_[i] == w) self->selectMonitor(i);
-        }, this);
-        monSelBtn_[b] = bt;
-    }
-    matrixBtn_ = new LitButton(x + 10 + 4 * 128 + 20, y + 8, 120, 30, "MATRICE", fl_rgb_color(90, 160, 240));
-    matrixBtn_->tooltip("Matrice di routing: tutti gli ingressi verso i 4 monitor");
-    matrixBtn_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->rebuildMonitorStrips(); }, this);
-    auto* eqBtn = new Fl_Button(x + 10 + 4 * 128 + 150, y + 8, 110, 30, "EQ uscita");
-    eqBtn->labelsize(13);
-    eqBtn->tooltip("Apre l'EQUALIZER di questo monitor");
-    eqBtn->callback([](Fl_Widget*, void* d) {
-        auto* self = static_cast<MainWindow*>(d);
-        self->selectEqBus(self->monSel_);
-        self->showScreen(Screen::Equalizer);
-    }, this);
-    auto* hint = new Fl_Box(x + 10 + 4 * 128 + 270, y + 8, std::max(0, w - (4 * 128 + 280) - kBusPanelW), 30,
-                            "Mandate pre-fader: il Master e i fader del MIXER non cambiano i monitor.");
-    hint->labelsize(12);
-    hint->labelcolor(fl_rgb_color(170, 170, 170));
-    hint->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
-
-    monArea_ = new Fl_Scroll(x, y + 44, w - kBusPanelW, h - 44);
+void MainWindow::buildMonitorPane(int x, int y, int w, int h) {
+    monPane_ = new Fl_Group(x, y, w, h);
+    monArea_ = new Fl_Scroll(x, y, w - kBusPanelW, h);
     monArea_->type(Fl_Scroll::HORIZONTAL);
     monArea_->end();
 
     // Pannello del bus a destra.
     const int px = x + w - kBusPanelW, pw = kBusPanelW - 10;
-    auto* panel = new Fl_Group(px, y + 6, pw, h - 12);
+    auto* panel = new Fl_Group(px, y, pw, h - 6);
     panel->box(FL_FLAT_BOX);
     panel->color(fl_rgb_color(30, 30, 33));
-    int yy = y + 12;
+    int yy = y + 6;
     monName_ = new Fl_Input(px + 8, yy, pw - 16, 28);
     monName_->textfont(FL_HELVETICA_BOLD);
     monName_->textsize(15);
@@ -1541,7 +1585,7 @@ Fl_Group* MainWindow::buildMonitor(int x, int y, int w, int h) {
         self->setStatus("Preset salvato: " + file.string());
     }, this);
     yy += 36;
-    const int fy = yy, fh = y + h - 12 - fy - 34;
+    const int fy = yy, fh = y + h - 6 - fy - 34;
     monFader_ = new L8Fader(px + 10, fy, 110, fh);
     monFader_->tooltip("Volume generale del monitor");
     monFader_->callback([](Fl_Widget*, void* d) {
@@ -1556,11 +1600,8 @@ Fl_Group* MainWindow::buildMonitor(int x, int y, int w, int h) {
     monDb_->labelfont(FL_COURIER_BOLD);
     panel->end();
     panel->resizable(monFader_);
-
-    g->resizable(monArea_);
-    g->end();
-    monSelBtn_[0]->value(1);
-    return g;
+    monPane_->resizable(monArea_);
+    monPane_->end();
 }
 
 void MainWindow::applyReturnRouting() {
@@ -1593,8 +1634,14 @@ void MainWindow::applyReturnRouting() {
 
 void MainWindow::selectMonitor(unsigned bus) {
     monSel_ = std::min(bus, kMonitorBuses - 1);
+    masterSelBtn_->value(0);
     for (unsigned i = 0; i < kMonitorBuses; ++i) monSelBtn_[i]->value(i == monSel_);
+    masterPane_->hide();
+    monPane_->show();
+    mixEqBtn_->activate();
+    mixHint_->label("Mandate pre-fader: il Master e i suoi fader non cambiano i monitor.");
     rebuildMonitorStrips();
+    if (auto* p = monPane_->parent()) p->redraw();
 }
 
 void MainWindow::refreshMonitorPresets() {
@@ -2549,7 +2596,7 @@ Fl_Group* MainWindow::buildBacking(int x, int y, int w, int h) {
     btMeters_->setChannels(names);
     auto* note = new Fl_Box(cx, y + h - 66, rw, 60,
                             "Volumi, pan e invio ai monitor: canali BASE L/R,\n"
-                            "TRACCIA 1-8 e CLICK in MIXER e MONITOR 1-4.\n"
+                            "TRACCIA 1-8 e CLICK nel MIXER (Master e monitor).\n"
                             "Il click parte in MUTE nel Master.");
     note->labelsize(12);
     note->labelcolor(fl_rgb_color(170, 170, 170));

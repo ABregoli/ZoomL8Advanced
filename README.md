@@ -8,8 +8,8 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 > **Stato attuale: Fasi 1-10 completate** (la Fase 11, test e ottimizzazione
 > sul sistema reale, non è stata svolta). Funzionano il motore audio (RtAudio,
 > Zoom L-8, DEMO, meter, tono di prova, misura di latenza, riconnessione,
-> `zl8_diag`), **MIXER**, **SPECTRUM** (un analizzatore FFT per ingresso),
-> **MONITOR 1-4** (4 mix indipendenti dal Master, matrice di routing, preset)
+> `zl8_diag`), **MIXER** (Master e 4 mix monitor indipendenti, matrice di
+> routing, preset), **SPECTRUM** (un analizzatore FFT per ingresso),
 > **EQUALIZER** (20 bande per uscita, anti-Larsen assistito o automatico),
 > **RECORDING** (WAV multitraccia sincronizzato, sessioni), **BACKING TRACK**
 > (base stereo, multitraccia sincronizzata, loop, click), **SONG PROFILES**,
@@ -103,7 +103,7 @@ Le parti statiche dell'interfaccia sono disegnate con FLUID in
 tono di prova, latenza, stato del motore) e di **RECORDING** (trasporto,
 sessione, formato e tracce). Il file contiene solo disposizione e aspetto;
 elenchi, valori e callback restano in `src/MainWindow.cpp`, che usa i nomi dei
-controlli (es. `api`, `recBtn`). Le schermate dinamiche (MIXER, MONITOR,
+controlli (es. `api`, `recBtn`). Le schermate dinamiche (MIXER con i monitor,
 SPECTRUM, EQUALIZER, LIVE, basi, profili, scene, scalette) creano i controlli
 a runtime e restano in C++.
 
@@ -227,8 +227,14 @@ La connessione è HTTP semplice (non cifrata): usala su una rete tua.
 
 ### Monitor ed EQ
 
-**MONITOR 1-4**: scegli il monitor in alto; ogni striscia è la mandata di un
-ingresso verso quel monitor (indipendente dal fader del MIXER e dal Master).
+Nella schermata **MIXER** i tasti in alto scelgono quale mix regolano le
+strisce, come i tasti MASTER e MIX A/B/C dello L-8:
+
+- **MASTER**: il mix del software (fader post, pan, mute, solo). Finisce nella
+  traccia MIX L/R della registrazione e sulle uscite scelte nel pannello
+  MASTER a destra; con il ritorno CH7/CH8 attivo non ha uscite USB.
+- **MONITOR 1-4**: ogni striscia è la mandata pre-fader di un ingresso verso
+  quel monitor (indipendente dai fader del Master).
 **MATRICE** mostra tutti gli ingressi verso i 4 monitor insieme. A destra:
 nome, uscite L/R, MONO, MUTE, fader generale, meter e preset
 (`Profiles/Monitor/`). Con il solo L-8 le uscite disponibili sono USB1-2
@@ -239,7 +245,7 @@ anello audio.
 
 ![Schema del ritorno su CH7 e CH8](docs/img/schema-ritorno.svg)
 
-**RITORNO CH7 / CH8** (pannello a destra di MONITOR) prepara in un clic l'uso
+**RITORNO CH7 / CH8** (pannello a destra quando è scelto un monitor) prepara in un clic l'uso
 dei MIX A/B/C come uscite elaborate dal PC: MONITOR 1 esce su USB 1-2 e torna
 nel canale 7, MONITOR 2 su USB 3-4 e torna nel canale 8. Da questi due monitor
 vengono tolti MASTER, CH7 e CH8 (anello), gli ingressi CH1-CH6 partono a -6 dB
@@ -316,8 +322,8 @@ d'onda per spostarsi, punti di **Inizio** e **Fine** (pulsanti *qui* = posizione
 attuale) e **LOOP**. I file con frequenza diversa da quella del motore vengono
 ricampionati (interpolazione cubica).
 Le basi e il click sono canali del mixer (BASE L/R, TRACCIA 1-8, CLICK, in
-azzurro): volume, pan e invio a ciascun monitor si regolano in MIXER e
-MONITOR 1-4. Il **CLICK** (BPM, TAP, metrica, accento, volume) segue la
+azzurro): volume, pan e invio a ciascun monitor si regolano nel MIXER
+(vista MASTER e viste MONITOR 1-4). Il **CLICK** (BPM, TAP, metrica, accento, volume) segue la
 posizione della base, quindi resta a tempo anche dopo spostamenti e loop,
 oppure gira da solo; parte in MUTE nel Master, così si sente solo in cuffia.
 Le basi caricate (file, punti, loop) si salvano nel profilo del brano.
