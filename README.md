@@ -16,6 +16,8 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 > **SCENES**, **SETLIST** (profili per brano, scene, scalette con precarico) e
 > **LIVE** (schermata per il concerto con pulsanti grandi e tastiera).
 > Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
+> Procedure d'uso passo per passo (collegamento, spie su CH7/CH8, anti-Larsen,
+> registrazione, serata) in [docs/MANUALE_PROCEDURE.md](docs/MANUALE_PROCEDURE.md).
 
 ## Requisiti
 
@@ -426,6 +428,7 @@ ZoomL8Advanced/
 ├── CMakePresets.json       preset Windows (VS 2022) e Linux (Ninja)
 ├── README.md
 ├── docs/PIANO_DI_LAVORO.md piano a fasi, ipotesi da verificare sullo L-8
+├── docs/MANUALE_PROCEDURE.md procedure d'uso passo per passo
 ├── include/
 │   ├── AudioApp.h          nucleo: config, modello, motore, DSP (senza GUI)
 │   └── GuiApp.h            GUI FLTK
