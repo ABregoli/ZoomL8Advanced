@@ -762,6 +762,53 @@ std::string MixerModel::monitorLoopWarning(size_t b) const {
     return {};
 }
 
+unsigned MixerModel::applyReturnRouting(unsigned outputs) {
+    if (!zoomL8_ || outputs < 2) return 0;
+    const unsigned returns = outputs >= 4 ? 2u : 1u;
+    const int lastUsb = static_cast<int>(returns * 2) - 1;   // uscite 0..lastUsb usate dai ritorni
+    const auto onReturn = [&](int o) { return o >= 0 && o <= lastUsb; };
+    // Indici degli ingressi dello L-8: 0-1 MASTER, 2-7 CH1-CH6, 8-9 CH7, 10-11 CH8.
+    constexpr size_t kFirstInput = 2, kLastInput = 7;
+    static const char* const kNames[] = {"RITORNO CH7", "RITORNO CH8"};
+    for (unsigned r = 0; r < returns; ++r) {
+        auto& m = monitors_[r];
+        m.outLeft = static_cast<int>(r * 2);
+        m.outRight = static_cast<int>(r * 2 + 1);
+        m.mute = false;
+        if (m.name == "MONITOR " + std::to_string(r + 1)) m.name = kNames[r];
+        bool anyInput = false;
+        for (size_t i = 0; i < m.sends.size(); ++i) {
+            auto& s = m.sends[i];
+            if (i < kFirstInput || i > kLastInput) {
+                // MASTER, CH7 e CH8 contengono già i ritorni: fuori dal mix.
+                s.levelDb = kFaderMinDb;
+                s.solo = false;
+            } else if (s.levelDb > kFaderMinDb) {
+                anyInput = true;
+            }
+        }
+        if (!anyInput)
+            for (size_t i = kFirstInput; i <= kLastInput && i < m.sends.size(); ++i) {
+                m.sends[i].levelDb = -6.0f;
+                m.sends[i].mute = false;
+            }
+        fitMon_[r * 2] = OutFit{};
+        fitMon_[r * 2 + 1] = OutFit{};
+    }
+    // Gli altri monitor e il Master non devono sommarsi sui ritorni.
+    for (unsigned b = returns; b < kMonitorBuses; ++b) {
+        if (onReturn(monitors_[b].outLeft)) monitors_[b].outLeft = -1;
+        if (onReturn(monitors_[b].outRight)) monitors_[b].outRight = -1;
+        fitMon_[b * 2] = OutFit{};
+        fitMon_[b * 2 + 1] = OutFit{};
+    }
+    if (onReturn(master_.outLeft)) master_.outLeft = -1;
+    if (onReturn(master_.outRight)) master_.outRight = -1;
+    fitL_ = OutFit{};
+    fitR_ = OutFit{};
+    return returns;
+}
+
 std::string MixerModel::monitorToJson(size_t b) const {
     json j = {{"format", "ZoomL8Advanced.MonitorPreset"}, {"version", 1}, {"bus", busToJson(monitors_.at(b))}};
     return j.dump(2) + "\n";

@@ -225,6 +225,17 @@ stereo, da alzare nei MIX A/B/C del mixer. Se un monitor rimanda allo L-8 un
 canale che contiene già la sua uscita (CH7, CH8 o MASTER) compare un avviso di
 anello audio.
 
+**RITORNO CH7 / CH8** (pannello a destra di MONITOR) prepara in un clic l'uso
+dei MIX A/B/C come uscite elaborate dal PC: MONITOR 1 esce su USB 1-2 e torna
+nel canale 7, MONITOR 2 su USB 3-4 e torna nel canale 8. Da questi due monitor
+vengono tolti MASTER, CH7 e CH8 (anello), gli ingressi CH1-CH6 partono a -6 dB
+se il monitor non ne mandava ancora nessuno, e il Master del software e gli
+altri monitor lasciano le uscite USB 1-4. Sullo L-8 poi alzi CH7 o CH8 nei
+MIX A, B o C che vuoi usare, abbassi gli altri canali in quei mix e tieni giù
+CH7 e CH8 nel MASTER. Limiti: due mix diversi al massimo, ingressi fisici 7 e
+8 non utilizzabili, qualche millisecondo di latenza (buffer piccolo con ASIO
+su Windows, JACK/PipeWire su Linux).
+
 **EQUALIZER**: per ogni monitor HPF, low shelf, 8 bande peak, high shelf,
 LPF e 8 notch, con BYPASS. Il grafico mostra lo spettro dell'uscita, la curva
 dell'EQ (scala blu) e le bande accese. I valori si scrivono nella tabella o

@@ -447,6 +447,13 @@ CMake aggiornato, istruzioni, test e documentazione.
   posizione e misura in `config/finestra.json`. Verificate le 13 schermate a
   1024x640, 1366x740 e 1900x1000 (openbox in Xvfb).
 
+- **Ritorno su CH7/CH8** (v0.15.0): `MixerModel::applyReturnRouting` e il
+  pulsante RITORNO CH7 / CH8 in MONITOR. MONITOR 1 -> USB 1-2 (CH7), MONITOR 2
+  -> USB 3-4 (CH8; solo CH7 se il dispositivo offre 2 uscite). Mandate di
+  MASTER/CH7/CH8 azzerate, CH1-CH6 a -6 dB se il bus era vuoto, Master del
+  software e monitor 3-4 tolti dalle uscite 1-4. I MIX A/B/C restano da
+  regolare sui fader dello L-8.
+
 ### Fase 11 – Test e ottimizzazione
 - Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità
   Windows/Linux, documentazione finale.

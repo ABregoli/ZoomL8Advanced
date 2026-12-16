@@ -664,6 +664,13 @@ public:
     // Avviso se il bus rimanda allo L-8 un ingresso che già contiene la sua
     // uscita (USB1-2 -> CH7, USB3-4 -> CH8, MASTER): anello audio. Vuoto = ok.
     std::string monitorLoopWarning(size_t b) const;
+    // Ritorno sui canali 7 e 8 dello L-8: MONITOR 1 -> USB 1-2 (CH7),
+    // MONITOR 2 -> USB 3-4 (CH8). Toglie da quei due bus le mandate che
+    // creerebbero un anello (MASTER, CH7, CH8), apre gli ingressi 1-6 a -6 dB
+    // se il bus non ne mandava ancora nessuno, libera le uscite 1-4 dagli altri
+    // monitor e dal Master. Restituisce il numero di ritorni impostati
+    // (0 = non è uno L-8 o non ci sono uscite, 1 = solo CH7, 2 = CH7 e CH8).
+    unsigned applyReturnRouting(unsigned outputs);
     // Preset di un singolo bus (mandate, fader, EQ, uscite).
     std::string monitorToJson(size_t b) const;
     bool monitorFromJson(size_t b, std::string_view text, std::string& error);

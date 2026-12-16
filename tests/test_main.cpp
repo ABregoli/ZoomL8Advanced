@@ -1210,6 +1210,37 @@ static void testMonitorModel() {
     generic.monitor(0).outLeft = 0;
     generic.monitor(0).sends[8].levelDb = 0.0f;
     CHECK(generic.monitorLoopWarning(0).empty());
+    CHECK(generic.applyReturnRouting(4) == 0);       // solo con lo L-8
+
+    // Ritorno su CH7/CH8: MONITOR 1 -> USB 1-2, MONITOR 2 -> USB 3-4.
+    {
+        zl8::MixerModel r;
+        r.setChannels(names, true);
+        r.master().outLeft = 0;
+        r.master().outRight = 1;
+        r.monitor(1).sends[4].levelDb = -6.0f;       // mix già impostato: si conserva
+        r.monitor(1).sends[10].levelDb = 0.0f;       // CH8 L: anello, va tolto
+        r.monitor(2).outLeft = 2;
+        r.monitor(3).outLeft = 6;                    // fuori dai ritorni: resta
+        CHECK(r.applyReturnRouting(4) == 2);
+        CHECK(r.monitor(0).outLeft == 0 && r.monitor(0).outRight == 1);
+        CHECK(r.monitor(1).outLeft == 2 && r.monitor(1).outRight == 3);
+        CHECK(r.monitor(0).name == "RITORNO CH7" && r.monitor(1).name == "RITORNO CH8");
+        for (size_t i = 2; i <= 7; ++i) CHECK(r.monitor(0).sends[i].levelDb == -6.0f);
+        CHECK(r.monitor(1).sends[4].levelDb == -6.0f && r.monitor(1).sends[2].levelDb == zl8::kFaderMinDb);
+        CHECK(r.monitor(1).sends[10].levelDb == zl8::kFaderMinDb);
+        CHECK(r.monitorLoopWarning(0).empty() && r.monitorLoopWarning(1).empty());
+        CHECK(r.monitor(2).outLeft == -1 && r.monitor(3).outLeft == 6);
+        CHECK(r.master().outLeft == -1 && r.master().outRight == -1);
+        r.fitOutputs(4);                             // il Master resta senza uscita
+        CHECK(r.master().outLeft == -1 && r.monitor(1).outRight == 3);
+        const auto snap = r.monitorSnapshot();
+        CHECK(snap.bus[0].gainL[2] > 0.3f && snap.bus[0].gainL[8] == 0.0f);
+        zl8::MixerModel two;
+        two.setChannels(names, true);
+        CHECK(two.applyReturnRouting(2) == 1);
+        CHECK(two.monitor(0).outRight == 1 && two.monitor(1).outLeft == -1);
+    }
 
     // JSON: monitor ed EQ fanno il giro completo.
     zl8::MixerModel a;

@@ -395,6 +395,7 @@ private:
     void rebuildMonitorStrips();
     void refreshMonitorPanel();
     void selectMonitor(unsigned bus);
+    void applyReturnRouting();   // ritorno su CH7/CH8 dello L-8
     void publishMonitors();
     void refreshMonitorPresets();
     Fl_Group* buildEqualizer(int x, int y, int w, int h);

@@ -1478,6 +1478,13 @@ Fl_Group* MainWindow::buildMonitor(int x, int y, int w, int h) {
     monMono_->callback(flagCb, this);
     monMute_->callback(flagCb, this);
     yy += 36;
+    // Ritorno sui canali 7 e 8 dello L-8 (per usare MIX A/B/C come uscite).
+    auto* ret = new Fl_Button(px + 8, yy, pw - 16, 28, "RITORNO CH7 / CH8");
+    ret->labelsize(12);
+    ret->tooltip("MONITOR 1 -> USB 1-2 (canale 7), MONITOR 2 -> USB 3-4 (canale 8).\n"
+                 "Sullo L-8 alzi CH7 o CH8 in MIX A, B o C e li abbassi nel MASTER.");
+    ret->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->applyReturnRouting(); }, this);
+    yy += 34;
     monWarn_ = new Fl_Box(px + 6, yy, pw - 12, 48);
     monWarn_->labelsize(12);
     monWarn_->labelcolor(fl_rgb_color(255, 90, 70));
@@ -1554,6 +1561,34 @@ Fl_Group* MainWindow::buildMonitor(int x, int y, int w, int h) {
     g->end();
     monSelBtn_[0]->value(1);
     return g;
+}
+
+void MainWindow::applyReturnRouting() {
+    if (!meterL8_ || meterOut_ < 2) {
+        fl_alert("Il ritorno sui canali 7 e 8 richiede lo Zoom L-8 collegato\n"
+                 "(uscite USB 1-2 -> canale 7, USB 3-4 -> canale 8).");
+        return;
+    }
+    if (fl_choice("Impostare il ritorno sui canali 7 e 8?\n\n"
+                  "- MONITOR 1 esce su USB 1-2 e torna nel canale 7.\n"
+                  "- MONITOR 2 esce su USB 3-4 e torna nel canale 8.\n"
+                  "- Da questi due monitor vengono tolti MASTER, CH7 e CH8 (anello audio);\n"
+                  "  se non mandavano ancora nessun ingresso, CH1-CH6 partono a -6 dB.\n"
+                  "- Il Master del software e gli altri monitor lasciano le uscite USB 1-4.\n\n"
+                  "Sullo L-8: alza CH7 o CH8 nei MIX A, B o C che vuoi usare come uscite,\n"
+                  "abbassa gli altri canali in quei mix e tieni giù CH7 e CH8 nel MASTER.\n"
+                  "Gli ingressi fisici 7 e 8 non sono disponibili in questa modalità.",
+                  "Annulla", "Imposta", nullptr) != 1)
+        return;
+    const unsigned n = mixer_.applyReturnRouting(meterOut_);
+    if (n == 0) return;
+    rebuildMixerStrips();     // menu delle uscite del Master
+    publishMixer();
+    rebuildMonitorStrips();
+    publishMonitors();
+    setStatus(n == 2 ? "Ritorno impostato: MONITOR 1 -> CH7 (USB 1-2), MONITOR 2 -> CH8 (USB 3-4). "
+                       "Sullo L-8 alza CH7/CH8 nei MIX A/B/C e abbassali nel MASTER."
+                     : "Ritorno impostato solo su CH7 (USB 1-2): il dispositivo offre 2 uscite.");
 }
 
 void MainWindow::selectMonitor(unsigned bus) {
