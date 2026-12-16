@@ -332,7 +332,8 @@ private:
 
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
-    Mixer, Stage, Spectrum, Monitor, Equalizer, BackingTrack, Recording,
+    // I 4 monitor stanno nella schermata MIXER (tasti MASTER / MONITOR 1-4).
+    Mixer, Stage, Spectrum, Equalizer, BackingTrack, Recording,
     SongProfiles, Scenes, Setlist, Live, Remote, Settings, Count
 };
 
@@ -391,7 +392,10 @@ private:
     void rebuildSpectrumPanels();
     void applyAnalyzerControls();
     void updateSpectrum();
-    Fl_Group* buildMonitor(int x, int y, int w, int h);
+    // Parte MONITOR della schermata MIXER (strisce delle mandate o matrice + pannello del bus).
+    void buildMonitorPane(int x, int y, int w, int h);
+    void selectMasterView();           // MIXER: strisce del Master
+    void refreshMixerNote();
     void rebuildMonitorStrips();
     void refreshMonitorPanel();
     void selectMonitor(unsigned bus);
@@ -596,7 +600,12 @@ private:
     std::vector<std::unique_ptr<StripCtx>> specCtx_;
     SpectrumFrame specFrame_;
 
-    // Schermata MONITOR 1-4 (Fase 5)
+    // Monitor 1-4 (Fase 5), dentro la schermata MIXER
+    LitButton* masterSelBtn_ = nullptr;
+    Fl_Group* masterPane_ = nullptr;   // strisce del Master + pannello MASTER
+    Fl_Group* monPane_ = nullptr;      // strisce delle mandate o matrice + pannello del bus
+    Fl_Box* mixHint_ = nullptr;
+    Fl_Button* mixEqBtn_ = nullptr;   // EQ del monitor scelto (spento in vista MASTER)
     unsigned monSel_ = 0;
     std::array<LitButton*, kMonitorBuses> monSelBtn_{};
     LitButton* matrixBtn_ = nullptr;
