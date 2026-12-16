@@ -352,6 +352,20 @@ SpectrumView::SpectrumView(int x, int y, int w, int h, const char* label) : Fl_W
     color(fl_rgb_color(14, 15, 17));
 }
 
+void SpectrumView::adoptState(const SpectrumView& o) {
+    levelScale_ = o.levelScale_;
+    pinHz_ = o.pinHz_;
+    frame_ = o.frame_;
+    hasFrame_ = o.hasFrame_;
+    minDb_ = o.minDb_;
+    maxDb_ = o.maxDb_;
+    showHold_ = o.showHold_;
+    compact_ = o.compact_;
+    title_ = o.title_;
+    badge_ = o.badge_;
+    redraw();
+}
+
 bool SpectrumView::setFrame(const SpectrumFrame& f) {
     if (hasFrame_ && f.serial == frame_.serial && f.fftSize == frame_.fftSize) return false;
     frame_ = f;
@@ -535,6 +549,16 @@ void EqGraph::setAutoBands(const std::vector<unsigned>& bands) {
         autoBands_ = bands;
         redraw();
     }
+}
+
+void EqGraph::adoptState(const EqGraph& o) {
+    SpectrumView::adoptState(o);
+    suspects_ = o.suspects_;
+    autoBands_ = o.autoBands_;
+    eq_ = o.eq_;
+    sampleRate_ = o.sampleRate_;
+    edited_ = o.edited_;
+    dirty_ = true;  // la curva va ricalcolata alla nuova larghezza
 }
 
 void EqGraph::bandPos(unsigned i, int& bx, int& by) const {

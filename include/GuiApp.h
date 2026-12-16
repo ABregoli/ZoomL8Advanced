@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <functional>
 #include <chrono>
 #include <memory>
@@ -47,6 +48,7 @@ class SourceBadge : public Fl_Button {
 public:
     SourceBadge(int x, int y, int w, int h);
     void set(const std::string& source, const std::string& label);
+    void adoptState(const SourceBadge& o) { set(o.source_, o.label_); }
     void draw() override;
 
 private:
@@ -69,6 +71,7 @@ class QrView : public Fl_Widget {
 public:
     QrView(int x, int y, int w, int h);
     void setText(const std::string& text);
+    void adoptState(const QrView& o) { text_ = o.text_; modules_ = o.modules_; size_ = o.size_; redraw(); }
     void draw() override;
 
 private:
@@ -92,6 +95,7 @@ public:
     };
     StageMap(int x, int y, int w, int h);
     void setTokens(std::vector<Token> tokens);
+    void adoptState(const StageMap& o) { tokens_ = o.tokens_; topId_ = o.topId_; hasTop_ = o.hasTop_; redraw(); }
     void draw() override;
     int handle(int event) override;
 
@@ -121,6 +125,7 @@ public:
     LevelMeterBank(int x, int y, int w, int h, const char* label = nullptr);
 
     void setChannels(const std::vector<std::string>& names);
+    void adoptState(const LevelMeterBank& o) { ch_ = o.ch_; compact_ = o.compact_; redraw(); }
     size_t channels() const { return ch_.size(); }
     // Valori lineari letti dal motore; dt = secondi dall'ultimo aggiornamento.
     void update(size_t ch, float peak, float rms, bool clip, float dt);
@@ -176,6 +181,7 @@ class LitButton : public Fl_Button {
 public:
     LitButton(int x, int y, int w, int h, const char* label = nullptr, Fl_Color litColor = FL_RED);
     void litColor(Fl_Color c) { lit_ = c; redraw(); }  // per i pannelli FLUID
+    void adoptState(const LitButton& o) { lit_ = o.lit_; }
     void draw() override;
 
 private:
@@ -197,6 +203,8 @@ public:
     void setBadge(const std::string& b) { if (b != badge_) { badge_ = b; redraw(); } }
     void setCompact(bool c) { compact_ = c; redraw(); }
     void setRange(float minDb, float maxDb) { minDb_ = minDb; maxDb_ = maxDb; redraw(); }
+    // Copia dati, impostazioni e segnaposto (non la misura) da un'altra vista.
+    void adoptState(const SpectrumView& o);
     void draw() override;
     // Lettura col mouse: frequenza (e nota), livello medio e di picco sotto il
     // puntatore, con linea verticale. Clic = segnaposto fisso; clic destro lo toglie.
@@ -246,6 +254,7 @@ public:
     float yToCurveDb(float py) const;
     void setSuspects(const std::vector<FeedbackCandidate>& s);
     void setAutoBands(const std::vector<unsigned>& bands);
+    void adoptState(const EqGraph& o);
     int handle(int event) override;
 
 protected:
@@ -305,6 +314,10 @@ public:
     void setPosition(double sec);
     void setRange(double startSec, double endSec, bool loop);
     void setMessage(const std::string& text) { message_ = text; redraw(); }
+    void adoptState(const WaveformView& o) {
+        peaks_ = o.peaks_; duration_ = o.duration_; position_ = o.position_; start_ = o.start_; end_ = o.end_;
+        clicked_ = o.clicked_; loop_ = o.loop_; message_ = o.message_; redraw();
+    }
     double clickedSeconds() const { return clicked_; }
     void draw() override;
     int handle(int event) override;
@@ -322,6 +335,14 @@ enum class Screen {
     Mixer, Stage, Spectrum, Monitor, Equalizer, BackingTrack, Recording,
     SongProfiles, Scenes, Setlist, Live, Remote, Settings, Count
 };
+
+// Posizione e misura della finestra all'ultima chiusura (config/finestra.json).
+struct WindowGeometry {
+    int x = 0, y = 0, w = 0, h = 0;
+    bool maximized = false;
+};
+bool loadWindowGeometry(const std::filesystem::path& file, WindowGeometry& g);
+bool saveWindowGeometry(const std::filesystem::path& file, const WindowGeometry& g);
 
 const char* screenName(Screen s);
 // Fase del piano di lavoro in cui la schermata diventa operativa.
@@ -342,8 +363,20 @@ public:
     void startEngine();
     // Dopo un aggiornamento compilato: main() riavvia il programma alla chiusura.
     bool restartRequested() const { return restartRequested_; }
+    // Ridimensionamento: a fine trascinamento le schermate vengono ricostruite
+    // alla nuova misura (come all'avvio), conservando valori e stato.
+    void resize(int x, int y, int w, int h) override;
 
 private:
+    void buildScreens(int w, int h);       // tutte le schermate, nell'area sotto le schede
+    void relayout();                       // ricostruzione alla misura attuale
+    static void relayoutCb(void* self);
+    void fitTabLabels();                   // testo delle schede adatto alla larghezza
+    // Etichette che dipendono dalla misura (non vanno riprese dalla vecchia schermata).
+    std::vector<const Fl_Widget*> sizeLabels_;
+    int builtW_ = 0, builtH_ = 0;          // misura dell'area delle schermate costruite
+    bool rebuilding_ = false;              // ricostruzione: niente effetti da primo avvio
+    WindowGeometry normalGeom_;            // ultima posizione non ingrandita
     Fl_Group* buildScreen(Screen s, int x, int y, int w, int h);
     Fl_Group* buildSettings(int x, int y, int w, int h);
     void refreshDevices();
