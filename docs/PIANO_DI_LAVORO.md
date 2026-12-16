@@ -178,7 +178,8 @@ CMake aggiornato, istruzioni, test e documentazione.
   e riceve CH7, CH8 o MASTER, la schermata lo segnala.
 - Preset per singolo monitor in `Profiles/Monitor/*.json`; stato completo in
   `config/mixer.json` (formato v2, i file v1 della Fase 3 restano validi).
-- Schermate **MONITOR 1-4** (strisce o matrice + pannello del bus) ed
+- Schermate **MONITOR 1-4** (strisce o matrice + pannello del bus; dalla
+  v0.16.0 sono le viste MONITOR 1-4 della schermata MIXER) ed
   **EQUALIZER** (grafico con spettro dell'uscita, curva di risposta e bande;
   tabella delle 20 bande). Le uscite monitor sono sempre analizzate (base per
   l'anti-Larsen della Fase 6).
