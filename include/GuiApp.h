@@ -28,6 +28,8 @@ class Fl_Group;
 class Fl_Hold_Browser;
 class Fl_Input;
 class Fl_Light_Button;
+class Fl_Multi_Browser;
+class Fl_Progress;
 class Fl_Scroll;
 class Fl_Tabs;
 class Fl_Value_Input;
@@ -363,7 +365,7 @@ private:
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
     // I 4 monitor stanno nella schermata MIXER (tasti MASTER / MONITOR 1-4).
-    Mixer, Stage, Spectrum, Equalizer, Effects, Tuner, BackingTrack, Score, Recording,
+    Mixer, Stage, Spectrum, Equalizer, Effects, Tuner, BackingTrack, Score, Recording, SdCard,
     SongProfiles, Scenes, Setlist, Live, Remote, Settings, Count
 };
 
@@ -518,6 +520,8 @@ private:
     Fl_Group* buildBacking(int x, int y, int w, int h);
     void buildPlayerPanel(unsigned k, int x, int y, int w, int h);
     void loadPlayer(unsigned k);
+    // Carica i file nel lettore k (0 = BASE, 1 = MULTITRACCIA) e aggiorna mixer e pannello.
+    bool loadPlayerFiles(unsigned k, const std::vector<std::filesystem::path>& files);
     void refreshPlayerPanel(unsigned k);
     void applyPlayerRange(unsigned k);
     void applyClickControls();
@@ -535,6 +539,17 @@ private:
     void showConductorWindow();     // finestra a schermo intero per i musicisti
     void scoreGotoMeasure();
     std::string scoreStateJson(const FollowState& s) const;
+    // Scheda SD dello L-8 (schermata SCHEDA SD).
+    Fl_Group* buildSdCard(int x, int y, int w, int h);
+    std::filesystem::path sdCopiesRoot() const;   // Recordings/SD L-8
+    void refreshSdSources();        // schede trovate + copie sul PC + cartella scelta -> menu
+    void sdScan(const std::filesystem::path& root);
+    void refreshSdProjects();       // sdContent_ -> elenco progetti
+    void refreshSdFiles();          // progetto scelto -> elenco tracce
+    void reselectSdFiles();         // selezione delle tracce dopo una ricostruzione
+    void sdCopy(bool all);
+    void sdLoad(bool master);
+    void updateSdCard();            // timer: schede inserite/tolte, avanzamento della copia
     // Accordatore (schermata ACCORDATORE).
     Fl_Group* buildTuner(int x, int y, int w, int h);
     void readTunerControls();       // controlli -> tunerSettings_ -> accordatore
@@ -1027,6 +1042,33 @@ private:
     std::string tuLevelText_;
     TunerView* tuView_ = nullptr;
     uint64_t tuSerial_ = 0;
+
+    // SCHEDA SD
+    SdCardContent sdContent_;
+    std::vector<std::filesystem::path> sdCards_;        // schede L-8 trovate
+    std::vector<std::filesystem::path> sdSourcePaths_;  // voci del menu Sorgente
+    std::filesystem::path sdRoot_;                      // cartella letta ora
+    std::filesystem::path sdCustom_;                    // cartella scelta a mano
+    int sdProject_ = -1;
+    std::vector<int> sdSel_;                            // tracce selezionate (indici dei file)
+    SdCopyJob sdCopy_;
+    bool sdCopyWasRunning_ = false;
+    bool sdCopyToCopies_ = false;
+    double sdLastCardCheck_ = -1e9;
+    std::array<int, 6> sdProjCols_{};
+    std::array<int, 7> sdFileCols_{};
+    Fl_Choice* sdSource_ = nullptr;
+    Fl_Hold_Browser* sdProjects_ = nullptr;
+    Fl_Multi_Browser* sdFiles_ = nullptr;
+    Fl_Box* sdInfo_ = nullptr;
+    Fl_Box* sdDetail_ = nullptr;
+    Fl_Progress* sdProgress_ = nullptr;
+    Fl_Button* sdCopyBtn_ = nullptr;
+    Fl_Button* sdCopyAllBtn_ = nullptr;
+    Fl_Button* sdCancelBtn_ = nullptr;
+    Fl_Button* sdMasterBtn_ = nullptr;
+    Fl_Button* sdMultiBtn_ = nullptr;
+    std::string sdInfoText_, sdDetailText_, sdProgressText_;
 
     RemoteServer remote_;
     Fl_Check_Button* remEnable_ = nullptr;

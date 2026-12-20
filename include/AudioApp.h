@@ -1842,6 +1842,117 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// SCHEDA SD dello L-8 (lettura)
+// ---------------------------------------------------------------------------
+// Lo L-8 registra sulla scheda SD un progetto per cartella:
+//   PROJECT/<nome>/TRACK01.WAV ... TRACK06.WAV   (mono, CH1-CH6)
+//   PROJECT/<nome>/TRACK07_ST.WAV, TRACK08_ST.WAV (stereo, CH7-CH8)
+//   PROJECT/<nome>/MASTER.WAV                     (stereo)
+//   PROJECT/<nome>/L8PRJDATA.ZDT                  (impostazioni del progetto)
+//   SOUND_PAD/...WAV, L8PADSETTING.ZST            (suoni dei pad)
+// Nome predefinito del progetto: AAMMGG_HHMMSS. Oltre 2 GB lo L-8 continua in
+// file _01, _02... Il PC vede la scheda come un disco quando lo L-8 è in
+// RECORDER > SETTING > SD CARD > CARD READER (in quel modo non fa da scheda
+// audio), oppure con un lettore di schede.
+struct WavHeader {
+    unsigned channels = 0;
+    unsigned sampleRate = 0;
+    unsigned bits = 0;
+    bool floatFormat = false;
+    uint64_t frames = 0;
+    bool truncated = false;   // dati più corti di quanto dichiarato (registrazione interrotta)
+    double seconds() const { return sampleRate ? static_cast<double>(frames) / sampleRate : 0.0; }
+};
+// Legge solo l'intestazione (RIFF/WAVE, anche WAVE_FORMAT_EXTENSIBLE): veloce anche su file di GB.
+bool readWavHeader(const std::filesystem::path& file, WavHeader& out, std::string& error);
+
+enum class SdFileRole { Track, Master, Pad, Other };
+
+struct SdAudioFile {
+    std::filesystem::path path;
+    std::string name;            // nome del file
+    SdFileRole role = SdFileRole::Other;
+    int track = 0;               // 1-8 per TRACKnn, 0 altrimenti
+    int part = 0;                // 0 = primo file, 1 = _01 ... (continuazioni oltre 2 GB)
+    uint64_t bytes = 0;
+    bool valid = false;          // intestazione WAV letta
+    std::string error;
+    WavHeader wav;
+    std::string label() const;   // "CH1", "CH7 ST", "MASTER", altrimenti il nome del file
+};
+
+struct SdProject {
+    std::string name;
+    std::filesystem::path dir;
+    bool soundPad = false;       // la cartella SOUND_PAD (non un progetto)
+    bool hasProjectData = false; // L8PRJDATA.ZDT presente
+    std::vector<SdAudioFile> files;  // tracce 1-8 (con le parti), MASTER, altri
+    uint64_t bytes = 0;          // tutti i file della cartella
+    double seconds = 0;          // traccia più lunga (parti sommate)
+    unsigned sampleRate = 0;     // del primo file valido
+    unsigned bits = 0;
+    std::string dateText;        // da AAMMGG_HHMMSS ("14/03/2019 18:48"), vuoto se rinominato
+};
+
+struct SdCardContent {
+    std::filesystem::path root;  // cartella letta
+    bool l8 = false;             // struttura dello L-8 riconosciuta
+    std::vector<SdProject> projects;  // più recenti prima, SOUND PAD in fondo
+    uint64_t bytes = 0;
+};
+
+// "190314_184820" -> "14/03/2019 18:48"; vuoto se il nome non è una data.
+std::string sdProjectDateText(const std::string& name);
+// Vero se la cartella contiene PROJECT/ o SOUND_PAD/ come li scrive lo L-8.
+bool sdLooksLikeL8(const std::filesystem::path& root);
+// root può essere la radice della scheda, la cartella PROJECT o una cartella di progetto.
+SdCardContent scanSdCard(const std::filesystem::path& root);
+// Dischi e punti di montaggio con la struttura dello L-8 (Windows: unità D:-Z:;
+// Linux: /media, /run/media, /mnt; macOS: /Volumes).
+std::vector<std::filesystem::path> findL8Cards();
+std::string sdFormatBytes(uint64_t bytes);
+std::string sdFormatDuration(double seconds);
+
+// Copia in un thread, a blocchi (avanzamento e annullamento). Ogni file si
+// scrive prima come .part e si rinomina solo a copia finita; un file già
+// presente con la stessa misura si salta (copia ripresa dopo un'interruzione).
+class SdCopyJob {
+public:
+    struct Item {
+        std::filesystem::path from, to;
+        uint64_t bytes = 0;
+    };
+    struct Progress {
+        uint64_t done = 0, total = 0;
+        size_t file = 0, files = 0, skipped = 0;
+        std::string current;
+        bool running = false, finished = false, cancelled = false;
+        std::string error;
+    };
+    SdCopyJob() = default;
+    ~SdCopyJob();
+    SdCopyJob(const SdCopyJob&) = delete;
+    SdCopyJob& operator=(const SdCopyJob&) = delete;
+
+    bool start(std::vector<Item> items);  // false se una copia è già in corso
+    void cancel();
+    void wait();                          // attende la fine del thread
+    bool running() const;
+    Progress progress() const;
+
+private:
+    void run(std::vector<Item> items);
+    mutable std::mutex mu_;
+    Progress prog_;
+    std::atomic<bool> cancel_{false};
+    std::thread th_;
+};
+// File da copiare per un progetto (tutta la cartella, sottocartelle comprese)
+// in destRoot/PROJECT/<nome>/ (SOUND_PAD in destRoot/SOUND_PAD/): la copia ha
+// la stessa struttura della scheda e si rilegge con scanSdCard(destRoot).
+std::vector<SdCopyJob::Item> sdCopyPlan(const SdProject& project, const std::filesystem::path& destRoot);
+
+// ---------------------------------------------------------------------------
 // Controllo remoto via web (telefono sullo stesso Wi-Fi o hotspot del PC)
 // ---------------------------------------------------------------------------
 // Il server HTTP gira in thread propri e non tocca mai il mixer né la GUI:

@@ -23,6 +23,7 @@ per i limiti hardware dello L-8 vedi [PIANO_DI_LAVORO.md](PIANO_DI_LAVORO.md).
 11. [Dare al violino elettrico il suono di uno acustico (EFFECTS)](#11-dare-al-violino-elettrico-il-suono-di-uno-acustico-effects)
 12. [Far seguire lo spartito e dare il direttore ai musicisti (SPARTITO)](#12-far-seguire-lo-spartito-e-dare-il-direttore-ai-musicisti-spartito)
 13. [Accordare uno strumento (ACCORDATORE)](#13-accordare-uno-strumento-accordatore)
+14. [Leggere la scheda SD dello L-8 (SCHEDA SD)](#14-leggere-la-scheda-sd-dello-l-8-scheda-sd)
 
 ## Come viaggia l'audio
 
@@ -376,3 +377,54 @@ Le impostazioni restano salvate in `config/accordatore.json`.
 
 > Provato con segnali sintetici e nella modalità DEMO: alla prima prova con
 > il violino vero controlla la lettura con un accordatore di riferimento.
+
+## 14. Leggere la scheda SD dello L-8 (SCHEDA SD)
+
+Lo L-8 registra sulla sua scheda SD un **progetto** per ogni registrazione:
+una cartella `PROJECT/<nome>` con `TRACK01.WAV` ... `TRACK06.WAV` (CH1-CH6,
+mono), `TRACK07_ST.WAV` e `TRACK08_ST.WAV` (CH7 e CH8, stereo),
+`MASTER.WAV` e il file delle impostazioni `L8PRJDATA.ZDT`. Il nome
+predefinito è la data e l'ora (`261219_213012` = 19/12/2026 21:30).
+La schermata **SCHEDA SD** li elenca, li copia sul PC e li carica nelle basi.
+
+**Sullo L-8: far vedere la scheda al PC**
+1. Lascia lo L-8 collegato al PC con il cavo USB.
+2. Premi **RECORDER**, poi **SETTING** > **SD CARD** > **CARD READER** e
+   conferma con **YES**. Il PC vede la scheda come un disco (su Windows una
+   nuova lettera, su Linux sotto `/media`).
+3. In questo modo lo L-8 **non fa da scheda audio** e non funzionano gli
+   altri tasti: il programma perde il suono finché non esci da CARD READER.
+   In alternativa togli la scheda e mettila in un lettore di schede del PC.
+
+**Nel programma**
+1. Apri **SCHEDA SD**. La scheda viene trovata da sola entro pochi secondi
+   (**Sorgente**: *Scheda L-8*). Se non compare premi **Rileggi**, oppure
+   **Scegli cartella...** e indica la scheda, la cartella `PROJECT` o quella
+   di un progetto.
+2. A sinistra i progetti, dal più recente: data, durata, tracce e misura.
+   *SOUND PAD* in fondo sono i suoni dei pad. A destra le tracce del
+   progetto scelto con canale, formato (mono/stereo, kHz, bit) e durata;
+   *interrotto* indica un file rimasto aperto (es. lo L-8 spento durante la
+   registrazione): si legge lo stesso fino al punto registrato.
+3. **Copia il progetto sul PC** o **Copia tutta la scheda**: i file vanno in
+   `Recordings/SD L-8` con la stessa struttura della scheda. La barra mostra
+   l'avanzamento; **Annulla copia** si ferma senza lasciare file a metà e la
+   copia successiva riparte saltando i file già copiati. La scheda viene
+   solo letta, mai modificata o cancellata.
+4. Esci dal modo CARD READER sullo L-8 (il suono torna) e scegli
+   **Sorgente**: *Copie sul PC*.
+5. **MASTER nella BASE** carica il mix stereo come base; **Tracce nella
+   MULTITRACCIA** carica le tracce scelte (Ctrl + clic per sceglierne più
+   d'una; nessuna scelta = CH1-CH7, cioè gli 8 canali della multitraccia).
+   Si apre **BACKING TRACK**, dove le suoni, le metti in loop e le mandi
+   alle spie come le altre basi.
+
+![SCHEDA SD: progetti dello L-8 e tracce del progetto scelto](img/scheda-sd.png)
+
+> Le registrazioni oltre 2 GB lo L-8 le continua in file `_01`, `_02`:
+> compaiono come "parte 2", "parte 3" e vengono copiate, ma nelle basi si
+> carica solo la prima parte. Il file `L8PRJDATA.ZDT` (mixer del progetto)
+> viene copiato ma non letto: il suo formato non è pubblico.
+>
+> Provato con una scheda simulata (stessa struttura e file WAV): alla prima
+> prova con lo L-8 vero controlla che la scheda venga trovata da sola.
