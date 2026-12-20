@@ -45,6 +45,7 @@
 #include <FL/filename.H>
 #include <FL/Fl_Input.H>
 #include <FL/Fl_Light_Button.H>
+#include <FL/Fl_Menu_Button.H>
 #include <FL/Fl_Native_File_Chooser.H>
 #include <FL/Fl_Scroll.H>
 #include <FL/Fl_Scrollbar.H>
@@ -2391,6 +2392,7 @@ Fl_Group* MainWindow::buildEffects(int x, int y, int w, int h) {
         const int v = static_cast<Fl_Choice*>(wd)->value();
         if (v >= 0) self->fxSel_ = static_cast<unsigned>(v);
         if (self->fxPreset_) self->fxPreset_->value(0);
+        self->fxPresetNote_.clear();
         self->refreshFxPanel();
     }, this);
     bx += chW + 10;
@@ -2411,60 +2413,39 @@ Fl_Group* MainWindow::buildEffects(int x, int y, int w, int h) {
         const int i = static_cast<Fl_Choice*>(wd)->value();
         const auto& builtin = builtinFxPresets();
         FxSettings fx;
-        std::string name;
+        std::string name, desc;
         if (i >= 1 && static_cast<size_t>(i) <= builtin.size()) {
             fx = builtin[static_cast<size_t>(i - 1)].fx;
             name = builtin[static_cast<size_t>(i - 1)].name;
-        } else if (const size_t u = static_cast<size_t>(i) - builtin.size() - 1;
-                   i > 0 && u < self->fxPresetFiles_.size()) {
-            std::ifstream in(self->fxPresetFiles_[u], std::ios::binary);
-            std::ostringstream ss;
-            ss << in.rdbuf();
-            std::string err;
-            if (!in || !fxPresetFromJson(ss.str(), fx, err)) {
-                self->setStatus("Preset non caricato: " + (err.empty() ? std::string("file illeggibile") : err));
-                return;
-            }
-            name = std::filesystem::path(self->fxPresetFiles_[u]).stem().string();
+            desc = builtin[static_cast<size_t>(i - 1)].description;
+        } else if (const auto* u = self->selectedFxUserPreset()) {
+            fx = u->fx;
+            name = u->name;
+            desc = u->description;
         } else {
             return;
         }
         self->mixer_.channel(self->fxSel_).fx = fx;
+        self->fxPresetNote_ = "Preset \"" + name + "\"" + (desc.empty() ? std::string() : ": " + desc);
         self->refreshFxPanel();
         self->publishEffects();
         self->setStatus("Effetti \"" + name + "\" su " + self->mixer_.channel(self->fxSel_).name);
     }, this);
     bx += pW + 8;
-    auto* save = new Fl_Button(bx, y + 8, 110, 30, "Salva preset");
-    save->labelsize(12);
-    save->tooltip("Salva la catena di questo ingresso fra i preset (cartella Profiles/Effetti)");
-    save->callback([](Fl_Widget*, void* d) {
+    // Preset personalizzati: nuovo (con nome ed etichetta liberi), aggiorna, rinomina, elimina.
+    auto* manage = new Fl_Menu_Button(bx, y + 8, 120, 30, "Miei preset");
+    manage->labelsize(12);
+    manage->tooltip("Crea un preset personalizzato con il tuo nome e una descrizione,\n"
+                    "oppure aggiorna, rinomina o elimina il preset scelto (cartella Profiles/Effetti)");
+    manage->add("Salva come nuovo preset...");
+    manage->add("Aggiorna il preset scelto");
+    manage->add("Rinomina il preset scelto...");
+    manage->add("Elimina il preset scelto");
+    manage->callback([](Fl_Widget* wd, void* d) {
         auto* self = static_cast<MainWindow*>(d);
-        if (self->fxSel_ >= self->mixer_.size()) return;
-        const char* name = fl_input("Nome del preset di effetti:", "Il mio violino");
-        if (!name || !*name) return;
-        const auto dir = self->paths_.profiles / "Effetti";
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        const auto file = dir / (presetFileName(name) + ".json");
-        const auto tmp = dir / (presetFileName(name) + ".json.tmp");
-        bool ok = false;
-        {
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            out << fxPresetToJson(self->mixer_.channel(self->fxSel_).fx, name);
-            out.flush();
-            ok = static_cast<bool>(out);
-        }
-        if (ok) std::filesystem::rename(tmp, file, ec);
-        if (!ok || ec) {
-            std::filesystem::remove(tmp, ec);
-            self->setStatus("Preset non salvato in " + dir.string());
-            return;
-        }
-        self->refreshFxPresets();
-        self->setStatus("Preset di effetti salvato: " + file.string());
+        self->fxPresetAction(static_cast<Fl_Menu_Button*>(wd)->value());
     }, this);
-    bx += 118;
+    bx += 128;
     auto* reset = new Fl_Button(bx, y + 8, 90, 30, "Azzera");
     reset->labelsize(12);
     reset->tooltip("Spegne tutti gli effetti di questo ingresso e riporta i valori iniziali");
@@ -2476,6 +2457,7 @@ Fl_Group* MainWindow::buildEffects(int x, int y, int w, int h) {
             return;
         self->mixer_.channel(self->fxSel_).fx = FxSettings{};
         self->fxPreset_->value(0);
+        self->fxPresetNote_.clear();
         self->refreshFxPanel();
         self->publishEffects();
     }, this);
@@ -2593,20 +2575,140 @@ Fl_Group* MainWindow::buildEffects(int x, int y, int w, int h) {
     return g;
 }
 
-void MainWindow::refreshFxPresets() {
+void MainWindow::refreshFxPresets(const std::string& select) {
     if (!fxPreset_) return;
-    fxPresetFiles_.clear();
-    std::error_code ec;
-    const auto dir = paths_.profiles / "Effetti";
-    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().extension() == ".json") fxPresetFiles_.push_back(it->path().string());
-    std::sort(fxPresetFiles_.begin(), fxPresetFiles_.end());
-    std::vector<std::string> names = {"(scegli un suono)"};
-    for (const auto& p : builtinFxPresets()) names.emplace_back(p.name);
-    for (const auto& f : fxPresetFiles_) names.push_back("Mio: " + std::filesystem::path(f).stem().string());
+    fxUserPresets_ = FxPresetStore(paths_.profiles / "Effetti").list();
+    const auto& builtin = builtinFxPresets();
     fxRefreshing_ = true;
-    fillChoice(fxPreset_, names, 0);
+    fxPreset_->clear();
+    fxPreset_->add("(scegli un suono)", 0, nullptr, nullptr, FL_MENU_DIVIDER);
+    for (size_t i = 0; i < builtin.size(); ++i)
+        fxPreset_->add(menuText(builtin[i].name).c_str(), 0, nullptr, nullptr,
+                       i + 1 == builtin.size() && !fxUserPresets_.empty() ? FL_MENU_DIVIDER : 0);
+    int sel = 0;
+    for (size_t i = 0; i < fxUserPresets_.size(); ++i) {
+        // Le etichette dell'utente in fondo, dopo la riga di separazione.
+        fxPreset_->add(menuText("» " + fxUserPresets_[i].name).c_str());
+        if (!select.empty() && fxUserPresets_[i].name == select) sel = static_cast<int>(builtin.size() + 1 + i);
+    }
+    fxPreset_->value(sel);
     fxRefreshing_ = false;
+}
+
+const FxUserPreset* MainWindow::selectedFxUserPreset() const {
+    if (!fxPreset_) return nullptr;
+    const int i = fxPreset_->value();
+    const size_t b = builtinFxPresets().size();
+    if (i <= static_cast<int>(b)) return nullptr;
+    const size_t u = static_cast<size_t>(i) - b - 1;
+    return u < fxUserPresets_.size() ? &fxUserPresets_[u] : nullptr;
+}
+
+namespace {
+// Finestra per nome ed etichetta (descrizione) di un preset. true = confermata.
+bool presetDialog(const char* title, const char* okLabel, std::string& name, std::string& desc) {
+    Fl_Window win(480, 200, title);
+    win.set_modal();
+    auto* n = new Fl_Input(120, 20, 340, 28, "Nome");
+    n->value(name.c_str());
+    n->tooltip("Etichetta del preset nel menu (es. \"Violino - ballad\", \"Assolo rock\")");
+    auto* ds = new Fl_Input(120, 58, 340, 28, "Descrizione");
+    ds->value(desc.c_str());
+    ds->tooltip("Facoltativa: compare sopra i pannelli quando scegli il preset");
+    auto* hint = new Fl_Box(20, 94, 440, 44,
+                            "Il preset salva tutta la catena dell'ingresso scelto: blocchi accesi, "
+                            "modelli e manopole. Lo ritrovi nel menu Preset, in fondo, con il segno ».");
+    hint->labelsize(12);
+    hint->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_WRAP);
+    int result = 0;
+    auto* cancel = new Fl_Button(260, 152, 95, 30, "Annulla");
+    auto* ok = new Fl_Return_Button(365, 152, 95, 30, okLabel);
+    cancel->callback([](Fl_Widget*, void* r) { *static_cast<int*>(r) = -1; }, &result);
+    ok->callback([](Fl_Widget*, void* r) { *static_cast<int*>(r) = 1; }, &result);
+    win.end();
+    win.show();
+    n->take_focus();
+    while (win.shown() && result == 0) Fl::wait();
+    if (result != 1) return false;
+    name = n->value();
+    desc = ds->value();
+    return true;
+}
+} // namespace
+
+void MainWindow::fxPresetAction(int action) {
+    if (fxSel_ >= std::min<size_t>(mixer_.size(), kPhysicalMaxChannels)) return;
+    const FxPresetStore store(paths_.profiles / "Effetti");
+    const FxUserPreset* cur = selectedFxUserPreset();
+    std::string err;
+    if (action == 0) {  // nuovo
+        std::string name = cur ? cur->name + " (copia)" : "Il mio violino", desc;
+        while (presetDialog("Nuovo preset di effetti", "Salva", name, desc)) {
+            bool overwrite = false;
+            if (auto old = store.find(name)) {
+                const int c = fl_choice("Esiste già il preset \"%s\". Sostituirlo?", "Annulla", "Sostituisci",
+                                        "Cambia nome", old->name.c_str());
+                if (c == 0) return;
+                if (c == 2) continue;
+                overwrite = true;
+            }
+            if (!store.save(name, desc, mixer_.channel(fxSel_).fx, overwrite, err)) {
+                fl_alert("Preset non salvato: %s", err.c_str());
+                continue;
+            }
+            fxPresetNote_ = "Preset \"" + name + "\" salvato" + (desc.empty() ? std::string() : ": " + desc);
+            refreshFxPresets(store.find(name) ? store.find(name)->name : name);
+            refreshFxPanel();
+            setStatus("Preset di effetti salvato: " + name);
+            return;
+        }
+        return;
+    }
+    if (!cur) {
+        fl_alert("Scegli prima uno dei tuoi preset (quelli con ») nel menu Preset.\n"
+                 "I preset pronti non si possono modificare: usa \"Salva come nuovo preset\".");
+        return;
+    }
+    const FxUserPreset p = *cur;  // copia: la lista viene ricaricata
+    if (action == 1) {  // aggiorna con le impostazioni attuali
+        if (fl_choice("Sostituire il preset \"%s\" con le impostazioni attuali di %s?", "Annulla", "Aggiorna",
+                      nullptr, p.name.c_str(), mixer_.channel(fxSel_).name.c_str()) != 1)
+            return;
+        if (!store.save(p.name, p.description, mixer_.channel(fxSel_).fx, true, err)) {
+            fl_alert("Preset non aggiornato: %s", err.c_str());
+            return;
+        }
+        refreshFxPresets(p.name);
+        setStatus("Preset aggiornato: " + p.name);
+    } else if (action == 2) {  // rinomina (anche la descrizione)
+        std::string name = p.name, desc = p.description;
+        if (!presetDialog("Rinomina il preset", "Rinomina", name, desc)) return;
+        if (!store.rename(p.name, name, err)) {
+            fl_alert("Preset non rinominato: %s", err.c_str());
+            return;
+        }
+        if (desc != p.description) {
+            const auto renamed = store.find(name);
+            if (!renamed || !store.save(renamed->name, desc, renamed->fx, true, err)) {
+                fl_alert("Descrizione non salvata: %s", err.c_str());
+                return;
+            }
+        }
+        fxPresetNote_ = "Preset \"" + name + "\"" + (desc.empty() ? std::string() : ": " + desc);
+        refreshFxPresets(store.find(name) ? store.find(name)->name : name);
+        refreshFxPanel();
+        setStatus("Preset rinominato: " + name);
+    } else if (action == 3) {  // elimina
+        if (fl_choice("Eliminare il preset \"%s\"?", "Annulla", "Elimina", nullptr, p.name.c_str()) != 1) return;
+        if (!store.remove(p.name, err)) {
+            fl_alert("Preset non eliminato: %s", err.c_str());
+            return;
+        }
+        fxPresetNote_.clear();
+        refreshFxPresets();
+        refreshFxPanel();
+        setStatus("Preset eliminato: " + p.name);
+    }
 }
 
 void MainWindow::refreshFxPanel() {
@@ -2653,6 +2755,7 @@ void MainWindow::refreshFxPanel() {
     if (fxUi_[kFxBody].type) fxUi_[kFxBody].type->value(static_cast<int>(fx.body.model));
     if (fxUi_[kFxDrive].type) fxUi_[kFxDrive].type->value(static_cast<int>(fx.drive.type));
     fxInfoText_ = n == 0 ? "Nessun ingresso disponibile: avvia il motore audio (SETTINGS)."
+                  : !fxPresetNote_.empty() ? mixer_.channel(fxSel_).name + " - " + fxPresetNote_
                          : "Effetti su " + mixer_.channel(fxSel_).name +
                                ": vanno al Master e ai monitor. Registrazione, SPECTRUM e anti-Larsen usano il segnale diretto.";
     fxInfo_->label(fxInfoText_.c_str());

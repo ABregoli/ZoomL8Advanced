@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <vector>
 
@@ -384,6 +386,56 @@ static void testFxMixerAndEngine() {
     CHECK(e.readFxMeter(3).peak == 0.0f);
 }
 
+
+static void testFxUserPresets() {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / "zl8_fx_presets_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    zl8::FxPresetStore store(dir);
+    CHECK(store.list().empty());  // cartella che non esiste ancora
+    std::string err;
+    zl8::FxSettings a = zl8::builtinFxPresets()[1].fx;
+    a.drive.amount = 0.42f;
+    CHECK(store.save("  Violino - ballad  ", "Caldo, per i lenti", a, false, err));
+    CHECK(store.save("Assolo rock", "", zl8::builtinFxPresets()[4].fx, false, err));
+    // Nome con accenti e caratteri vietati nei file: il nome vero resta nel file.
+    CHECK(store.save("Città/sera: «dolce»?", "", a, false, err));
+    auto l = store.list();
+    CHECK(l.size() == 3);
+    CHECK(l[0].name == "Assolo rock");
+    CHECK(l[2].name == "Violino - ballad");
+    CHECK(l[2].description == "Caldo, per i lenti");
+    CHECK(l[2].fx == a);
+    CHECK(store.find("Città/sera: «dolce»?").has_value());
+    CHECK(store.find("VIOLINO - BALLAD").has_value());  // maiuscole ignorate
+    // Duplicato: rifiutato senza overwrite, sostituito con overwrite (stesso file).
+    CHECK(!store.save("violino - ballad", "", zl8::FxSettings{}, false, err) && !err.empty());
+    zl8::FxSettings b = a;
+    b.reverb.mix = 0.9f;
+    CHECK(store.save("Violino - ballad", "Nuova", b, true, err));
+    CHECK(store.list().size() == 3);
+    CHECK(store.find("Violino - ballad")->fx.reverb.mix == 0.9f);
+    CHECK(store.find("Violino - ballad")->description == "Nuova");
+    // Rinomina: nuovo nome, vecchio sparito, impostazioni conservate; niente collisioni.
+    CHECK(store.rename("Violino - ballad", "Ballad 2027", err));
+    CHECK(!store.find("Violino - ballad"));
+    CHECK(store.find("Ballad 2027") && store.find("Ballad 2027")->fx == b);
+    CHECK(!store.rename("Ballad 2027", "assolo ROCK", err));
+    CHECK(store.rename("Ballad 2027", "ballad 2027", err));  // solo maiuscole
+    CHECK(store.find("ballad 2027")->name == "ballad 2027");
+    CHECK(!store.save("   ", "", a, false, err));
+    // Elimina; un file non valido nella cartella viene ignorato.
+    CHECK(store.remove("Assolo rock", err));
+    CHECK(!store.remove("Assolo rock", err));
+    { std::ofstream(dir / "rotto.json") << "{non json"; }
+    CHECK(store.list().size() == 2);
+    // File di un preset salvato dalla versione precedente (senza descrizione).
+    { std::ofstream(dir / "vecchio.json") << zl8::fxPresetToJson(a, "Vecchio"); }
+    CHECK(store.find("Vecchio") && store.find("Vecchio")->description.empty());
+    fs::remove_all(dir, ec);
+}
+
 void testEffects() {
     testFxNeutral();
     testFxCompressor();
@@ -393,4 +445,5 @@ void testEffects() {
     testFxNoClicks();
     testFxJsonAndPresets();
     testFxMixerAndEngine();
+    testFxUserPresets();
 }

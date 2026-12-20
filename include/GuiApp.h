@@ -437,7 +437,9 @@ private:
     // Effetti d'insert per canale (schermata EFFECTS).
     Fl_Group* buildEffects(int x, int y, int w, int h);
     void refreshFxPanel();          // canali, preset e controlli dal modello
-    void refreshFxPresets();
+    void refreshFxPresets(const std::string& select = {});  // select: preset dell'utente da mostrare scelto
+    const FxUserPreset* selectedFxUserPreset() const;      // nullptr = pronto o nessuno
+    void fxPresetAction(int action);   // 0 nuovo, 1 aggiorna, 2 rinomina, 3 elimina
     void readFxControls();          // controlli -> modello -> motore
     void publishEffects();
     void updateEffects();           // meter e riduzione del compressore
@@ -725,7 +727,8 @@ private:
     Fl_Choice* fxChannel_ = nullptr;
     LitButton* fxOn_ = nullptr;
     Fl_Choice* fxPreset_ = nullptr;
-    std::vector<std::string> fxPresetFiles_;   // preset dell'utente (dopo quelli pronti)
+    std::vector<FxUserPreset> fxUserPresets_;  // preset dell'utente (dopo quelli pronti)
+    std::string fxPresetNote_;                 // preset applicato e sua descrizione (riga sotto)
     Fl_Box* fxInfo_ = nullptr;
     std::string fxInfoText_;
     FxKnob* fxInput_ = nullptr;

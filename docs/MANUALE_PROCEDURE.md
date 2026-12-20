@@ -261,9 +261,15 @@ ingresso, prima del mixer: il suono elaborato va al Master e ai monitor.
 4. **EFFETTI ON** esclude o riaccende tutta la catena: utile per confrontare
    con il suono diretto. I meter **IN** e **FX** mostrano il livello prima
    e dopo gli effetti: tienili simili con *Ingresso* e *Uscita*.
-5. **Salva preset** salva il tuo suono in `Profiles/Effetti/`; compare nel
-   menu come *Mio: ...*. Gli effetti si salvano anche nei profili dei brani
-   e nelle scene (es. drive solo nell'assolo).
+5. **Miei preset** → **Salva come nuovo preset...**: scegli un nome (la tua
+   etichetta, es. *Violino - ballad*, *Assolo rock*) e una descrizione
+   facoltativa. Il preset compare in fondo al menu **Preset** con il segno
+   **»**; sceglierlo mostra la descrizione sopra i pannelli. Dallo stesso menu,
+   con un tuo preset scelto: **Aggiorna** (salva le regolazioni attuali),
+   **Rinomina** (nome e descrizione), **Elimina**. I preset pronti non si
+   modificano: parti da uno di quelli e salvalo come nuovo. I file sono in
+   `Profiles/Effetti/`. Gli effetti si salvano anche nei profili dei brani e
+   nelle scene (es. drive solo nell'assolo).
 
 ![EFFECTS: preset "Violino caldo" sul canale 1](img/effects.png)
 
