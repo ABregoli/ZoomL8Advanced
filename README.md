@@ -5,19 +5,18 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Stato attuale: Fasi 1-10 completate** (la Fase 11, test e ottimizzazione
-> sul sistema reale, non è stata svolta). Funzionano il motore audio (RtAudio,
-> Zoom L-8, DEMO, meter, tono di prova, misura di latenza, riconnessione,
-> `zl8_diag`), **MIXER** (Master e 4 mix monitor indipendenti, matrice di
-> routing, preset), **SPECTRUM** (un analizzatore FFT per ingresso),
-> **EQUALIZER** (20 bande per uscita, anti-Larsen assistito o automatico),
-> **RECORDING** (WAV multitraccia sincronizzato, sessioni), **BACKING TRACK**
-> (base stereo, multitraccia sincronizzata, loop, click), **SONG PROFILES**,
-> **SCENES**, **SETLIST** (profili per brano, scene, scalette con precarico) e
-> **LIVE** (schermata per il concerto con pulsanti grandi e tastiera).
-> Piano completo e limiti hardware in [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md).
-> Procedure d'uso passo per passo (collegamento, spie su CH7/CH8, anti-Larsen,
-> registrazione, serata) in [docs/MANUALE_PROCEDURE.md](docs/MANUALE_PROCEDURE.md).
+> **Versione 1.0.0** – Fasi 1-10 del piano completate e provate in DEMO su
+> Linux; Fase 11 (test sul sistema reale) svolta in parte. Schermate:
+> **MIXER** (Master, MONITOR 1-4, matrice, EQ di uscita, ritorno CH7/CH8),
+> **STAGE** (mappa del palco), **SPECTRUM**, **EQUALIZER** (20 bande,
+> anti-Larsen), **EFFECTS** (effetti per strumento), **ACCORDATORE**,
+> **BACKING TRACK** (basi e click), **SPARTITO** (con direttore),
+> **RECORDING**, **SCHEDA SD**, **SONG PROFILES**, **SCENES**, **SETLIST**,
+> **LIVE**, **REMOTE** (telefono) e **SETTINGS**.
+>
+> - Procedure d'uso passo per passo: [docs/MANUALE_PROCEDURE.md](docs/MANUALE_PROCEDURE.md)
+> - Novità di ogni versione: [CHANGELOG.md](CHANGELOG.md)
+> - Piano, limiti hardware e prove ancora da fare: [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md)
 
 ![MIXER: canali dello L-8, basi e Master del programma](docs/img/mixer.png)
 
@@ -147,6 +146,12 @@ aggiornamenti o disinstallazione. Per aggiornare: `git pull` e di nuovo
 
 A mano: `cmake --preset linux-release`, `cmake --build --preset linux-release`,
 `cmake --install build/linux --prefix ~/.local --component ZoomL8Advanced --strip`.
+
+Pacchetto precompilato (x86_64, compilato su Ubuntu 24.04): estrai
+`ZoomL8Advanced-<versione>-linux-x86_64.tar.gz` ed esegui `./installa.sh`
+(o `./installa.sh --system`). Per crearlo dai sorgenti:
+`./packaging/linux/crea-pacchetto.sh [cartella]` (compila, esegue i test e
+mette nel pacchetto programma, `zl8_diag`, manuale e CHANGELOG).
 
 Lo L-8 su Linux è class compliant (ALSA); per la bassa latenza conviene
 aggiungere l'utente al gruppo `audio` (`sudo usermod -aG audio $USER`, poi
@@ -512,6 +517,8 @@ ZoomL8Advanced/
 ├── CMakeLists.txt          build, dipendenze, test
 ├── CMakePresets.json       preset Windows (VS 2022) e Linux (Ninja)
 ├── README.md
+├── CHANGELOG.md            novità di ogni versione
+├── packaging/linux/        installazione, disinstallazione, pacchetto precompilato
 ├── docs/PIANO_DI_LAVORO.md piano a fasi, ipotesi da verificare sullo L-8
 ├── docs/MANUALE_PROCEDURE.md procedure d'uso passo per passo
 ├── include/
