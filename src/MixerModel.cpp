@@ -514,6 +514,115 @@ fs::path findDataRoot(const fs::path& executablePath, const fs::path& globalDir)
     return globalDir;
 }
 
+// ---------------------------------------------------------------------------
+// Impostazioni salvate / in uso
+// ---------------------------------------------------------------------------
+namespace {
+const char* kLock = "sessione.lock";
+const char* kUserSaved = "user.salvato.json";
+const char* kMixerAuto = "mixer.autosave.json";
+
+bool readText(const fs::path& p, std::string& out) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+bool writeText(const fs::path& p, const std::string& text) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    const fs::path tmp = p.string() + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.flush();
+        if (!out) { fs::remove(tmp, ec); return false; }
+    }
+    fs::rename(tmp, p, ec);
+    if (ec && fs::exists(p)) {
+        std::error_code rmEc;
+        if (fs::remove(p, rmEc)) fs::rename(tmp, p, ec);
+    }
+    if (ec) fs::remove(tmp, ec);
+    return !ec;
+}
+
+// Copia di user.json come "ultima versione salvata" (file vuoto = user.json assente).
+void snapshotUser(const fs::path& cfgDir) {
+    std::string cur;
+    if (!readText(cfgDir / "user.json", cur)) cur.clear();
+    writeText(cfgDir / kUserSaved, cur);
+}
+} // namespace
+
+void beginSettingsSession(const fs::path& cfgDir) {
+    std::error_code ec;
+    if (!fs::exists(cfgDir / kUserSaved, ec)) snapshotUser(cfgDir);
+    fs::remove(cfgDir / kMixerAuto, ec);
+    writeText(cfgDir / kLock, localTimeIso() + "\n");
+}
+
+bool settingsSessionInterrupted(const fs::path& cfgDir) {
+    std::error_code ec;
+    return fs::exists(cfgDir / kLock, ec);
+}
+
+bool userSettingsChanged(const fs::path& cfgDir) {
+    std::string saved, cur;
+    if (!readText(cfgDir / kUserSaved, saved)) return false;  // nessuna copia: niente da confrontare
+    if (!readText(cfgDir / "user.json", cur)) cur.clear();
+    return saved != cur;
+}
+
+bool interruptedSessionHasChanges(const fs::path& cfgDir) {
+    std::error_code ec;
+    if (userSettingsChanged(cfgDir)) return true;
+    std::string autoMix, mix;
+    if (!readText(cfgDir / kMixerAuto, autoMix)) return false;
+    if (!readText(cfgDir / "mixer.json", mix)) return true;
+    return autoMix != mix;
+}
+
+void commitUserSettings(const fs::path& cfgDir) { snapshotUser(cfgDir); }
+
+bool commitSettings(const fs::path& cfgDir, const std::string& mixerJson) {
+    bool ok = true;
+    if (!mixerJson.empty()) ok = writeText(cfgDir / "mixer.json", mixerJson);
+    snapshotUser(cfgDir);
+    std::error_code ec;
+    fs::remove(cfgDir / kMixerAuto, ec);
+    return ok;
+}
+
+void revertSettings(const fs::path& cfgDir) {
+    std::error_code ec;
+    std::string saved;
+    if (readText(cfgDir / kUserSaved, saved)) {
+        if (saved.empty()) fs::remove(cfgDir / "user.json", ec);
+        else writeText(cfgDir / "user.json", saved);
+    }
+    fs::remove(cfgDir / kMixerAuto, ec);
+}
+
+bool recoverSettings(const fs::path& cfgDir) {
+    std::string autoMix;
+    bool ok = true;
+    if (readText(cfgDir / kMixerAuto, autoMix) && !autoMix.empty()) ok = writeText(cfgDir / "mixer.json", autoMix);
+    return commitSettings(cfgDir, {}) && ok;
+}
+
+bool autosaveMixer(const fs::path& cfgDir, const std::string& mixerJson) {
+    return writeText(cfgDir / kMixerAuto, mixerJson);
+}
+
+void endSettingsSession(const fs::path& cfgDir) {
+    std::error_code ec;
+    fs::remove(cfgDir / kLock, ec);
+}
+
 bool prepareAppPaths(const fs::path& root, const AppConfig& cfg, AppPaths& out, std::string& error) {
     auto resolve = [&](const std::string& p) {
         fs::path path(p);

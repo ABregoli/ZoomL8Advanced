@@ -371,7 +371,6 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
         std::ostringstream ss;
         ss << in.rdbuf();
         pendingMixerJson_ = ss.str();
-        savedMixerJson_ = pendingMixerJson_;
     }
     Fl::add_timeout(kTimerSec, timerCb, this);
     // Pulsante X della finestra (e Alt+F4): chiusura con conferma. La riduzione a
@@ -379,6 +378,9 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
     callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->requestClose(); }, this);
     // Recupero delle registrazioni interrotte, a finestra già visibile.
     Fl::add_timeout(0.8, [](void* d) { static_cast<MainWindow*>(d)->recoverInterruptedSessions(); }, this);
+    // La costruzione delle schermate può riscrivere user.json con gli stessi
+    // valori (formato normalizzato): non conta come modifica dell'utente.
+    commitUserSettings(paths_.root / "config");
 }
 
 MainWindow::~MainWindow() {
@@ -387,8 +389,10 @@ MainWindow::~MainWindow() {
     saveWindowGeometry(paths_.root / "config" / "finestra.json", normalGeom_);
     // Stato del mixer subito, prima delle attese: se un driver o un thread si
     // blocca e la chiusura viene forzata, le impostazioni sono già su disco.
+    // Senza una scelta Salva / Non salvare (chiusura non passata dalla domanda)
+    // le modifiche restano in mixer.autosave.json e si possono recuperare.
     setShutdownStage("finestra: salvataggio dello stato del mixer");
-    saveMixerState();
+    if (!settingsDecided_) saveMixerState();
     setShutdownStage("finestra: arresto del controllo remoto");
     remote_.stop();  // nessun comando dal telefono durante la chiusura
     setShutdownStage("finestra: attesa della verifica aggiornamenti / git pull");
@@ -413,7 +417,6 @@ MainWindow::~MainWindow() {
         std::string err;
         writeSessionInfo(recSessionDir_, recInfo_, err);
     }
-    saveMixerState();
 }
 
 // ---------------------------------------------------------------------------
@@ -534,39 +537,52 @@ void MainWindow::relayout() {
 }
 
 void MainWindow::saveMixerState(bool closing) {
-    if (mixer_.size() == 0) return;
-    // Stato salvato non ancora applicato (dispositivo non pronto): mixer.json
-    // non va sostituito con i valori iniziali.
-    if (!pendingMixerJson_.empty()) return;
+    if (mixer_.size() == 0 || !pendingMixerJson_.empty() || !mixerBaselineSet_) return;
     std::string json = mixer_.toJson();
-    if (json == savedMixerJson_) return;
-    const auto file = paths_.root / "config" / "mixer.json";
-    const auto tmp = paths_.root / "config" / "mixer.json.tmp";
-    bool written = false;
-    {
-        std::error_code dirEc;
-        std::filesystem::create_directories(file.parent_path(), dirEc);
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << json;
-        out.flush();
-        written = static_cast<bool>(out);
-    }
-    // Il file precedente viene sostituito solo se la scrittura è riuscita
-    // (rename atomico); altrimenti resta intatto e il temporaneo si elimina.
-    std::error_code ec;
-    if (written) std::filesystem::rename(tmp, file, ec);
-    if (written && ec && std::filesystem::exists(file)) {
-        // File system che non sostituiscono con rename: si rimuove e si riprova.
-        std::error_code rmEc;
-        if (std::filesystem::remove(file, rmEc)) std::filesystem::rename(tmp, file, ec);
-    }
-    if (!written || ec) {
-        std::filesystem::remove(tmp, ec);
+    if (json == autosavedMixerJson_) return;
+    if (json == savedMixerJson_ && autosavedMixerJson_.empty()) return;  // niente di nuovo
+    if (!autosaveMixer(paths_.root / "config", json)) {
+        const auto file = paths_.root / "config" / "mixer.autosave.json";
         if (closing) fl_alert("Impossibile salvare lo stato del mixer in %s", file.string().c_str());
         else setStatus("Stato del mixer non salvato in " + file.string());
         return;
     }
-    savedMixerJson_ = std::move(json);
+    autosavedMixerJson_ = std::move(json);
+}
+
+bool MainWindow::mixerChanged() const {
+    return mixerBaselineSet_ && pendingMixerJson_.empty() && mixer_.size() > 0 && mixer_.toJson() != savedMixerJson_;
+}
+
+bool MainWindow::askSaveSettings(const char* title) {
+    const auto cfgDir = paths_.root / "config";
+    const bool mix = mixerChanged();
+    const bool usr = userSettingsChanged(cfgDir);
+    if (!mix && !usr) {
+        settingsDecided_ = true;
+        commitSettings(cfgDir, {});  // elimina l'autosalvataggio rimasto uguale
+        return true;
+    }
+    std::string what = mix && usr ? "il mixer e la configurazione" : mix ? "il mixer" : "la configurazione";
+    fl_message_title(title);
+    const int c = fl_choice("Hai modificato le impostazioni (%s).\n\n"
+                            "Salvarle?\nSe non le salvi, al prossimo avvio si riaprono le ultime impostazioni salvate.",
+                            "Annulla", "Salva", "Non salvare", what.c_str());
+    if (c == 0) return false;
+    if (c == 1) {
+        const std::string json = mix ? mixer_.toJson() : std::string();
+        if (!commitSettings(cfgDir, json)) {
+            fl_message_title(title);
+            if (fl_choice("Impossibile salvare lo stato del mixer in %s.\n\nChiudere comunque?", "Annulla", "Chiudi",
+                          nullptr, (cfgDir / "mixer.json").string().c_str()) != 1)
+                return false;
+        }
+        if (mix) savedMixerJson_ = json;
+    } else {
+        revertSettings(cfgDir);
+    }
+    settingsDecided_ = true;
+    return true;
 }
 
 Fl_Group* MainWindow::buildScreen(Screen s, int x, int y, int w, int h) {
@@ -645,8 +661,10 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
         auto* self = static_cast<MainWindow*>(d);
         self->readSettingsControls();
         std::string err;
-        if (saveConfig(self->paths_.userConfig, self->cfg_, err))
+        if (saveConfig(self->paths_.userConfig, self->cfg_, err)) {
+            commitUserSettings(self->paths_.root / "config");  // salvate esplicitamente
             self->setStatus("Impostazioni salvate in " + self->paths_.userConfig.string());
+        }
         else
             self->setStatus("Errore nel salvataggio: " + err);
     }, this);
@@ -877,6 +895,11 @@ void MainWindow::rebuildMixerStrips() {
             setStatus("mixer.json ignorato (" + err + "), copia in config/mixer.invalid.json");
         }
         pendingMixerJson_.clear();
+    }
+    // Riferimento per "impostazioni modificate": lo stato appena caricato.
+    if (!mixerBaselineSet_ && pendingMixerJson_.empty() && mixer_.size() > 0) {
+        savedMixerJson_ = mixer_.toJson();
+        mixerBaselineSet_ = true;
     }
 
     mixerArea_->scroll_to(0, 0);
@@ -3022,9 +3045,13 @@ void MainWindow::startRecording() {
     }
     // Configurazione e preset correnti salvati con la sessione.
     std::string warn;
-    saveMixerState(false);
     copyIfExists(paths_.userConfig, dir / "Configurazione" / "user.json", warn);
-    copyIfExists(paths_.root / "config" / "mixer.json", dir / "Configurazione" / "mixer.json", warn);
+    if (mixer_.size() > 0) {
+        // Stato in uso del mixer (anche se non ancora salvato).
+        std::ofstream mj(dir / "Configurazione" / "mixer.json", std::ios::binary | std::ios::trunc);
+        mj << mixer_.toJson();
+        if (!mj) warn += " mixer.json non copiato.";
+    }
     {
         std::error_code ec;
         const auto presets = paths_.profiles / "Monitor";
@@ -5083,6 +5110,7 @@ void MainWindow::closeForRestart() {
         if (c == 1 && !saveProfile(true)) return;
         if (c == 2) dirty_ = false;
     }
+    if (!askSaveSettings("Riavvio")) return;
     restartRequested_ = true;
     while (Fl_Window* w = Fl::first_window()) w->hide();
 }
@@ -5271,6 +5299,7 @@ void MainWindow::requestClose() {
         sdCopy_.wait();
         fl_message_title("Chiudi ZOOM L-8 ADVANCED");
         if (!recording_ && !(haveProfile_ && dirty_ && !cur_.locked && !cfg_.live.autosave)) {
+            if (!askSaveSettings("Chiudi ZOOM L-8 ADVANCED")) return;
             while (Fl_Window* w = Fl::first_window()) w->hide();
             return;
         }
@@ -5292,9 +5321,11 @@ void MainWindow::requestClose() {
             if (fl_choice("Il profilo non è stato salvato. Chiudere comunque?", "Annulla", "Chiudi", nullptr) != 1) return;
         }
         if (c == 2) dirty_ = false;  // niente salvataggio automatico nel distruttore
-    } else {
+    } else if (!mixerChanged() && !userSettingsChanged(paths_.root / "config")) {
         if (fl_choice("Chiudere ZOOM L-8 ADVANCED?", "Annulla", "Chiudi", nullptr) != 1) return;
     }
+    // Impostazioni modificate: Salva / Non salvare (sostituisce la conferma semplice).
+    if (!askSaveSettings("Chiudi ZOOM L-8 ADVANCED")) return;
     // Fl::run() termina quando non resta nessuna finestra aperta.
     while (Fl_Window* w = Fl::first_window()) w->hide();
 }
@@ -5732,7 +5763,10 @@ Fl_Group* MainWindow::buildRemote(int x, int y, int w, int h) {
             return;
         }
         std::string err;
-        if (saveConfig(self->paths_.userConfig, self->cfg_, err)) self->setStatus("Impostazioni del controllo remoto salvate");
+        if (saveConfig(self->paths_.userConfig, self->cfg_, err)) {
+            commitUserSettings(self->paths_.root / "config");
+            self->setStatus("Impostazioni del controllo remoto salvate");
+        }
         else self->setStatus("Errore nel salvataggio: " + err);
     }, this);
     yy += 44;

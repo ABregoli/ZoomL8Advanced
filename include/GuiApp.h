@@ -457,6 +457,7 @@ public:
     void startEngine();
     // Dopo un aggiornamento compilato: main() riavvia il programma alla chiusura.
     bool restartRequested() const { return restartRequested_; }
+    bool settingsDecided() const { return settingsDecided_; }
     // Ridimensionamento: a fine trascinamento le schermate vengono ricostruite
     // alla nuova misura (come all'avvio), conservando valori e stato.
     void resize(int x, int y, int w, int h) override;
@@ -480,9 +481,13 @@ private:
     Fl_Group* buildMixer(int x, int y, int w, int h);
     void rebuildMixerStrips();
     void publishMixer();
-    // Salva config/mixer.json se lo stato è cambiato dall'ultimo salvataggio.
-    // closing: errore con finestra di avviso (in chiusura la barra non si vede).
+    // Autosalvataggio dello stato del mixer in config/mixer.autosave.json se è
+    // cambiato (recupero dopo una chiusura forzata). mixer.json resta l'ultima
+    // versione salvata fino alla scelta "Salva" in chiusura.
     void saveMixerState(bool closing = true);
+    bool mixerChanged() const;          // stato diverso dall'ultimo salvato
+    // Chiede se salvare le impostazioni modificate. false = Annulla.
+    bool askSaveSettings(const char* title);
     Fl_Group* buildSpectrum(int x, int y, int w, int h);
     void rebuildSpectrumPanels();
     void applyAnalyzerControls();
@@ -663,7 +668,10 @@ private:
 
     // Schermata MIXER (Fase 3)
     MixerModel mixer_;
-    std::string savedMixerJson_;       // ultimo contenuto scritto in mixer.json
+    std::string savedMixerJson_;       // stato del mixer salvato (mixer.json)
+    bool mixerBaselineSet_ = false;    // savedMixerJson_ valido (canali pronti)
+    std::string autosavedMixerJson_;   // ultimo contenuto di mixer.autosave.json
+    bool settingsDecided_ = false;     // scelta Salva / Non salvare già fatta
     double mixerAutosaveSec_ = 0.0;    // tempo dall'ultimo controllo dell'autosalvataggio
     std::string pendingMixerJson_;     // stato salvato da applicare ai canali
     Fl_Scroll* mixerArea_ = nullptr;    // contiene le strisce (ricostruite)

@@ -180,6 +180,78 @@ static void testSanitize() {
     CHECK(big.audio.bufferFrames == zl8::kMaxBufferFrames);
 }
 
+static std::string readAll(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+static void testSettingsSession() {
+    const fs::path cfg = fs::temp_directory_path() / "zl8_test_sessione" / "config";
+    std::error_code ec;
+    fs::remove_all(cfg.parent_path(), ec);
+    fs::create_directories(cfg);
+    { std::ofstream(cfg / "user.json") << "A"; }
+    { std::ofstream(cfg / "mixer.json") << "M1"; }
+
+    // Avvio regolare: nessuna modifica.
+    CHECK(!zl8::settingsSessionInterrupted(cfg));
+    zl8::beginSettingsSession(cfg);
+    CHECK(zl8::settingsSessionInterrupted(cfg));
+    CHECK(!zl8::userSettingsChanged(cfg));
+
+    // Modifiche durante l'uso e chiusura con "Non salvare": si torna alle salvate.
+    { std::ofstream(cfg / "user.json") << "B"; }
+    CHECK(zl8::autosaveMixer(cfg, "M2"));
+    CHECK(zl8::userSettingsChanged(cfg));
+    zl8::revertSettings(cfg);
+    CHECK(readAll(cfg / "user.json") == "A");
+    CHECK(readAll(cfg / "mixer.json") == "M1");
+    CHECK(!fs::exists(cfg / "mixer.autosave.json"));
+    zl8::endSettingsSession(cfg);
+    CHECK(!zl8::settingsSessionInterrupted(cfg));
+
+    // "Salva": le modifiche diventano le salvate.
+    zl8::beginSettingsSession(cfg);
+    { std::ofstream(cfg / "user.json") << "C"; }
+    CHECK(zl8::commitSettings(cfg, "M3"));
+    CHECK(!zl8::userSettingsChanged(cfg));
+    CHECK(readAll(cfg / "mixer.json") == "M3");
+    { std::ofstream(cfg / "user.json") << "D"; }
+    zl8::revertSettings(cfg);
+    CHECK(readAll(cfg / "user.json") == "C");
+    zl8::endSettingsSession(cfg);
+
+    // Chiusura forzata: al riavvio le modifiche si possono recuperare...
+    zl8::beginSettingsSession(cfg);
+    { std::ofstream(cfg / "user.json") << "E"; }
+    CHECK(zl8::autosaveMixer(cfg, "M4"));
+    CHECK(zl8::settingsSessionInterrupted(cfg));
+    CHECK(zl8::interruptedSessionHasChanges(cfg));
+    CHECK(zl8::recoverSettings(cfg));
+    CHECK(readAll(cfg / "user.json") == "E");
+    CHECK(readAll(cfg / "mixer.json") == "M4");
+    CHECK(!zl8::interruptedSessionHasChanges(cfg));
+    zl8::beginSettingsSession(cfg);
+    // ...oppure scartare.
+    CHECK(zl8::autosaveMixer(cfg, "M5"));
+    CHECK(zl8::interruptedSessionHasChanges(cfg));
+    zl8::revertSettings(cfg);
+    CHECK(readAll(cfg / "mixer.json") == "M4");
+    CHECK(!zl8::interruptedSessionHasChanges(cfg));
+    zl8::endSettingsSession(cfg);
+
+    // user.json assente all'inizio: "Non salvare" lo elimina di nuovo.
+    fs::remove_all(cfg, ec);
+    fs::create_directories(cfg);
+    zl8::beginSettingsSession(cfg);
+    { std::ofstream(cfg / "user.json") << "F"; }
+    CHECK(zl8::userSettingsChanged(cfg));
+    zl8::revertSettings(cfg);
+    CHECK(!fs::exists(cfg / "user.json"));
+    zl8::endSettingsSession(cfg);
+    fs::remove_all(cfg.parent_path(), ec);
+}
+
 static void testFilesAndPaths() {
     const fs::path tmp = fs::temp_directory_path() / "zl8_test_paths";
     std::error_code ec;
@@ -2993,6 +3065,7 @@ int main(int argc, char** argv) {
     testVersioning();
     testSanitize();
     testFilesAndPaths();
+    testSettingsSession();
     testSpscRing();
     testDeviceRecognition();
     testLimiter();
