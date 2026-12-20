@@ -1,6 +1,6 @@
 # Piano di lavoro – ZOOM L-8 ADVANCED
 
-Aggiornato: 14 dicembre 2026 · Fase corrente: **3 completata** (2 e 3 da verificare sul mixer), prossima **4**
+Aggiornato: 20 dicembre 2026 · **Versione 1.0.0**: Fasi 1-10 completate, Fase 11 svolta in parte (vedi sotto). Storia delle versioni in [CHANGELOG.md](../CHANGELOG.md).
 
 ## 1. Cosa sappiamo dello Zoom L-8 via USB
 
@@ -479,9 +479,29 @@ CMake aggiornato, istruzioni, test e documentazione.
   software e monitor 3-4 tolti dalle uscite 1-4. I MIX A/B/C restano da
   regolare sui fader dello L-8.
 
-### Fase 11 – Test e ottimizzazione
-- Latenza, stabilità in sessioni lunghe, continuità audio, compatibilità
-  Windows/Linux, documentazione finale.
+- **Versioni 0.16-0.24** (16-20/12): MONITOR dentro MIXER, anti-Larsen più
+  robusto, EFFECTS per il violino elettrico, SPARTITO con direttore,
+  ACCORDATORE, SCHEDA SD, cartella dati globale e domanda di salvataggio alla
+  chiusura. Dettagli in [CHANGELOG.md](../CHANGELOG.md) e nel manuale delle procedure.
+
+### Fase 11 – Test e ottimizzazione (in parte, v1.0.0)
+Fatto:
+- Build Release su Linux (GCC 13, Ninja) senza avvisi; 6/6 test CTest,
+  1496 controlli funzionali.
+- Test funzionali ripetuti con AddressSanitizer e UndefinedBehaviorSanitizer
+  (errori di memoria e comportamento indefinito).
+- Build con Visual Studio 2022 confermata dall'utente; L-8 reale su Windows
+  (ASIO, 12 ingressi), controllo da telefono ed EFFECTS provati dall'utente.
+- Documentazione finale: README, manuale delle procedure, CHANGELOG.
+
+Da fare con il sistema reale (non si può fare senza lo L-8 e i musicisti):
+- misura della latenza andata/ritorno (SETTINGS > MISURA DI LATENZA) con il
+  buffer usato dal vivo, ASIO su Windows e ALSA/PipeWire su Linux;
+- sessione lunga (2-3 ore) con registrazione e basi, controllando cali audio
+  (xrun) e memoria;
+- anti-Larsen, ritorno CH7/CH8, spartito, accordatore e scheda SD con
+  strumenti e mixer veri;
+- prova delle versioni 0.20-0.24 compilate con Visual Studio.
 
 ## 4. Dipendenze (per fase)
 

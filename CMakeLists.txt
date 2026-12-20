@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.24.0
+    VERSION 1.0.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -422,7 +422,7 @@ endforeach()
 #   share/zoom-l8-advanced/config/default.json (copiato nei dati utente)
 #   share/applications/zoom-l8-advanced.desktop (menu delle applicazioni)
 # I dati dell'utente (user.json, Profiles, Setlists, Recordings) stanno in
-# ~/.local/share/ZoomL8Advanced. Su Windows si usa la cartella dell'eseguibile.
+# ~/.local/share/ZoomL8Advanced (Windows: %APPDATA%\ZoomL8Advanced, vedi globalDataDir).
 if(UNIX AND NOT APPLE)
     include(GNUInstallDirs)
     install(TARGETS ZoomL8Advanced zl8_diag RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT ZoomL8Advanced)

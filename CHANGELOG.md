@@ -1,0 +1,95 @@
+# Registro delle modifiche
+
+Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
+
+## 1.0.0 – 20/12/2026
+
+Prima versione completa. Nessuna funzione nuova rispetto alla 0.24.0:
+- numero di versione 1.0.0;
+- README con lo stato finale, l'elenco completo delle schermate e i limiti noti;
+- questo registro delle modifiche;
+- piano di lavoro aggiornato con lo stato di tutte le fasi, compresa la Fase 11;
+- controllo dei test con AddressSanitizer e UndefinedBehaviorSanitizer su Linux.
+
+## 0.24.0 – 20/12/2026
+- Alla chiusura, se il mixer o la configurazione sono cambiati, il programma
+  chiede **Salva / Non salvare / Annulla**. Con *Non salvare* al prossimo avvio
+  si riaprono le ultime impostazioni salvate.
+- Dopo una chiusura forzata, all'avvio si sceglie tra **Recupera le modifiche**
+  e **Ultime salvate**.
+
+## 0.23.0 – 20/12/2026
+- Impostazioni, profili, scalette e registrazioni nella cartella dati globale
+  dell'utente (`%APPDATA%\ZoomL8Advanced`, `~/.local/share/ZoomL8Advanced`):
+  aggiornamenti e ricompilazioni non le azzerano più. Migrazione automatica dai
+  dati accanto all'eseguibile; modalità portabile con il file `portable`.
+- Autosalvataggio dello stato del mixer ogni 3 secondi.
+
+## 0.22.0 – 20/12/2026
+- Schermata **SCHEDA SD**: elenco dei progetti registrati dallo L-8, copia sul
+  PC con ripresa, caricamento del MASTER come base o delle tracce come
+  multitraccia.
+
+## 0.21.1 – 20/12/2026
+- Corretto il clic perso sui pulsanti REC e PLAY (il timer della GUI lo annullava).
+
+## 0.21.0 – 20/12/2026
+- Schermata **ACCORDATORE**: cromatico e per strumenti a corde e traspositori,
+  La di riferimento da 415 a 466 Hz.
+
+## 0.20.0 – 20/12/2026
+- Schermata **SPARTITO**: lo spartito MusicXML segue i musicisti, si ferma e
+  rallenta con loro; direttore a schermo intero e pagina web per tablet e telefoni.
+
+## 0.19.0 – 20/12/2026
+- Preset di effetti personalizzati con nome e descrizione ("Miei preset").
+
+## 0.18.0 – 20/12/2026
+- Schermata **EFFECTS**: catena d'insert per ogni ingresso (compressore, corpo
+  acustico per violino elettrico, drive, tono, chorus, delay, riverbero) con
+  8 preset per violino.
+
+## 0.17.0 – 16/12/2026
+- Anti-Larsen: rilevamento anche sugli ingressi, avviso quando il fischio passa
+  solo dal mixer, nessuna confusione con le note tenute, bassi sotto 250 Hz.
+
+## 0.16.0 – 16/12/2026
+- MONITOR 1-4, matrice ed EQ di uscita riuniti nella schermata **MIXER**.
+
+## 0.15.0 – 16/12/2026
+- Pulsante **RITORNO CH7 / CH8**: le spie elaborate dal PC tornano sui canali 7 e 8 dello L-8.
+- Manuale delle procedure d'uso (`docs/MANUALE_PROCEDURE.md`) con immagini.
+
+## 0.14.0 – 16/12/2026
+- Grafica ridimensionabile: le schermate si ricostruiscono alla nuova misura
+  conservando lo stato; posizione e misura della finestra ricordate.
+
+## 0.13.0 – 15/12/2026
+- Aggiornamento automatico: scarica, ricompila e riavvia dal pulsante **Aggiorna**.
+- Linux: schermate costruite alla misura reale dello schermo, font Liberation.
+
+## 0.12.0 – 15/12/2026
+- Schermata **REMOTE**: controllo del mixer e delle spie dal telefono, con PIN e codice QR.
+
+## 0.11.0 – 15/12/2026
+- Etichette dei canali e schermata **STAGE** con la mappa del palco e il mini mixer.
+- Installazione su Linux (`packaging/linux/install.sh`).
+- Pannelli di SETTINGS e RECORDING disegnati con FLUID.
+- Il processo non resta più in background dopo la chiusura.
+
+## 0.10.x – 15/12/2026
+- Verifica degli aggiornamenti da GitHub, lettura dello spettro col mouse.
+- Chiusura con conferma, backup continuo delle registrazioni e recupero delle
+  sessioni interrotte; finestra con barra del titolo e ridimensionabile.
+
+## 0.1 – 0.10 – 14-15/12/2026 (Fasi 1-10 del piano)
+1. Struttura del progetto, CMake, FLTK, configurazione JSON, finestra principale.
+2. Motore audio (RtAudio), riconoscimento dello L-8, SETTINGS, `zl8_diag`.
+3. Mixer: fader, pan, mute, solo, Master; schermata MIXER.
+4. Analizzatori FFT e schermata SPECTRUM.
+5. Bus monitor, matrice di routing, EQ a 20 bande per uscita.
+6. Anti-Larsen assistito e automatico.
+7. Registrazione multitraccia WAV.
+8. Basi stereo e multitraccia, click.
+9. Profili per brano, scene, scalette.
+10. Schermata LIVE per il concerto.
