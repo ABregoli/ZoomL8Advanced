@@ -23,7 +23,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <type_traits>
 
 namespace zl8 {
@@ -356,9 +359,10 @@ void fxSettingsFromJson(const nlohmann::json& j, FxSettings& fx) {
     sanitizeFx(fx);
 }
 
-std::string fxPresetToJson(const FxSettings& fx, const std::string& name) {
+std::string fxPresetToJson(const FxSettings& fx, const std::string& name, const std::string& description) {
     nlohmann::json j = {{"format", "ZoomL8Advanced.Effects"}, {"version", 1}, {"name", name},
                         {"effects", fxSettingsToJson(fx)}};
+    if (!description.empty()) j["description"] = description;
     return j.dump(2) + "\n";
 }
 
@@ -380,6 +384,153 @@ bool fxPresetFromJson(std::string_view text, FxSettings& fx, std::string& error)
     FxSettings out;  // i campi assenti tornano ai valori predefiniti
     fxSettingsFromJson(*it, out);
     fx = out;
+    return true;
+}
+
+
+// --- Preset dell'utente ----------------------------------------------------------
+namespace {
+std::string trimmed(const std::string& s) {
+    const auto a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return {};
+    return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+}
+std::string lower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+bool readText(const std::filesystem::path& f, std::string& out) {
+    std::ifstream in(f, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    out = ss.str();
+    return true;
+}
+bool writeAtomic(const std::filesystem::path& file, const std::string& text, std::string& error) {
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    auto tmp = file;
+    tmp += ".tmp";
+    bool ok = false;
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.flush();
+        ok = static_cast<bool>(out);
+    }
+    if (ok) {
+        std::filesystem::rename(tmp, file, ec);
+        if (ec) {  // Windows: destinazione esistente bloccata o non sostituibile
+            std::filesystem::remove(file, ec);
+            ec.clear();
+            std::filesystem::rename(tmp, file, ec);
+        }
+    }
+    if (!ok || ec) {
+        std::filesystem::remove(tmp, ec);
+        error = "impossibile scrivere " + file.string();
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+std::string FxPresetStore::fileStem(const std::string& name) {
+    std::string out;
+    for (char c : trimmed(name)) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        out += (u < 0x80 && (std::isalnum(u) || c == '-' || c == '_' || c == ' ')) ? c : '_';
+    }
+    return out.empty() ? std::string("preset") : out;
+}
+
+std::vector<FxUserPreset> FxPresetStore::list() const {
+    std::vector<FxUserPreset> v;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() != ".json") continue;
+        std::string text, err;
+        FxUserPreset p;
+        if (!readText(it->path(), text) || !fxPresetFromJson(text, p.fx, err)) continue;
+        const auto j = nlohmann::json::parse(text, nullptr, false);
+        p.name = trimmed(j.value("name", std::string()));
+        if (p.name.empty()) p.name = it->path().stem().string();
+        p.description = j.value("description", std::string());
+        p.file = it->path();
+        v.push_back(std::move(p));
+    }
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return lower(a.name) < lower(b.name); });
+    return v;
+}
+
+std::optional<FxUserPreset> FxPresetStore::find(const std::string& name) const {
+    const auto key = lower(trimmed(name));
+    for (auto& p : list())
+        if (lower(p.name) == key) return p;
+    return std::nullopt;
+}
+
+bool FxPresetStore::save(const std::string& rawName, const std::string& description, const FxSettings& fx,
+                         bool overwrite, std::string& error) const {
+    const auto name = trimmed(rawName);
+    if (name.empty()) {
+        error = "il nome è vuoto";
+        return false;
+    }
+    std::filesystem::path file;
+    if (auto old = find(name)) {
+        if (!overwrite) {
+            error = "esiste già un preset \"" + old->name + "\"";
+            return false;
+        }
+        file = old->file;
+    } else {
+        // Nomi diversi con lo stesso nome di file (es. accenti): numero in coda.
+        const auto stem = fileStem(name);
+        file = dir_ / (stem + ".json");
+        std::error_code ec;
+        for (int k = 2; std::filesystem::exists(file, ec); ++k) file = dir_ / (stem + " " + std::to_string(k) + ".json");
+    }
+    return writeAtomic(file, fxPresetToJson(fx, name, trimmed(description)), error);
+}
+
+bool FxPresetStore::rename(const std::string& oldName, const std::string& rawNew, std::string& error) const {
+    const auto newName = trimmed(rawNew);
+    auto p = find(oldName);
+    if (!p) {
+        error = "preset \"" + oldName + "\" non trovato";
+        return false;
+    }
+    if (newName.empty()) {
+        error = "il nome è vuoto";
+        return false;
+    }
+    if (auto other = find(newName); other && other->file != p->file) {
+        error = "esiste già un preset \"" + other->name + "\"";
+        return false;
+    }
+    // Nuovo file con il nuovo nome, poi via il vecchio (se il nome del file cambia).
+    std::error_code ec;
+    auto file = dir_ / (fileStem(newName) + ".json");
+    if (file != p->file)
+        for (int k = 2; std::filesystem::exists(file, ec); ++k) file = dir_ / (fileStem(newName) + " " + std::to_string(k) + ".json");
+    if (!writeAtomic(file, fxPresetToJson(p->fx, newName, p->description), error)) return false;
+    if (file != p->file) std::filesystem::remove(p->file, ec);
+    return true;
+}
+
+bool FxPresetStore::remove(const std::string& name, std::string& error) const {
+    auto p = find(name);
+    if (!p) {
+        error = "preset \"" + name + "\" non trovato";
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::remove(p->file, ec) || ec) {
+        error = "impossibile eliminare " + p->file.string();
+        return false;
+    }
     return true;
 }
 

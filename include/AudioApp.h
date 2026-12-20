@@ -568,8 +568,37 @@ nlohmann::json fxSettingsToJson(const FxSettings& fx);
 // Campi assenti: si conserva il valore attuale.
 void fxSettingsFromJson(const nlohmann::json& j, FxSettings& fx);
 // Preset di una catena come file a sé.
-std::string fxPresetToJson(const FxSettings& fx, const std::string& name);
+std::string fxPresetToJson(const FxSettings& fx, const std::string& name, const std::string& description = {});
 bool fxPresetFromJson(std::string_view text, FxSettings& fx, std::string& error);
+
+// Preset personalizzati dell'utente (Profiles/Effetti/*.json): nome libero
+// (l'etichetta mostrata nel menu, anche con accenti), descrizione facoltativa.
+// Il nome del file è ricavato dal nome; il nome vero sta nel file.
+struct FxUserPreset {
+    std::string name;
+    std::string description;
+    FxSettings fx;
+    std::filesystem::path file;
+};
+class FxPresetStore {
+public:
+    explicit FxPresetStore(std::filesystem::path dir) : dir_(std::move(dir)) {}
+    const std::filesystem::path& dir() const { return dir_; }
+    // Preset validi in ordine alfabetico (senza distinzione maiuscole/minuscole).
+    std::vector<FxUserPreset> list() const;
+    // Preset con questo nome (maiuscole/minuscole ignorate), se esiste.
+    std::optional<FxUserPreset> find(const std::string& name) const;
+    // Crea o, con overwrite, sostituisce. Scrittura atomica (file temporaneo + rename).
+    bool save(const std::string& name, const std::string& description, const FxSettings& fx, bool overwrite,
+              std::string& error) const;
+    bool rename(const std::string& oldName, const std::string& newName, std::string& error) const;
+    bool remove(const std::string& name, std::string& error) const;
+    // Nome di file sicuro su Windows e Linux (solo ASCII).
+    static std::string fileStem(const std::string& name);
+
+private:
+    std::filesystem::path dir_;
+};
 
 // Preset pronti, pensati per il violino elettrico.
 struct FxPreset {

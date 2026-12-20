@@ -299,8 +299,9 @@ Solo filtri IIR e linee di ritardo: **latenza zero**. Parametri inseguiti in
 30 ms e accensioni con dissolvenza di 20 ms (niente click, anche al cambio
 di scena). Il segnale elaborato va al Master e ai monitor; meter di
 ingresso, SPECTRUM, anti-Larsen e registrazione restano sul segnale diretto.
-Otto preset pronti per il violino, preset dell'utente in
-`Profiles/Effetti/`; le catene sono salvate in `mixer.json`, nei profili e
+Otto preset pronti per il violino e preset personalizzati (menu **Miei
+preset**: nuovo con nome e descrizione propri, aggiorna, rinomina, elimina)
+in `Profiles/Effetti/`; le catene sono salvate in `mixer.json`, nei profili e
 nelle scene. Procedura: [manuale, punto 11](docs/MANUALE_PROCEDURE.md#11-dare-al-violino-elettrico-il-suono-di-uno-acustico-effects).
 
 ### Registrazione (RECORDING)
