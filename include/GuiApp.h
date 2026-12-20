@@ -480,7 +480,9 @@ private:
     Fl_Group* buildMixer(int x, int y, int w, int h);
     void rebuildMixerStrips();
     void publishMixer();
-    void saveMixerState();
+    // Salva config/mixer.json se lo stato è cambiato dall'ultimo salvataggio.
+    // closing: errore con finestra di avviso (in chiusura la barra non si vede).
+    void saveMixerState(bool closing = true);
     Fl_Group* buildSpectrum(int x, int y, int w, int h);
     void rebuildSpectrumPanels();
     void applyAnalyzerControls();
@@ -661,6 +663,8 @@ private:
 
     // Schermata MIXER (Fase 3)
     MixerModel mixer_;
+    std::string savedMixerJson_;       // ultimo contenuto scritto in mixer.json
+    double mixerAutosaveSec_ = 0.0;    // tempo dall'ultimo controllo dell'autosalvataggio
     std::string pendingMixerJson_;     // stato salvato da applicare ai canali
     Fl_Scroll* mixerArea_ = nullptr;    // contiene le strisce (ricostruite)
     struct StripUi {

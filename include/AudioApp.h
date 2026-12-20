@@ -182,9 +182,26 @@ struct AppPaths {
     std::filesystem::path recordings;
 };
 
-// Cerca config/default.json accanto all'eseguibile, poi nella cartella
-// corrente. Se non lo trova usa la cartella dell'eseguibile come radice.
+// Cartella globale dei dati dell'utente, indipendente da dove sta il programma:
+// Windows %APPDATA%\ZoomL8Advanced, Linux $XDG_DATA_HOME (o ~/.local/share)/
+// ZoomL8Advanced, macOS ~/Library/Application Support/ZoomL8Advanced.
+// La variabile ZL8_DATA_DIR la sostituisce. Vuota se non determinabile.
+std::filesystem::path globalDataDir();
+
+// Radice dei dati (config/, Profiles, Setlists, Recordings). Di norma la
+// cartella globale: al primo avvio vi copia le impostazioni trovate accanto
+// all'eseguibile (migrateUserData) e a ogni avvio vi aggiorna il modello
+// default.json. Con un file "portable" accanto all'eseguibile, o se la cartella
+// globale non è disponibile, resta la cartella del programma.
 std::filesystem::path findDataRoot(const std::filesystem::path& executablePath);
+std::filesystem::path findDataRoot(const std::filesystem::path& executablePath,
+                                   const std::filesystem::path& globalDir);
+
+// Copia in "to" le impostazioni di "from" (config/*.json tranne default.json,
+// Profiles, Setlists) e vi sposta Recordings. Solo se "to" non ha ancora né
+// user.json né mixer.json. Restituisce true se ha portato qualcosa.
+bool migrateUserData(const std::filesystem::path& from, const std::filesystem::path& to,
+                     std::vector<std::string>* log = nullptr);
 
 // Calcola i percorsi (relativi alla radice se non assoluti) e crea le
 // cartelle mancanti. Restituisce false se una cartella non può essere creata.

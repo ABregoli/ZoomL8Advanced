@@ -190,7 +190,49 @@ static void testFilesAndPaths() {
     def.audio.bufferFrames = 64;
     std::string err;
     CHECK(zl8::saveConfig(tmp / "config" / "default.json", def, err));
-    CHECK(zl8::findDataRoot(tmp / "ZoomL8Advanced") == tmp);
+    // Senza cartella globale (o in modalità portabile) la radice è quella del programma.
+    CHECK(zl8::findDataRoot(tmp / "ZoomL8Advanced", fs::path()) == tmp);
+    {
+        // Cartella globale: le impostazioni attuali vengono portate al primo avvio
+        // e non vengono più toccate dalle versioni successive.
+        const fs::path prog = tmp / "programma";
+        const fs::path glob = tmp / "globale";
+        fs::create_directories(prog / "config");
+        fs::create_directories(prog / "Profiles" / "Effetti");
+        fs::create_directories(prog / "Recordings" / "Sessione_1");
+        fs::copy_file(tmp / "config" / "default.json", prog / "config" / "default.json");
+        { std::ofstream(prog / "config" / "user.json") << "{\"vecchio\":1}"; }
+        { std::ofstream(prog / "config" / "mixer.json") << "{\"mixer\":1}"; }
+        { std::ofstream(prog / "config" / "chiusura.log") << "log"; }
+        { std::ofstream(prog / "Profiles" / "Effetti" / "mio.json") << "{}"; }
+        { std::ofstream(prog / "Recordings" / "Sessione_1" / "a.wav") << "x"; }
+        CHECK(zl8::findDataRoot(prog / "ZoomL8Advanced", glob) == glob);
+        CHECK(fs::exists(glob / "config" / "default.json"));
+        CHECK(fs::exists(glob / "config" / "user.json"));
+        CHECK(fs::exists(glob / "config" / "mixer.json"));
+        CHECK(!fs::exists(glob / "config" / "chiusura.log"));
+        CHECK(fs::exists(glob / "Profiles" / "Effetti" / "mio.json"));
+        CHECK(fs::exists(glob / "Recordings" / "Sessione_1" / "a.wav"));
+        CHECK(!fs::exists(prog / "Recordings" / "Sessione_1"));
+        CHECK(fs::exists(glob / "config" / "migrazione.log"));
+        // Nuova versione con impostazioni diverse accanto all'eseguibile:
+        // quelle globali restano, il modello default.json si aggiorna.
+        { std::ofstream(glob / "config" / "user.json") << "{\"nuovo\":1}"; }
+        { std::ofstream(prog / "config" / "user.json") << "{\"vecchio\":2}"; }
+        { std::ofstream(prog / "config" / "default.json") << "{\"modello\":2}"; }
+        CHECK(zl8::findDataRoot(prog / "ZoomL8Advanced", glob) == glob);
+        std::ifstream u(glob / "config" / "user.json");
+        std::string us((std::istreambuf_iterator<char>(u)), std::istreambuf_iterator<char>());
+        CHECK(us == "{\"nuovo\":1}");
+        std::ifstream d(glob / "config" / "default.json");
+        std::string ds((std::istreambuf_iterator<char>(d)), std::istreambuf_iterator<char>());
+        CHECK(ds == "{\"modello\":2}");
+        // Modalità portabile: file "portable" accanto all'eseguibile.
+        { std::ofstream(prog / "portable") << ""; }
+        CHECK(zl8::findDataRoot(prog / "ZoomL8Advanced", glob) == prog);
+        fs::remove(prog / "portable");
+        CHECK(!zl8::migrateUserData(prog, glob));  // già migrato: nessuna copia
+    }
 #ifndef _WIN32
     {
         // Programma installato: dati utente in $XDG_DATA_HOME/ZoomL8Advanced.
@@ -203,6 +245,7 @@ static void testFilesAndPaths() {
         setenv("XDG_DATA_HOME", (tmp / "xdg").c_str(), 1);
         const auto cwd = fs::current_path();
         fs::current_path(inst / "bin");  // la cartella corrente non deve contare
+        unsetenv("ZL8_DATA_DIR");
         const auto root = zl8::findDataRoot(inst / "bin" / "ZoomL8Advanced");
         fs::current_path(cwd);
         CHECK(root == tmp / "xdg" / "ZoomL8Advanced");

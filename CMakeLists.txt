@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.22.0
+    VERSION 0.23.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -387,6 +387,9 @@ if(ZL8_BUILD_TESTS)
     add_test(NAME app_rejects_demo_and_hardware
              COMMAND ZoomL8Advanced --demo --hardware --check)
     set_tests_properties(app_rejects_demo_and_hardware PROPERTIES WILL_FAIL TRUE)
+    # I test del programma non devono toccare la cartella globale dell'utente.
+    set_tests_properties(app_check_demo app_reports_stray_argument app_rejects_demo_and_hardware
+                         PROPERTIES ENVIRONMENT "ZL8_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_dati_utente")
     add_test(NAME default_config_valid
              COMMAND zl8_tests --check-config ${CMAKE_CURRENT_SOURCE_DIR}/config/default.json)
 endif()

@@ -371,6 +371,7 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
         std::ostringstream ss;
         ss << in.rdbuf();
         pendingMixerJson_ = ss.str();
+        savedMixerJson_ = pendingMixerJson_;
     }
     Fl::add_timeout(kTimerSec, timerCb, this);
     // Pulsante X della finestra (e Alt+F4): chiusura con conferma. La riduzione a
@@ -384,6 +385,10 @@ MainWindow::~MainWindow() {
     Fl::remove_timeout(timerCb, this);
     Fl::remove_timeout(relayoutCb, this);
     saveWindowGeometry(paths_.root / "config" / "finestra.json", normalGeom_);
+    // Stato del mixer subito, prima delle attese: se un driver o un thread si
+    // blocca e la chiusura viene forzata, le impostazioni sono già su disco.
+    setShutdownStage("finestra: salvataggio dello stato del mixer");
+    saveMixerState();
     setShutdownStage("finestra: arresto del controllo remoto");
     remote_.stop();  // nessun comando dal telefono durante la chiusura
     setShutdownStage("finestra: attesa della verifica aggiornamenti / git pull");
@@ -528,8 +533,13 @@ void MainWindow::relayout() {
     redraw();
 }
 
-void MainWindow::saveMixerState() {
+void MainWindow::saveMixerState(bool closing) {
     if (mixer_.size() == 0) return;
+    // Stato salvato non ancora applicato (dispositivo non pronto): mixer.json
+    // non va sostituito con i valori iniziali.
+    if (!pendingMixerJson_.empty()) return;
+    std::string json = mixer_.toJson();
+    if (json == savedMixerJson_) return;
     const auto file = paths_.root / "config" / "mixer.json";
     const auto tmp = paths_.root / "config" / "mixer.json.tmp";
     bool written = false;
@@ -537,7 +547,7 @@ void MainWindow::saveMixerState() {
         std::error_code dirEc;
         std::filesystem::create_directories(file.parent_path(), dirEc);
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << mixer_.toJson();
+        out << json;
         out.flush();
         written = static_cast<bool>(out);
     }
@@ -545,11 +555,18 @@ void MainWindow::saveMixerState() {
     // (rename atomico); altrimenti resta intatto e il temporaneo si elimina.
     std::error_code ec;
     if (written) std::filesystem::rename(tmp, file, ec);
+    if (written && ec && std::filesystem::exists(file)) {
+        // File system che non sostituiscono con rename: si rimuove e si riprova.
+        std::error_code rmEc;
+        if (std::filesystem::remove(file, rmEc)) std::filesystem::rename(tmp, file, ec);
+    }
     if (!written || ec) {
         std::filesystem::remove(tmp, ec);
-        // Siamo in chiusura: la barra di stato non si vedrebbe più.
-        fl_alert("Impossibile salvare lo stato del mixer in %s", file.string().c_str());
+        if (closing) fl_alert("Impossibile salvare lo stato del mixer in %s", file.string().c_str());
+        else setStatus("Stato del mixer non salvato in " + file.string());
+        return;
     }
+    savedMixerJson_ = std::move(json);
 }
 
 Fl_Group* MainWindow::buildScreen(Screen s, int x, int y, int w, int h) {
@@ -1146,6 +1163,13 @@ void MainWindow::timerCb(void* self) {
 
 void MainWindow::onTimer() {
     syncChannelLists();
+    // Autosalvataggio dello stato del mixer: ogni modifica è su disco entro
+    // pochi secondi, anche se il programma viene chiuso male o aggiornato.
+    mixerAutosaveSec_ += kTimerSec;
+    if (mixerAutosaveSec_ >= 3.0) {
+        mixerAutosaveSec_ = 0.0;
+        saveMixerState(false);
+    }
     const float dt = static_cast<float>(kTimerSec);
     // STAGE: livello per striscia dalla stessa lettura (la lettura azzera il picco).
     if (stLevel_.size() != mixer_.stripCount()) {
@@ -2998,7 +3022,7 @@ void MainWindow::startRecording() {
     }
     // Configurazione e preset correnti salvati con la sessione.
     std::string warn;
-    saveMixerState();
+    saveMixerState(false);
     copyIfExists(paths_.userConfig, dir / "Configurazione" / "user.json", warn);
     copyIfExists(paths_.root / "config" / "mixer.json", dir / "Configurazione" / "mixer.json", warn);
     {

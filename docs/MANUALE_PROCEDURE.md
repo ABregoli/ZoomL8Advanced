@@ -228,6 +228,10 @@ aperte e mostra cosa ha recuperato (si perdono al massimo gli ultimi
    **Riavvia ora / Più tardi**. Con una registrazione in corso il riavvio
    viene rimandato.
 3. In caso di errore leggi `config/aggiornamento.log`.
+4. Le impostazioni non si perdono: stanno nella cartella dati globale
+   (Windows `%APPDATA%\ZoomL8Advanced`, Linux `~/.local/share/ZoomL8Advanced`),
+   fuori dalla cartella del programma. I file `config/...` citati in questo
+   manuale sono lì.
 
 ![Riquadro AGGIORNAMENTI in SETTINGS](img/aggiornamenti.png)
 
