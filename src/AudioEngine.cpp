@@ -207,6 +207,7 @@ struct AudioEngine::Impl {
     DemoSource demoSource;
     OutputLimiter limiter;
     SpectrumAnalyzer analyzer;   // Fase 4
+    ScoreFollower follower;      // spartito che segue l'esecuzione
 
     std::array<AtomicMeter, kMaxChannels> inMeters;
     std::array<AtomicMeter, kMaxChannels> outMeters;
@@ -389,6 +390,7 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.rampPos = 0;
     m.demoSource.prepare(sampleRate, nIn);
     m.analyzer.prepare(sampleRate, nIn);
+    m.follower.prepare(sampleRate);
     m.limiter.prepare(sampleRate);
     m.rmsCoef = static_cast<float>(std::exp(-1.0 / (kRmsWindowSec * sampleRate)));
     for (auto& mt : m.inMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
@@ -436,6 +438,10 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
         if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
         m.analyzer.push(c, x, frames); // copia in coda lock-free (solo se attivo)
+    }
+    {
+        const int fc = m.follower.inputChannel();
+        if (fc >= 0 && static_cast<unsigned>(fc) < nIn) m.follower.push(in + static_cast<size_t>(fc) * frames, frames);
     }
 
     // 1b. Canali virtuali (Fase 8): base stereo, multitraccia, click.
@@ -687,6 +693,9 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         }
     }
 
+    // 2b'. Spartito che segue il Master del software.
+    if (m.follower.inputChannel() == kFollowInputMaster) m.follower.push(mL, frames);
+
     // 2c. Registrazione: stessi buffer, nello stesso callback (tracce allineate).
     if (m.recorder.active()) {
         RecordTaps taps;
@@ -837,6 +846,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
         return false;
     }
     m.analyzer.startThread(); // solo dopo la validazione: un avvio rifiutato non lo lascia attivo
+    m.follower.startThread();
 
     if (settings.demoMode || settings.api == "demo") {
         m.demo = true;
@@ -882,6 +892,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
         m.setMessage(error);
         m.rt.reset();
         m.analyzer.stopThread(); // nessun thread di analisi se il motore non parte
+        m.follower.stopThread();
         // Nessuno stream: niente canali, così una misura di latenza viene rifiutata.
         nIn_ = 0;
         nOut_ = 0;
@@ -1089,6 +1100,7 @@ void AudioEngine::stop() {
     if (m.demoThread.joinable()) m.demoThread.join();
     setShutdownStage("motore: arresto degli analizzatori");
     m.analyzer.stopThread();
+    m.follower.stopThread();
     setShutdownStage("motore: chiusura della registrazione");
     if (m.recorder.active()) m.recorder.stop();
 
@@ -1220,6 +1232,7 @@ void AudioEngine::setActiveSlot(int slot, float fadeSec) {
     impl_->activeSlot.store(slot & 1, std::memory_order_release);
 }
 ClickGenerator& AudioEngine::click() { return impl_->click; }
+ScoreFollower& AudioEngine::follower() { return impl_->follower; }
 
 SpectrumAnalyzer& AudioEngine::analyzer() { return impl_->analyzer; }
 

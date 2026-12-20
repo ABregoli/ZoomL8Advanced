@@ -88,6 +88,7 @@ constexpr ScreenInfo kScreens[] = {
     {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor e anti-Larsen (Fase 6)."},
     {"EFFECTS", 13, "Effetti d'insert per ingresso: cassa armonica, drive, tono, chorus, delay, riverbero."},
     {"BACKING TRACK", 8, "Base stereo, multitraccia sincronizzata, loop e click."},
+    {"SPARTITO", 14, "Spartito MusicXML che segue i musicisti: battuta, movimento e gesto del direttore."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sincronizzata, con sessioni."},
     {"SONG PROFILES", 9, "Profili per brano: salvataggio e richiamo di tutte le impostazioni."},
     {"SCENES", 9, "Scene all'interno di ogni brano (intro, strofa, ritornello...)."},
@@ -347,6 +348,7 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
     status_->color(fl_rgb_color(20, 20, 22));
     status_->labelsize(13);
     status_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    if (!statusText_.empty()) status_->label(statusText_.c_str());
 
     end();
     resizable(tabs_);
@@ -425,6 +427,7 @@ void MainWindow::buildScreens(int W, int ch) {
                       : sc == Screen::Effects   ? buildEffects(0, cy, W, ch)
                       : sc == Screen::Recording ? buildRecording(0, cy, W, ch)
                       : sc == Screen::BackingTrack ? buildBacking(0, cy, W, ch)
+                      : sc == Screen::Score     ? buildScore(0, cy, W, ch)
                       : sc == Screen::SongProfiles ? buildProfiles(0, cy, W, ch)
                       : sc == Screen::Scenes    ? buildScenes(0, cy, W, ch)
                       : sc == Screen::Setlist   ? buildSetlist(0, cy, W, ch)
@@ -1189,6 +1192,7 @@ void MainWindow::onTimer() {
         masterMeter_->redraw();
     }
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Spectrum)]) updateSpectrum();
+    updateScore();
     // Una lettura per bus (la lettura azzera il picco): MONITOR e LIVE insieme.
     for (unsigned b = 0; b < kMonitorBuses && monMeter_; ++b)
         for (unsigned side = 0; side < 2; ++side) {
@@ -2286,6 +2290,7 @@ void MainWindow::showScreen(Screen s) {
 void MainWindow::setStatus(const std::string& text) {
     statusHoldUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
     statusText_ = "  " + text;
+    if (!status_) return;  // schermate in costruzione: il testo appare con la barra di stato
     status_->label(statusText_.c_str());
     status_->redraw();
 }
@@ -3608,6 +3613,7 @@ SongProfile MainWindow::captureProfile() const {
     p.antiLarsen = cfg_.antiLarsen;
     p.recording = cfg_.recording;
     p.click = cfg_.click;
+    p.score = scoreSetup_;
     for (unsigned k = 0; k < 2; ++k) {
         const BackingPlayer* pl = bt_[k].player;
         PlayerSetup& ps = k == 0 ? p.backing : p.multitrack;
@@ -3768,6 +3774,16 @@ void MainWindow::applyProfile(const SongProfile& p) {
     applySettingsFromConfig();
     btAutoName_ = {};  // i nomi delle tracce sono quelli salvati nel profilo
     applyMixerState(p.mixerJson);
+    // Spartito del brano (o nessuno).
+    scoreSetup_ = p.score;
+    if (p.score.file.empty()) clearScore();
+    else if (!loadScoreFile(p.score.file, true)) {
+        clearScore();
+        warn += (warn.empty() ? "" : ", ") + p.score.file.filename().string() + " non letto";
+    }
+    scoreSetup_.follow = p.score.follow;
+    refreshScorePanel();
+    readScoreControls();
 
     cur_ = p;
     haveProfile_ = true;
@@ -5968,6 +5984,352 @@ std::string MainWindow::remoteStateJson() const {
                       {"player", trim(lt[3])},
                       {"rec", recording_ ? trim(lt[5]) : std::string()},
                       {"playing", playing}}}};
+    return j.dump();
+}
+
+// ---------------------------------------------------------------------------
+// SPARTITO: spartito che segue l'esecuzione e direttore per i musicisti
+// ---------------------------------------------------------------------------
+namespace {
+const char* const kFollowModes[] = {"Ascolto dei musicisti", "Base (BACKING TRACK)", "Libero (tempo scritto)"};
+
+Fl_Value_Input* scoreNumber(int x, int y, int w, const char* label, double lo, double hi, double step, const char* tip) {
+    auto* v = new Fl_Value_Input(x, y, w, 28, label);
+    v->bounds(lo, hi);
+    v->step(step);
+    v->tooltip(tip);
+    v->when(FL_WHEN_RELEASE | FL_WHEN_ENTER_KEY);
+    return v;
+}
+} // namespace
+
+Fl_Group* MainWindow::buildScore(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Score)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    const int lx = x + 20, lw = std::clamp(w * 36 / 100, 380, 460);
+    int yy = y + 12;
+    auto cb = [](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readScoreControls(); };
+
+    sectionTitle(lx, yy, lw, "SPARTITO (MusicXML)");
+    yy += 28;
+    auto* open = new Fl_Button(lx, yy, 110, 30, "Apri...");
+    open->tooltip("Spartito MusicXML: .musicxml, .xml o .mxl (da MuseScore: File > Esporta > MusicXML)");
+    open->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->openScoreFile(); }, this);
+    auto* close = new Fl_Button(lx + 118, yy, 90, 30, "Chiudi");
+    close->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->scoreSetup_.file.clear();
+        self->clearScore();
+        self->refreshScorePanel();
+        self->saveScoreSetup();
+    }, this);
+    auto* full = new Fl_Button(lx + 216, yy, lw - 216, 30, "Direttore a schermo intero");
+    full->tooltip("Finestra con solo il direttore: spostala sul secondo schermo per i musicisti (doppio clic = schermo intero)");
+    full->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->showConductorWindow(); }, this);
+    yy += 36;
+    scFile_ = new Fl_Box(lx, yy, lw, 22);
+    scFile_->labelfont(FL_HELVETICA_BOLD);
+    scFile_->labelsize(14);
+    scFile_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+    yy += 22;
+    scInfo_ = new Fl_Box(lx, yy, lw, 38);
+    scInfo_->labelsize(12);
+    scInfo_->labelcolor(fl_rgb_color(185, 185, 185));
+    scInfo_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+    yy += 42;
+
+    sectionTitle(lx, yy, lw, "COSA SEGUIRE");
+    yy += 28;
+    const int fx = lx + 100, fw = lw - 100;
+    scPart_ = new Fl_Choice(fx, yy, fw, 28, "Parte");
+    scPart_->tooltip("Le note da riconoscere: la parte di chi viene ascoltato, o tutte se ascolti l'insieme");
+    scPart_->callback(cb, this);
+    yy += 32;
+    scMode_ = new Fl_Choice(fx, yy, fw, 28, "Segue");
+    for (const char* m : kFollowModes) scMode_->add(m);
+    scMode_->tooltip("Ascolto: rallenta e si ferma con i musicisti. Base: segue la base musicale. "
+                     "Libero: va da solo al tempo scritto (prove del display)");
+    scMode_->callback(cb, this);
+    yy += 32;
+    scInput_ = new Fl_Choice(fx, yy, fw, 28, "Ascolta");
+    scInput_->tooltip("Ingresso del mixer da ascoltare (es. il violino), o il Master per l'insieme");
+    scInput_->callback(cb, this);
+    yy += 32;
+    scGate_ = scoreNumber(fx, yy, 70, "Silenzio dB", -90, -10, 1,
+                          "Sotto questo livello i musicisti tacciono (guarda il livello ascoltato qui a destra)");
+    scGate_->callback(cb, this);
+    scLevel_ = new Fl_Box(fx + 76, yy, fw - 76, 28);
+    scLevel_->labelsize(12);
+    scLevel_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    yy += 32;
+    scStop_ = scoreNumber(fx, yy, 70, "Fermo dopo s", 0.2, 5, 0.1,
+                          "Silenzio dove lo spartito ha note per questo tempo = i musicisti si sono fermati");
+    scStop_->callback(cb, this);
+    scTempo_ = scoreNumber(fx + fw - 70, yy, 70, "Libero %", 25, 300, 1, "Libero: tempo in percentuale di quello scritto");
+    scTempo_->callback(cb, this);
+    yy += 32;
+    scOffset_ = scoreNumber(fx, yy, 70, "Base: inizio", 0, 600, 0.01,
+                            "Base: secondo della base in cui cade il primo movimento della battuta 1");
+    scOffset_->callback(cb, this);
+    yy += 38;
+
+    sectionTitle(lx, yy, lw, "COMANDI");
+    yy += 28;
+    scStart_ = new Fl_Button(lx, yy, 120, 34, "AVVIA");
+    scStart_->labelfont(FL_HELVETICA_BOLD);
+    scStart_->tooltip("Ascolto: aspetta il primo suono e parte con i musicisti");
+    scStart_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        auto& f = self->engine_.follower();
+        if (f.running()) f.stop();
+        else f.start();
+    }, this);
+    auto* home = new Fl_Button(lx + 128, yy, 130, 34, "Dall'inizio");
+    home->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->engine_.follower().locate(0); }, this);
+    yy += 40;
+    scGoto_ = new Fl_Input(fx, yy, 70, 28, "Battuta");
+    scGoto_->tooltip("Numero della battuta da cui ripartire (anche clic sul rullo dello spartito)");
+    scGoto_->when(FL_WHEN_ENTER_KEY_ALWAYS);
+    scGoto_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->scoreGotoMeasure(); }, this);
+    auto* go = new Fl_Button(fx + 76, yy, 60, 28, "Vai");
+    go->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->scoreGotoMeasure(); }, this);
+    yy += 36;
+    auto* help = new Fl_Box(lx, yy, lw, std::max(1, y + h - yy - 8),
+                            "Ascolto: avvia e suona. La posizione segue le note che arrivano dall'ingresso scelto, "
+                            "rallenta e accelera con i musicisti; se smettono dove lo spartito ha note torna al punto "
+                            "in cui si sono fermati e aspetta. Le pause scritte vengono contate. "
+                            "I musicisti vedono il direttore dalla finestra a schermo intero o da un tablet: "
+                            "indirizzo del controllo remoto + /direttore (schermata REMOTE).");
+    help->labelsize(12);
+    help->labelcolor(fl_rgb_color(160, 160, 160));
+    help->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+
+    // Destra: direttore e rullo dello spartito.
+    const int rx = lx + lw + 24, rw = x + w - rx - 16;
+    const int rollH = std::clamp(h / 4, 110, 220);
+    scConductor_ = new ConductorView(rx, y + 12, rw, h - rollH - 32);
+    scRoll_ = new ScoreRollView(rx, y + h - rollH - 12, rw, rollH);
+    scRoll_->onLocate = [this](double pos) { engine_.follower().locate(pos); };
+    g->end();
+
+    if (!rebuilding_) {
+        // Ultimo spartito aperto (senza profilo di brano).
+        std::ifstream in{paths_.root / "config" / "spartito.json", std::ios::binary};
+        if (in) {
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            ScoreSetup sc;
+            if (scoreSetupFromJson(ss.str(), paths_.root / "config", sc)) {
+                scoreSetup_ = sc;
+                if (!sc.file.empty() && !loadScoreFile(sc.file, true)) clearScore();
+                scoreSetup_.follow = sc.follow;
+            }
+        }
+        engine_.follower().setSettings(scoreSetup_.follow);
+    }
+    refreshScorePanel();
+    return g;
+}
+
+void MainWindow::refreshScorePanel() {
+    if (!scPart_) return;
+    const auto& f = scoreSetup_.follow;
+    scPart_->clear();
+    scPart_->add("Tutte le parti");
+    int partSel = 0;
+    if (score_)
+        for (size_t i = 0; i < score_->parts.size() && i < 64; ++i) {
+            scPart_->add(menuText(std::to_string(i + 1) + ". " + score_->parts[i].name).c_str());
+            if (f.partMask == (uint64_t{1} << i)) partSel = static_cast<int>(i) + 1;
+        }
+    scPart_->value(partSel);
+    scMode_->value(static_cast<int>(f.mode));
+    const unsigned nIn = std::max(12u, engine_.inputChannels());
+    scInput_->clear();
+    scInput_->add("MASTER (insieme, dal mixer)");
+    for (unsigned c = 0; c < nIn; ++c) {
+        std::string name = c < engine_.inputChannels() ? engine_.inputChannelName(c) : "Ingresso " + std::to_string(c + 1);
+        if (c < mixer_.size() && !mixer_.strip(c).label.empty()) name += "  -  " + mixer_.strip(c).label;
+        scInput_->add(menuText(name).c_str());
+    }
+    scInput_->value(f.input == kFollowInputMaster ? 0 : std::clamp(f.input + 1, 1, static_cast<int>(nIn)));
+    scGate_->value(f.gateDb);
+    scStop_->value(f.stopSec);
+    scOffset_->value(f.backingOffsetSec);
+    scTempo_->value(std::round(f.freeTempo * 100.0));
+    const bool audio = f.mode == FollowMode::Audio;
+    audio ? scInput_->activate() : scInput_->deactivate();
+    audio ? scGate_->activate() : scGate_->deactivate();
+    audio ? scStop_->activate() : scStop_->deactivate();
+    f.mode == FollowMode::Backing ? scOffset_->activate() : scOffset_->deactivate();
+    f.mode == FollowMode::Free ? scTempo_->activate() : scTempo_->deactivate();
+    if (score_) {
+        scFileText_ = scoreSetup_.file.filename().string();
+        const double bpm = score_->tempos.empty() ? 120 : score_->tempos.front().bpm;
+        scInfoText_ = (score_->title.empty() ? std::string("(senza titolo)") : score_->title) +
+                      (score_->composer.empty() ? "" : " - " + score_->composer) + "\n" +
+                      std::to_string(score_->parts.size()) + (score_->parts.size() == 1 ? " parte, " : " parti, ") +
+                      std::to_string(score_->sourceMeasures) + " battute" +
+                      (static_cast<int>(score_->measures.size()) != score_->sourceMeasures
+                           ? " (" + std::to_string(score_->measures.size()) + " con i ritornelli)"
+                           : std::string()) +
+                      ", tempo " + std::to_string(static_cast<int>(std::lround(bpm))) + ", " +
+                      std::to_string(static_cast<int>(score_->secondsAt(score_->length()) / 60.0)) + "'" +
+                      std::to_string(static_cast<int>(std::fmod(score_->secondsAt(score_->length()), 60.0))) + "\"";
+    } else {
+        scFileText_ = scoreSetup_.file.empty() ? "Nessuno spartito" : scoreSetup_.file.filename().string() + " (non letto)";
+        scInfoText_ = "Esporta lo spartito in MusicXML da MuseScore, Finale, Sibelius o Dorico.";
+    }
+    scFile_->label(scFileText_.c_str());
+    scInfo_->label(scInfoText_.c_str());
+    scRoll_->setScore(score_, f.partMask);
+    if (scGoto_->parent()) scGoto_->parent()->redraw();
+}
+
+void MainWindow::readScoreControls() {
+    if (!scPart_) return;
+    auto& f = scoreSetup_.follow;
+    const int part = scPart_->value();
+    f.partMask = part <= 0 ? 0 : uint64_t{1} << (part - 1);
+    f.mode = static_cast<FollowMode>(std::clamp(scMode_->value(), 0, 2));
+    const int in = scInput_->value();
+    f.input = in <= 0 ? kFollowInputMaster : in - 1;
+    f.gateDb = static_cast<float>(std::clamp(scGate_->value(), -90.0, -10.0));
+    f.stopSec = static_cast<float>(std::clamp(scStop_->value(), 0.2, 5.0));
+    f.backingOffsetSec = std::clamp(scOffset_->value(), 0.0, 600.0);
+    f.freeTempo = static_cast<float>(std::clamp(scTempo_->value(), 25.0, 300.0) / 100.0);
+    engine_.follower().setSettings(f);
+    refreshScorePanel();
+    saveScoreSetup();
+}
+
+void MainWindow::saveScoreSetup() {
+    // Senza profilo di brano lo spartito si riapre all'avvio; con il profilo
+    // viaggia nel profilo (salvataggio del brano).
+    std::ofstream out{paths_.root / "config" / "spartito.json", std::ios::binary | std::ios::trunc};
+    if (out) out << scoreSetupToJson(scoreSetup_, paths_.root / "config");
+}
+
+void MainWindow::openScoreFile() {
+    Fl_Native_File_Chooser fc;
+    fc.title("Spartito MusicXML");
+    fc.type(Fl_Native_File_Chooser::BROWSE_FILE);
+    fc.filter("MusicXML\t*.{musicxml,xml,mxl,MUSICXML,XML,MXL}");
+    if (!scoreSetup_.file.empty()) fc.directory(scoreSetup_.file.parent_path().string().c_str());
+    if (fc.show() != 0 || !fc.filename() || !*fc.filename()) return;
+    if (loadScoreFile(std::filesystem::path(fc.filename()), false)) {
+        scoreSetup_.follow.partMask = 0;  // nuovo spartito: tutte le parti, poi si sceglie
+        engine_.follower().setSettings(scoreSetup_.follow);
+        refreshScorePanel();
+        saveScoreSetup();
+    }
+}
+
+bool MainWindow::loadScoreFile(const std::filesystem::path& file, bool quiet) {
+    auto sc = std::make_shared<Score>();
+    std::string err;
+    std::vector<std::string> warnings;
+    if (!loadScore(file, *sc, err, &warnings)) {
+        if (!quiet) fl_alert("Spartito non letto:\n%s", err.c_str());
+        setStatus("Spartito non letto: " + err);
+        return false;
+    }
+    score_ = sc;
+    scoreSetup_.file = file;
+    engine_.follower().setScore(score_);
+    engine_.follower().setSettings(scoreSetup_.follow);
+    std::string msg = "Spartito: " + (sc->title.empty() ? file.filename().string() : sc->title);
+    for (const auto& w : warnings) msg += "  | " + w;
+    setStatus(msg);
+    refreshScorePanel();
+    return true;
+}
+
+void MainWindow::clearScore() {
+    score_.reset();
+    engine_.follower().setScore(nullptr);
+    refreshScorePanel();
+}
+
+void MainWindow::scoreGotoMeasure() {
+    if (!score_ || !scGoto_) return;
+    const std::string n = scGoto_->value();
+    const int m = score_->findMeasure(n);
+    if (m < 0) {
+        setStatus("Battuta " + n + " non trovata nello spartito");
+        return;
+    }
+    engine_.follower().locate(score_->measures[static_cast<size_t>(m)].start);
+    setStatus("Si riparte dalla battuta " + n);
+}
+
+void MainWindow::showConductorWindow() {
+    if (!condWin_) {
+        condWin_ = new Fl_Double_Window(900, 600, "ZOOM L-8 ADVANCED - Direttore");
+        condWinView_ = new ConductorView(0, 0, 900, 600);
+        condWin_->resizable(condWinView_);
+        condWin_->end();
+        condWin_->size_range(320, 240);
+        condWinView_->fullscreenOnDoubleClick = true;
+        condWin_->callback([](Fl_Widget* w, void*) { w->hide(); });
+    }
+    condWin_->show();
+}
+
+void MainWindow::updateScore() {
+    auto& f = engine_.follower();
+    if (scoreSetup_.follow.mode == FollowMode::Backing) {
+        const auto& pl = engine_.backing().state() != BackingPlayer::State::Empty ? engine_.backing() : engine_.multitrack();
+        f.setBackingClock(pl.position(), pl.state() == BackingPlayer::State::Playing);
+    }
+    const bool tab = tabs_->value() == screens_[static_cast<size_t>(Screen::Score)];
+    const bool win = condWin_ && condWin_->shown();
+    if (!tab && !win && !remote_.running()) return;
+    const auto s = f.state();
+    if (tab) {
+        scConductor_->setState(s);
+        scRoll_->setPosition(s.pos, s.status == FollowStatus::Following);
+        const bool run = f.running();
+        if (std::string(scStart_->label()) != (run ? "FERMA" : "AVVIA")) {
+            scStart_->label(run ? "FERMA" : "AVVIA");
+            scStart_->redraw();
+        }
+        char buf[64];
+        if (scoreSetup_.follow.mode == FollowMode::Audio)
+            std::snprintf(buf, sizeof buf, "ascolto %.0f dB%s", std::max(-99.0f, s.levelDb),
+                          s.levelDb > scoreSetup_.follow.gateDb ? "  (suono)" : "  (silenzio)");
+        else
+            buf[0] = 0;
+        if (scLevelText_ != buf) {
+            scLevelText_ = buf;
+            scLevel_->label(scLevelText_.c_str());
+            scLevel_->labelcolor(s.levelDb > scoreSetup_.follow.gateDb ? fl_rgb_color(90, 210, 110) : fl_rgb_color(170, 170, 175));
+            scLevel_->redraw();
+        }
+    }
+    if (win) condWinView_->setState(s);
+    if (remote_.running()) remote_.publishScore(scoreStateJson(s));
+}
+
+std::string MainWindow::scoreStateJson(const FollowState& s) const {
+    using nlohmann::json;
+    auto r3 = [](double v) { return std::round(v * 1000.0) / 1000.0; };
+    const json j = {{"status", followStatusName(s.status)},
+                    {"following", s.status == FollowStatus::Following},
+                    {"title", score_ ? score_->title : std::string()},
+                    {"measure", s.measureNumber},
+                    {"beat", s.beat},
+                    {"beats", s.beatsInMeasure},
+                    {"phase", r3(s.beatPhase)},
+                    {"beatSec", r3(s.beatSec)},
+                    {"bpm", std::round(s.bpm / std::max(1e-9, s.beatUnit))},
+                    {"scoreBpm", std::round(s.scoreBpm / std::max(1e-9, s.beatUnit))},
+                    {"ratio", r3(s.tempoRatio)},
+                    {"rehearsal", s.rehearsal},
+                    {"next", s.nextMark},
+                    {"nextBeats", std::ceil(s.nextMarkBeats)},
+                    {"pos", r3(s.pos)}};
     return j.dump();
 }
 

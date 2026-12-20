@@ -232,6 +232,7 @@ struct RemoteServer::Impl {
     mutable std::mutex mutex;  // protegge tutto ciò che segue
     std::string pin;
     std::string state = "{}";
+    std::string score = R"({"status":"NESSUNO SPARTITO"})";
     std::deque<RemoteCommand> queue;
     struct Peer {
         Clock::time_point lastSeen{};
@@ -304,6 +305,19 @@ bool RemoteServer::start(const std::string& host, unsigned port, const std::stri
         const auto page = remotePageHtml();
         res.set_header("Cache-Control", "no-store");
         res.set_content(std::string(page), "text/html; charset=utf-8");
+    });
+    // Direttore per i musicisti: sola lettura, senza PIN (nessun comando).
+    svr.Get("/direttore", [](const httplib::Request&, httplib::Response& res) {
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(std::string(conductorPageHtml()), "text/html; charset=utf-8");
+    });
+    svr.Get("/api/score", [self](const httplib::Request&, httplib::Response& res) {
+        std::string body;
+        {
+            std::lock_guard lk(self->mutex);
+            body = self->score;
+        }
+        Impl::sendJson(res, 200, body);
     });
     svr.Get("/api/info", [self](const httplib::Request&, httplib::Response& res) {
         bool needPin;
@@ -401,6 +415,11 @@ unsigned RemoteServer::port() const { return impl_->port; }
 void RemoteServer::publishState(std::string json) {
     std::lock_guard lk(impl_->mutex);
     impl_->state = std::move(json);
+}
+
+void RemoteServer::publishScore(std::string json) {
+    std::lock_guard lk(impl_->mutex);
+    impl_->score = std::move(json);
 }
 
 std::vector<RemoteCommand> RemoteServer::takeCommands() {

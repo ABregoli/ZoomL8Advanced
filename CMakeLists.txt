@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.19.0
+    VERSION 0.20.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -130,10 +130,24 @@ FetchContent_Declare(qrcodegen
     GIT_SHALLOW    TRUE
     SOURCE_SUBDIR  zl8-no-cmake)
 
+# --- pugixml (spartiti MusicXML; licenza MIT) --------------------------------
+FetchContent_Declare(pugixml
+    GIT_REPOSITORY https://github.com/zeux/pugixml.git
+    GIT_TAG        v1.15
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  zl8-no-cmake)
+
+# --- miniz (spartiti compressi .mxl = zip; licenza MIT) ----------------------
+# Archivio della release: miniz.c/miniz.h già uniti in un solo file.
+FetchContent_Declare(miniz
+    URL https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip
+    URL_HASH SHA256=ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5
+    SOURCE_SUBDIR  zl8-no-cmake)
+
 if(NOT ZL8_FLTK_DIR)
     FetchContent_MakeAvailable(fltk)
 endif()
-FetchContent_MakeAvailable(nlohmann_json rtaudio kissfft dr_libs stb httplib qrcodegen)
+FetchContent_MakeAvailable(nlohmann_json rtaudio kissfft dr_libs stb httplib qrcodegen pugixml miniz)
 
 find_package(Threads REQUIRED)
 
@@ -213,28 +227,44 @@ add_library(zl8_qrcodegen STATIC ${qrcodegen_SOURCE_DIR}/cpp/qrcodegen.cpp ${qrc
 target_include_directories(zl8_qrcodegen SYSTEM PUBLIC ${qrcodegen_SOURCE_DIR}/cpp)
 target_compile_features(zl8_qrcodegen PUBLIC cxx_std_11)
 
-# Pagina web del controllo remoto: web/remote.html diventa un array di byte in
-# un file generato (nessun limite di lunghezza delle stringhe di MSVC).
-# Modificare la pagina riconfigura CMake da solo.
-set(ZL8_REMOTE_PAGE ${CMAKE_CURRENT_SOURCE_DIR}/web/remote.html)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZL8_REMOTE_PAGE})
-file(READ ${ZL8_REMOTE_PAGE} ZL8_REMOTE_HEX HEX)
-string(LENGTH "${ZL8_REMOTE_HEX}" ZL8_REMOTE_HEXLEN)
-math(EXPR ZL8_REMOTE_BYTES "${ZL8_REMOTE_HEXLEN} / 2")
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," ZL8_REMOTE_ARRAY "${ZL8_REMOTE_HEX}")
-string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){24})" "\\1\n" ZL8_REMOTE_ARRAY "${ZL8_REMOTE_ARRAY}")
-file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp @ONLY CONTENT
-"// Generato da CMakeLists.txt a partire da web/remote.html: non modificare.
+# Lettura degli spartiti: pugixml (XML) e miniz (.mxl compressi).
+add_library(zl8_scorexml STATIC ${pugixml_SOURCE_DIR}/src/pugixml.cpp ${miniz_SOURCE_DIR}/miniz.c)
+target_include_directories(zl8_scorexml SYSTEM PUBLIC ${pugixml_SOURCE_DIR}/src ${miniz_SOURCE_DIR})
+target_compile_definitions(zl8_scorexml PUBLIC MINIZ_NO_ARCHIVE_WRITING_APIS MINIZ_NO_TIME MINIZ_NO_STDIO)
+if(MSVC)
+    target_compile_definitions(zl8_scorexml PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(zl8_scorexml PRIVATE /W0)
+else()
+    target_compile_options(zl8_scorexml PRIVATE -w)
+endif()
+
+# Pagine web (controllo remoto e direttore): ogni file HTML diventa un array di
+# byte in un file generato (nessun limite di lunghezza delle stringhe di MSVC).
+# Modificare una pagina riconfigura CMake da solo.
+function(zl8_embed_page html func out)
+    set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${html})
+    file(READ ${html} _hex HEX)
+    string(LENGTH "${_hex}" _hexlen)
+    math(EXPR ZL8_PAGE_BYTES "${_hexlen} / 2")
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," ZL8_PAGE_ARRAY "${_hex}")
+    string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){24})" "\\1\n" ZL8_PAGE_ARRAY "${ZL8_PAGE_ARRAY}")
+    set(ZL8_PAGE_FUNC ${func})
+    get_filename_component(ZL8_PAGE_NAME ${html} NAME)
+    file(CONFIGURE OUTPUT ${out} @ONLY CONTENT
+"// Generato da CMakeLists.txt a partire da web/@ZL8_PAGE_NAME@: non modificare.
 #include <string_view>
 namespace zl8 {
 namespace {
 const unsigned char kPage[] = {
-@ZL8_REMOTE_ARRAY@
+@ZL8_PAGE_ARRAY@
 0};
 } // namespace
-std::string_view remotePageHtml() { return {reinterpret_cast<const char*>(kPage), @ZL8_REMOTE_BYTES@}; }
+std::string_view @ZL8_PAGE_FUNC@() { return {reinterpret_cast<const char*>(kPage), @ZL8_PAGE_BYTES@}; }
 } // namespace zl8
 ")
+endfunction()
+zl8_embed_page(${CMAKE_CURRENT_SOURCE_DIR}/web/remote.html remotePageHtml ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp)
+zl8_embed_page(${CMAKE_CURRENT_SOURCE_DIR}/web/direttore.html conductorPageHtml ${CMAKE_CURRENT_BINARY_DIR}/zl8_conductor_page.cpp)
 
 # --- Opzioni comuni di compilazione ------------------------------------------
 add_library(zl8_options INTERFACE)
@@ -255,11 +285,14 @@ add_library(zl8_core STATIC
     src/RecordingEngine.cpp
     src/ZoomL8Device.cpp
     src/RemoteServer.cpp
+    src/ScoreFollower.cpp
     web/remote.html
-    ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp)
+    web/direttore.html
+    ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/zl8_conductor_page.cpp)
 target_include_directories(zl8_core SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 target_link_libraries(zl8_core PUBLIC zl8_options nlohmann_json::nlohmann_json
-                               PRIVATE zl8_rtaudio zl8_kissfft zl8_audiofile Threads::Threads)
+                               PRIVATE zl8_rtaudio zl8_kissfft zl8_audiofile zl8_scorexml Threads::Threads)
 if(WIN32)
     target_link_libraries(zl8_core PRIVATE ws2_32 iphlpapi)
 endif()
@@ -330,7 +363,7 @@ target_link_libraries(zl8_diag PRIVATE zl8_core)
 # --- Test ---------------------------------------------------------------------
 if(ZL8_BUILD_TESTS)
     enable_testing()
-    add_executable(zl8_tests tests/test_main.cpp tests/test_remote.cpp tests/test_update.cpp tests/test_effects.cpp)
+    add_executable(zl8_tests tests/test_main.cpp tests/test_remote.cpp tests/test_update.cpp tests/test_effects.cpp tests/test_score.cpp)
     target_link_libraries(zl8_tests PRIVATE zl8_core zl8_audiofile Threads::Threads)
     # Il test del controllo remoto usa il client HTTP di cpp-httplib.
     target_include_directories(zl8_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
@@ -361,7 +394,7 @@ endif()
 # cartelle separate (ALL_BUILD, ZERO_CHECK, RUN_TESTS vanno in CMakePredefinedTargets).
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ZoomL8Advanced)
-foreach(t zl8_rtaudio zl8_kissfft zl8_audiofile zl8_qrcodegen fltk fltk_forms fltk_images fltk_jpeg fltk_png fltk_z uninstall)
+foreach(t zl8_rtaudio zl8_kissfft zl8_audiofile zl8_scorexml zl8_qrcodegen fltk fltk_forms fltk_images fltk_jpeg fltk_png fltk_z uninstall)
     if(TARGET ${t})
         get_target_property(_aliased ${t} ALIASED_TARGET)
         get_target_property(_imported ${t} IMPORTED)

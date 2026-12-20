@@ -1098,6 +1098,42 @@ void playerFrom(const json& j, const fs::path& baseDir, PlayerSetup& ps) {
     }
 }
 
+const char* followModeName(FollowMode m) {
+    return m == FollowMode::Backing ? "backing" : m == FollowMode::Free ? "free" : "audio";
+}
+
+json scoreJson(const ScoreSetup& sc, const fs::path& baseDir) {
+    json parts = json::array();
+    for (unsigned i = 0; i < 64; ++i)
+        if ((sc.follow.partMask >> i) & 1u) parts.push_back(i);
+    return {{"file", sc.file.empty() ? std::string() : pathForJson(sc.file, baseDir)},
+            {"mode", followModeName(sc.follow.mode)},
+            {"input", sc.follow.input},
+            {"parts", parts},
+            {"gateDb", sc.follow.gateDb},
+            {"stopSec", sc.follow.stopSec},
+            {"backingOffsetSec", sc.follow.backingOffsetSec},
+            {"freeTempo", sc.follow.freeTempo}};
+}
+
+void scoreFrom(const json& j, const fs::path& baseDir, ScoreSetup& sc) {
+    if (!j.is_object()) return;
+    const std::string file = j.value("file", std::string());
+    sc.file = file.empty() ? fs::path() : pathFromJson(file, baseDir);
+    const std::string mode = j.value("mode", std::string("audio"));
+    sc.follow.mode = mode == "backing" ? FollowMode::Backing : mode == "free" ? FollowMode::Free : FollowMode::Audio;
+    sc.follow.input = std::clamp(j.value("input", 0), kFollowInputMaster, static_cast<int>(kMixerMaxChannels) - 1);
+    if (sc.follow.input == kFollowInputNone) sc.follow.input = 0;
+    sc.follow.partMask = 0;
+    if (auto it = j.find("parts"); it != j.end() && it->is_array())
+        for (const auto& v : *it)
+            if (v.is_number_integer() && v.get<int>() >= 0 && v.get<int>() < 64) sc.follow.partMask |= uint64_t{1} << v.get<int>();
+    sc.follow.gateDb = std::clamp(j.value("gateDb", sc.follow.gateDb), -90.0f, -10.0f);
+    sc.follow.stopSec = std::clamp(j.value("stopSec", sc.follow.stopSec), 0.2f, 5.0f);
+    sc.follow.backingOffsetSec = std::clamp(j.value("backingOffsetSec", sc.follow.backingOffsetSec), 0.0, 600.0);
+    sc.follow.freeTempo = std::clamp(j.value("freeTempo", sc.follow.freeTempo), 0.25f, 3.0f);
+}
+
 json parseMixer(const std::string& text) {
     if (text.empty()) return nullptr;
     return json::parse(text, nullptr, false);
@@ -1177,6 +1213,33 @@ bool copyPlayerFiles(PlayerSetup& ps, const fs::path& audioDir, std::vector<std:
 }
 } // namespace
 
+std::string scoreSetupToJson(const ScoreSetup& sc, const fs::path& baseDir) {
+    return scoreJson(sc, baseDir).dump(2) + "\n";
+}
+
+bool scoreSetupFromJson(std::string_view text, const fs::path& baseDir, ScoreSetup& out) {
+    const json j = json::parse(text.begin(), text.end(), nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+    ScoreSetup sc;
+    try {
+        scoreFrom(j, baseDir, sc);
+    } catch (const json::exception&) {
+        return false;
+    }
+    out = sc;
+    return true;
+}
+
+// Lo spartito viaggia con le basi (stessa cartella Audio/ dell'esportazione).
+static bool copyScoreFile(ScoreSetup& sc, const fs::path& dir, std::vector<std::string>& used, std::string& error) {
+    if (sc.file.empty()) return true;
+    PlayerSetup tmp;
+    tmp.files = {sc.file};
+    if (!copyPlayerFiles(tmp, dir, used, error)) return false;
+    sc.file = tmp.files.front();
+    return true;
+}
+
 std::string profileToJson(const SongProfile& p, const fs::path& baseDir) {
     json scenes = json::array();
     for (const auto& sc : p.scenes)
@@ -1202,6 +1265,7 @@ std::string profileToJson(const SongProfile& p, const fs::path& baseDir) {
               {"click", clickJson(p.click)},
               {"backing", playerJson(p.backing, baseDir, true)},
               {"multitrack", playerJson(p.multitrack, baseDir, true)},
+              {"score", scoreJson(p.score, baseDir)},
               {"scenes", scenes},
               {"activeScene", p.activeScene}};
     return j.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
@@ -1253,6 +1317,7 @@ bool profileFromJson(std::string_view text, const fs::path& baseDir, SongProfile
         if (auto it = j.find("click"); it != j.end()) clickFrom(*it, p.click);
         if (auto it = j.find("backing"); it != j.end()) playerFrom(*it, baseDir, p.backing);
         if (auto it = j.find("multitrack"); it != j.end()) playerFrom(*it, baseDir, p.multitrack);
+        if (auto it = j.find("score"); it != j.end()) scoreFrom(*it, baseDir, p.score);
         if (auto it = j.find("scenes"); it != j.end() && it->is_array()) {
             for (const auto& sj : *it) {
                 if (!sj.is_object()) continue;
@@ -1293,6 +1358,7 @@ std::vector<fs::path> missingFiles(const SongProfile& p) {
     for (const auto* ps : {&p.backing, &p.multitrack})
         for (const auto& f : ps->files)
             if (!fs::is_regular_file(f, ec)) v.push_back(f);
+    if (!p.score.file.empty() && !fs::is_regular_file(p.score.file, ec)) v.push_back(p.score.file);
     return v;
 }
 
@@ -1495,6 +1561,7 @@ bool ProfileStore::exportTo(const std::string& name, const fs::path& destDir, fs
     std::vector<std::string> used;
     if (!copyPlayerFiles(p.backing, outDir / "Audio", used, error)) return false;
     if (!copyPlayerFiles(p.multitrack, outDir / "Audio", used, error)) return false;
+    if (!copyScoreFile(p.score, outDir / "Audio", used, error)) return false;
     const std::string fn = base + ".json";
     return writeText(outDir / fs::path(std::u8string(fn.begin(), fn.end())), profileToJson(p, outDir), error);
 }
@@ -1515,6 +1582,7 @@ bool ProfileStore::importFrom(const fs::path& file, std::string& nameOut, std::s
     const auto audio = dir_ / "Audio" / fs::path(std::u8string(nameOut.begin(), nameOut.end()));
     if (!copyPlayerFiles(p.backing, audio, used, error)) return false;
     if (!copyPlayerFiles(p.multitrack, audio, used, error)) return false;
+    if (!copyScoreFile(p.score, audio, used, error)) return false;
     p.name = nameOut;
     return writeFile(p, fileOf(nameOut), error);
 }
