@@ -203,6 +203,22 @@ std::filesystem::path findDataRoot(const std::filesystem::path& executablePath,
 bool migrateUserData(const std::filesystem::path& from, const std::filesystem::path& to,
                      std::vector<std::string>* log = nullptr);
 
+// Impostazioni "salvate" e "in uso" (cartella config/). Durante l'uso
+// user.json viene scritto subito e il mixer va in mixer.autosave.json; la
+// versione salvata è user.salvato.json + mixer.json. Alla chiusura si sceglie:
+// commitSettings (le modifiche diventano le salvate) o revertSettings (si torna
+// alle ultime salvate). sessione.lock rimasto = chiusura non regolare.
+void beginSettingsSession(const std::filesystem::path& cfgDir);
+void endSettingsSession(const std::filesystem::path& cfgDir);
+bool settingsSessionInterrupted(const std::filesystem::path& cfgDir);
+bool interruptedSessionHasChanges(const std::filesystem::path& cfgDir);
+bool userSettingsChanged(const std::filesystem::path& cfgDir);   // user.json diverso dal salvato
+void commitUserSettings(const std::filesystem::path& cfgDir);    // user.json attuale = salvato
+bool commitSettings(const std::filesystem::path& cfgDir, const std::string& mixerJson);  // vuoto = mixer invariato
+void revertSettings(const std::filesystem::path& cfgDir);
+bool recoverSettings(const std::filesystem::path& cfgDir);       // modifiche di una sessione interrotta -> salvate
+bool autosaveMixer(const std::filesystem::path& cfgDir, const std::string& mixerJson);
+
 // Calcola i percorsi (relativi alla radice se non assoluti) e crea le
 // cartelle mancanti. Restituisce false se una cartella non può essere creata.
 bool prepareAppPaths(const std::filesystem::path& root, const AppConfig& cfg,

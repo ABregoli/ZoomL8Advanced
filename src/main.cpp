@@ -80,6 +80,20 @@ int main(int argc, char** argv) {
         std::cerr << "Errore: " << err << "\n";
         return 1;
     }
+    // Impostazioni salvate / in uso: chiusura non regolare all'ultimo avvio?
+    const fs::path cfgDir = root / "config";
+    const bool settingsSession = configFile.empty() && !checkOnly;
+    if (settingsSession) {
+        if (zl8::settingsSessionInterrupted(cfgDir) && zl8::interruptedSessionHasChanges(cfgDir)) {
+            fl_message_title("ZOOM L-8 ADVANCED");
+            const int c = fl_choice("Il programma non è stato chiuso correttamente e ci sono impostazioni "
+                                    "modificate ma non salvate.\n\nQuali impostazioni vuoi usare?",
+                                    "Recupera le modifiche", "Ultime salvate", nullptr);
+            if (c == 1) zl8::revertSettings(cfgDir);
+            else zl8::recoverSettings(cfgDir);
+        }
+        zl8::beginSettingsSession(cfgDir);
+    }
     zl8::ConfigResult res;
     if (!configFile.empty()) {
         res = zl8::loadConfig(configFile, cfg);
@@ -200,8 +214,11 @@ int main(int argc, char** argv) {
         std::_Exit(0);
     }).detach();
     const bool restart = win->restartRequested();
+    const bool decided = win->settingsDecided();
     delete win;   // ferma il timer della GUI prima del motore
     engine.stop();
+    // Chiusura regolare con la scelta fatta: nessun recupero al prossimo avvio.
+    if (settingsSession && decided) zl8::endSettingsSession(cfgDir);
     cleanupDone = true;
     // Aggiornamento compilato e riavvio chiesto: parte la nuova versione
     // (audio e server già chiusi, quindi dispositivo e porta sono liberi).

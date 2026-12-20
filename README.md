@@ -184,8 +184,17 @@ uso è indicata in SETTINGS e da `ZoomL8Advanced --check`.
 - `config/default.json` è il modello e viene rinnovato a ogni avvio con quello
   del programma; le scelte dell'utente stanno in `config/user.json`, che ha la
   precedenza (un file corrotto viene ignorato con un avviso).
-- Lo stato del mixer viene salvato in `config/mixer.json` entro 3 secondi da
-  ogni modifica e di nuovo all'inizio della chiusura.
+- **Salvataggio alla chiusura**: se hai modificato il mixer o la configurazione,
+  chiudendo (o riavviando dopo un aggiornamento) il programma chiede
+  **Salva / Non salvare / Annulla**. Con *Non salvare* al prossimo avvio si
+  riaprono le ultime impostazioni salvate. Senza modifiche resta la semplice
+  conferma di chiusura. Il pulsante **Salva** di SETTINGS e di REMOTE salva subito.
+- Durante l'uso lo stato del mixer va in `config/mixer.autosave.json` entro
+  3 secondi da ogni modifica. Se il programma si chiude male (blocco, chiusura
+  forzata, corrente), al riavvio chiede se **recuperare le modifiche** o usare
+  le **ultime salvate**. Le ultime salvate sono `config/mixer.json` e
+  `config/user.salvato.json`.
+- Posizione della finestra, spartito e accordatore si ricordano sempre, senza domanda.
 - `ZL8_DATA_DIR=<cartella>` usa un'altra cartella dati; un file vuoto
   `portable` accanto all'eseguibile tiene i dati nella cartella del programma
   (modalità portabile, come nelle versioni fino alla 0.22).
@@ -202,7 +211,7 @@ Con lo L-8 il computer può restituire audio solo sui canali 7 (USB1-2) e
 del canale 7 su USB. I canali MASTER L/R in ingresso partono in MUTE: se li
 riattivi, il Master del software rientra in sé stesso (anello audio).
 Lo stato del mixer viene salvato in `config/mixer.json` (cartella dati globale)
-pochi secondi dopo ogni modifica.
+quando, chiudendo, scegli **Salva**.
 
 ### Etichette e mappa del palco (STAGE)
 

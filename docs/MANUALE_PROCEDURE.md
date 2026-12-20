@@ -232,6 +232,10 @@ aperte e mostra cosa ha recuperato (si perdono al massimo gli ultimi
    (Windows `%APPDATA%\ZoomL8Advanced`, Linux `~/.local/share/ZoomL8Advanced`),
    fuori dalla cartella del programma. I file `config/...` citati in questo
    manuale sono lì.
+5. Se hai cambiato mixer o configurazione, prima del riavvio (e a ogni
+   chiusura) il programma chiede **Salva / Non salvare**: con *Non salvare* al
+   prossimo avvio tornano le ultime impostazioni salvate. Dopo una chiusura
+   forzata chiede se recuperare le modifiche.
 
 ![Riquadro AGGIORNAMENTI in SETTINGS](img/aggiornamenti.png)
 
