@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.19.0
+    VERSION 0.20.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -238,28 +238,33 @@ else()
     target_compile_options(zl8_scorexml PRIVATE -w)
 endif()
 
-# Pagina web del controllo remoto: web/remote.html diventa un array di byte in
-# un file generato (nessun limite di lunghezza delle stringhe di MSVC).
-# Modificare la pagina riconfigura CMake da solo.
-set(ZL8_REMOTE_PAGE ${CMAKE_CURRENT_SOURCE_DIR}/web/remote.html)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZL8_REMOTE_PAGE})
-file(READ ${ZL8_REMOTE_PAGE} ZL8_REMOTE_HEX HEX)
-string(LENGTH "${ZL8_REMOTE_HEX}" ZL8_REMOTE_HEXLEN)
-math(EXPR ZL8_REMOTE_BYTES "${ZL8_REMOTE_HEXLEN} / 2")
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," ZL8_REMOTE_ARRAY "${ZL8_REMOTE_HEX}")
-string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){24})" "\\1\n" ZL8_REMOTE_ARRAY "${ZL8_REMOTE_ARRAY}")
-file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp @ONLY CONTENT
-"// Generato da CMakeLists.txt a partire da web/remote.html: non modificare.
+# Pagine web (controllo remoto e direttore): ogni file HTML diventa un array di
+# byte in un file generato (nessun limite di lunghezza delle stringhe di MSVC).
+# Modificare una pagina riconfigura CMake da solo.
+function(zl8_embed_page html func out)
+    set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${html})
+    file(READ ${html} _hex HEX)
+    string(LENGTH "${_hex}" _hexlen)
+    math(EXPR ZL8_PAGE_BYTES "${_hexlen} / 2")
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," ZL8_PAGE_ARRAY "${_hex}")
+    string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){24})" "\\1\n" ZL8_PAGE_ARRAY "${ZL8_PAGE_ARRAY}")
+    set(ZL8_PAGE_FUNC ${func})
+    get_filename_component(ZL8_PAGE_NAME ${html} NAME)
+    file(CONFIGURE OUTPUT ${out} @ONLY CONTENT
+"// Generato da CMakeLists.txt a partire da web/@ZL8_PAGE_NAME@: non modificare.
 #include <string_view>
 namespace zl8 {
 namespace {
 const unsigned char kPage[] = {
-@ZL8_REMOTE_ARRAY@
+@ZL8_PAGE_ARRAY@
 0};
 } // namespace
-std::string_view remotePageHtml() { return {reinterpret_cast<const char*>(kPage), @ZL8_REMOTE_BYTES@}; }
+std::string_view @ZL8_PAGE_FUNC@() { return {reinterpret_cast<const char*>(kPage), @ZL8_PAGE_BYTES@}; }
 } // namespace zl8
 ")
+endfunction()
+zl8_embed_page(${CMAKE_CURRENT_SOURCE_DIR}/web/remote.html remotePageHtml ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp)
+zl8_embed_page(${CMAKE_CURRENT_SOURCE_DIR}/web/direttore.html conductorPageHtml ${CMAKE_CURRENT_BINARY_DIR}/zl8_conductor_page.cpp)
 
 # --- Opzioni comuni di compilazione ------------------------------------------
 add_library(zl8_options INTERFACE)
@@ -282,7 +287,9 @@ add_library(zl8_core STATIC
     src/RemoteServer.cpp
     src/ScoreFollower.cpp
     web/remote.html
-    ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp)
+    web/direttore.html
+    ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/zl8_conductor_page.cpp)
 target_include_directories(zl8_core SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 target_link_libraries(zl8_core PUBLIC zl8_options nlohmann_json::nlohmann_json
                                PRIVATE zl8_rtaudio zl8_kissfft zl8_audiofile zl8_scorexml Threads::Threads)

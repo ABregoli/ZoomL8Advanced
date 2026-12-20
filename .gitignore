@@ -20,6 +20,7 @@ Testing/
 _deps/
 /zl8_audiofile_impl.c
 /zl8_remote_page.cpp
+/zl8_conductor_page.cpp
 *.vcxproj
 *.vcxproj.filters
 *.vcxproj.user
@@ -33,5 +34,6 @@ MinSizeRel/
 zl8_diag_report.json
 config/mixer.json
 config/finestra.json
+config/spartito.json
 config/*.tmp
 generated/

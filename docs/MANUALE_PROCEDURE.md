@@ -21,6 +21,7 @@ per i limiti hardware dello L-8 vedi [PIANO_DI_LAVORO.md](PIANO_DI_LAVORO.md).
 9. [Recuperare una registrazione dopo un blocco](#9-recuperare-una-registrazione-dopo-un-blocco)
 10. [Aggiornare il programma](#10-aggiornare-il-programma)
 11. [Dare al violino elettrico il suono di uno acustico (EFFECTS)](#11-dare-al-violino-elettrico-il-suono-di-uno-acustico-effects)
+12. [Far seguire lo spartito e dare il direttore ai musicisti (SPARTITO)](#12-far-seguire-lo-spartito-e-dare-il-direttore-ai-musicisti-spartito)
 
 ## Come viaggia l'audio
 
@@ -277,3 +278,57 @@ La registrazione, lo SPECTRUM e l'anti-Larsen usano il segnale diretto
 dello strumento: nelle registrazioni il violino è senza effetti e può
 essere rielaborato dopo. Gli effetti non aggiungono latenza.
 
+## 12. Far seguire lo spartito e dare il direttore ai musicisti (SPARTITO)
+
+La schermata **SPARTITO** legge uno spartito **MusicXML** e segue dove sono
+arrivati i musicisti: ascolta le note da un ingresso, **rallenta e accelera
+con loro** e **si ferma quando si fermano**. Un "direttore" mostra la
+battuta, il movimento (grande) e il gesto della bacchetta che si muove al
+tempo attuale, più la prossima indicazione (lettera, dinamica, *rit.*).
+
+**Preparare lo spartito**
+1. Da MuseScore: *File > Esporta > MusicXML* (`.musicxml` o compresso
+   `.mxl`). Vanno bene anche Finale, Sibelius e Dorico.
+2. Ritornelli e volte (1., 2.) vengono seguiti nell'ordine in cui si
+   suonano. **D.C., D.S. e Coda no**: per ora scrivi le ripetizioni per
+   esteso. Per provare c'è `docs/esempi/Esempio_violino_pianoforte.musicxml`.
+
+**Nel programma**
+1. **SPARTITO > Apri...** e scegli il file.
+2. **Parte**: quella di chi viene ascoltato (es. *Violino*), oppure *Tutte
+   le parti* se ascolti l'insieme dal Master.
+3. **Segue**:
+   - *Ascolto dei musicisti*: scegli **Ascolta** = l'ingresso del violino
+     (o il MASTER per l'insieme). Guarda "ascolto ... dB" mentre suoni e
+     mentre taci: **Silenzio dB** va fra i due valori (es. -48).
+     **Fermo dopo** = quanto silenzio, dove lo spartito ha note, vuol dire
+     "si sono fermati" (0,6 s).
+   - *Base (BACKING TRACK)*: segue la base che sta suonando; **Base:
+     inizio** = secondo della base in cui cade la battuta 1.
+   - *Libero*: va da solo al tempo scritto (**Libero %**): per provare il
+     display senza suonare.
+4. **AVVIA**: in Ascolto aspetta il primo suono e parte con i musicisti.
+   **Dall'inizio**, **Battuta** + **Vai**, o un clic sul rullo in basso
+   fanno ripartire da un punto (es. una prova dalla lettera B).
+5. Le pause scritte vengono contate al tempo attuale. Se i musicisti
+   smettono dove lo spartito ha note, il cursore torna dove si sono fermati
+   e aspetta: quando ripartono, riparte.
+
+![SPARTITO: direttore e rullo dello spartito](img/spartito.png)
+
+**Lo schermo per chi suona**
+- **Secondo monitor** (HDMI) collegato al PC: **Direttore a schermo intero**
+  apre una finestra con solo il direttore; trascinala sul secondo monitor e
+  fai **doppio clic** per lo schermo intero.
+- **Tablet o telefono** sul leggio: accendi il server in **REMOTE**
+  (procedura 8) e apri sul tablet lo stesso indirizzo con **/direttore** in
+  fondo, es. `http://192.168.137.1:8080/direttore`. Tocca lo schermo per il
+  tutto schermo. La pagina è in sola lettura e non chiede il PIN.
+
+<img src="img/direttore-tablet.png" alt="Direttore sul tablet" width="520"> <img src="img/direttore-telefono.png" alt="Direttore sul telefono" width="160">
+
+Lo spartito e le sue impostazioni si salvano nel **profilo del brano**: con
+la scaletta, al cambio di brano si apre anche lo spartito giusto.
+
+> Provato solo con audio sintetico (rallentando e fermata): alla prima prova
+> con gli strumenti veri controlla soprattutto **Silenzio dB**.

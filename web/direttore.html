@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0e0e10">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Direttore - ZOOM L-8 ADVANCED</title>
+<style>
+html, body { margin:0; height:100%; background:#0e0e10; color:#ebebeb; overflow:hidden;
+  font-family:system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+canvas { display:block; width:100vw; height:100vh; touch-action:manipulation; }
+#hint { position:fixed; bottom:calc(6px + env(safe-area-inset-bottom)); left:0; right:0; text-align:center;
+  color:#5c5d63; font-size:12px; pointer-events:none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">Tocca per lo schermo intero</div>
+<script>
+"use strict";
+// Direttore per i musicisti: legge /api/score dal PC (10 volte al secondo) e
+// muove la bacchetta da solo fra una lettura e l'altra, al tempo attuale.
+const cv = document.getElementById("c"), cx = cv.getContext("2d");
+let st = { status: "COLLEGAMENTO...", beat: 0, beats: 0 };
+let recvAt = performance.now(), online = false, lastOk = 0;
+
+function pattern(n) {
+  switch (n) {
+    case 1: return [[0, .65]];
+    case 2: return [[0, .65], [.35, .35]];
+    case 3: return [[0, .65], [.6, .4], [.2, -.3]];
+    case 4: return [[0, .65], [-.6, .35], [.65, .35], [.2, -.3]];
+    case 5: return [[0, .65], [-.45, .4], [-.75, .25], [.65, .35], [.2, -.3]];
+    case 6: return [[0, .65], [-.35, .45], [-.7, .3], [.35, .45], [.7, .3], [.2, -.3]];
+  }
+  const p = [[0, .65]], mid = Math.max(0, n - 2);
+  for (let i = 0; i < mid; i++) p.push([-.75 + 1.5 * (i + .5) / mid, .35]);
+  if (n > 1) p.push([.2, -.3]);
+  return p;
+}
+function baton(n, beat, phase) {
+  const p = pattern(Math.max(1, n)), a = Math.min(Math.max(beat, 1), p.length) - 1, b = (a + 1) % p.length;
+  const t = Math.min(Math.max(phase, 0), 1), e = t * t * (3 - 2 * t), u = 1 - e;
+  const last = b === 0;
+  const cxp = last ? p[a][0] : (p[a][0] + p[b][0]) / 2, cyp = Math.min(p[a][1], p[b][1]) - (last ? .55 : .4);
+  return [u * u * p[a][0] + 2 * u * e * cxp + e * e * p[b][0], u * u * p[a][1] + 2 * u * e * cyp + e * e * p[b][1]];
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/score", { cache: "no-store" });
+    if (r.ok) { st = await r.json(); recvAt = performance.now(); online = true; lastOk = recvAt; }
+  } catch (e) { /* riprova */ }
+  if (performance.now() - lastOk > 2000) online = false;
+  setTimeout(poll, 100);
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, W = innerWidth, H = innerHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  }
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cx.fillStyle = "#0e0e10"; cx.fillRect(0, 0, W, H);
+  const following = online && st.following;
+  // Movimento proiettato: dall'ultima lettura avanza al tempo attuale.
+  let beat = st.beat || 0, phase = st.phase || 0;
+  if (following && st.beatSec > 0) {
+    phase += (performance.now() - recvAt) / 1000 / st.beatSec;
+    while (phase >= 1 && st.beats > 0) { phase -= 1; beat = beat % st.beats + 1; }
+  }
+  const portrait = W < H * .8;
+  const pad = Math.max(10, W / 50), top = Math.max(50, Math.min(H / 7, W / 6.5));
+  const orange = "#f0821e", dim = "#46464c";
+  cx.textBaseline = "top";
+  // Battuta e segno di chiamata.
+  cx.fillStyle = "#aaaaaf"; cx.font = `700 ${Math.round(top / 4)}px system-ui, sans-serif`; cx.textAlign = "left";
+  cx.fillText("BATTUTA", pad, pad);
+  cx.fillStyle = "#ebebeb"; cx.font = `700 ${Math.round(top * .7)}px system-ui, sans-serif`;
+  cx.fillText(st.measure || "-", pad, pad + top / 3);
+  if (st.rehearsal) {
+    // Telefono in verticale: sotto il tempo, a destra (in alto non c'è posto).
+    const bs = top * (portrait ? .8 : .9), bx = portrait ? W - pad - bs : W / 2 - bs / 2, by = portrait ? pad + top * 1.05 : pad;
+    cx.strokeStyle = orange; cx.lineWidth = 3; cx.strokeRect(bx, by, bs, bs);
+    cx.fillStyle = orange; cx.textAlign = "center"; cx.font = `700 ${Math.round(bs * .6)}px system-ui, sans-serif`;
+    cx.fillText(st.rehearsal, bx + bs / 2, by + bs * .18);
+  }
+  // Stato e tempo.
+  cx.textAlign = "right";
+  const sc = !online ? "#e05046" : st.status === "SEGUE" ? "#5ad26e" : st.status === "INCERTO" ? "#f5be3c"
+           : st.status === "FERMO" ? "#eb5046" : "#aaaaaf";
+  cx.fillStyle = sc; cx.font = `700 ${Math.round(top / 4)}px system-ui, sans-serif`;
+  cx.fillText(online ? st.status : "PC NON RAGGIUNGIBILE", W - pad, pad);
+  if (st.bpm > 0) {
+    cx.fillStyle = "#ebebeb"; cx.font = `700 ${Math.round(top * .5)}px system-ui, sans-serif`;
+    cx.fillText(st.bpm + " BPM", W - pad, pad + top / 3);
+    if (Math.abs(st.ratio - 1) > .03) {
+      cx.fillStyle = "#aaaaaf"; cx.font = `${Math.round(top / 5)}px system-ui, sans-serif`;
+      cx.fillText("scritto " + st.scoreBpm + "  (" + (st.ratio > 1 ? "+" : "") + Math.round((st.ratio - 1) * 100) + "%)",
+                  W - pad, pad + top * .9);
+    }
+  }
+  // Prossima indicazione.
+  const bot = Math.max(30, H / 10);
+  if (st.next) {
+    cx.textAlign = "center"; cx.textBaseline = "middle";
+    cx.fillStyle = st.nextBeats <= (st.beats || 4) ? orange : "#aaaaaf";
+    cx.font = `700 ${Math.round(bot / 2)}px system-ui, sans-serif`;
+    cx.fillText("tra " + st.nextBeats + ": " + st.next, W / 2, H - bot / 2 - pad / 2);
+  }
+  // Gesto.
+  const ay = top + 2 * pad + (portrait && st.rehearsal ? top * .9 : 0), ah = H - top - bot - 3 * pad, n = Math.max(1, st.beats || 0);
+  const wide = W > ah * 1.6;
+  const side = Math.max(40, Math.min(W * (wide ? .55 : .8), ah)), r = side / 2;
+  const gx = wide ? W * .62 : W / 2, gy = ay + ah / 2 + (wide ? 0 : ah * .08);
+  if (beat > 0) {
+    cx.strokeStyle = dim; cx.lineWidth = Math.max(2, side / 120);
+    for (let b = 1; b <= n; b++) {
+      cx.beginPath();
+      for (let k = 0; k <= 24; k++) { const [px, py] = baton(n, b, k / 24); k ? cx.lineTo(gx + px * r, gy + py * r) : cx.moveTo(gx + px * r, gy + py * r); }
+      cx.stroke();
+    }
+    pattern(n).forEach(([px, py], i) => {
+      cx.fillStyle = i + 1 === beat ? orange : dim;
+      cx.beginPath(); cx.arc(gx + px * r, gy + py * r, Math.max(4, side / 40), 0, 7); cx.fill();
+      cx.textAlign = "left"; cx.textBaseline = "bottom"; cx.font = `700 ${Math.round(Math.max(10, side / 16))}px system-ui, sans-serif`;
+      cx.fillText(String(i + 1), gx + px * r + side / 30, gy + py * r - 2);
+    });
+    const ph = following ? phase : 0, [bx, by] = baton(n, beat, ph);
+    const flash = following ? Math.max(0, 1 - ph * 4) : 0, br = Math.max(9, side / 18) * (1 + .6 * flash);
+    cx.fillStyle = `rgb(${240 + 15 * flash},${130 + 110 * flash},${30 + 170 * flash})`;
+    cx.beginPath(); cx.arc(gx + bx * r, gy + by * r, br, 0, 7); cx.fill();
+    // Numero del movimento.
+    const fs = Math.round(Math.max(40, Math.min(ah * (wide ? .6 : .3), W / 4)));
+    cx.fillStyle = following ? "#ebebeb" : "#78787d"; cx.textAlign = "center"; cx.textBaseline = "middle";
+    cx.font = `700 ${fs}px system-ui, sans-serif`;
+    const nx = wide ? W * .2 : portrait ? W / 2 : pad + fs * .4, ny = wide ? ay + ah / 2 : ay + fs * .5;
+    cx.fillText(String(beat), nx, ny);
+    cx.fillStyle = "#96969b"; cx.font = `700 ${Math.round(fs / 6)}px system-ui, sans-serif`;
+    cx.fillText("di " + n, nx, ny + fs * .6);
+  } else {
+    cx.fillStyle = "#96969b"; cx.textAlign = "center"; cx.textBaseline = "middle";
+    cx.font = `700 ${Math.round(Math.max(16, H / 18))}px system-ui, sans-serif`;
+    cx.fillText(online ? (st.status === "NESSUNO SPARTITO" ? "Nessuno spartito aperto sul PC" : st.status) : "In attesa del PC...",
+                W / 2, ay + ah / 2);
+  }
+  requestAnimationFrame(draw);
+}
+
+// Tocco: schermo intero e schermo sempre acceso (se il browser lo permette).
+let wake = null;
+cv.addEventListener("click", async () => {
+  try { if (!document.fullscreenElement) await document.documentElement.requestFullscreen(); } catch (e) {}
+  try { if ("wakeLock" in navigator && !wake) { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => { wake = null; }); } } catch (e) {}
+  document.getElementById("hint").style.display = "none";
+});
+poll();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>

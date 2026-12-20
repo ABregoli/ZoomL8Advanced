@@ -358,7 +358,7 @@ private:
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
     // I 4 monitor stanno nella schermata MIXER (tasti MASTER / MONITOR 1-4).
-    Mixer, Stage, Spectrum, Equalizer, Effects, BackingTrack, Recording,
+    Mixer, Stage, Spectrum, Equalizer, Effects, BackingTrack, Score, Recording,
     SongProfiles, Scenes, Setlist, Live, Remote, Settings, Count
 };
 
@@ -374,6 +374,52 @@ const char* screenName(Screen s);
 // Fase del piano di lavoro in cui la schermata diventa operativa.
 int screenPhase(Screen s);
 Screen screenFromName(const std::string& name);
+
+// Direttore d'orchestra: numero di battuta, movimento grande, gesto della
+// bacchetta (schema a 1-6 movimenti) con il punto che si muove al tempo,
+// tempo attuale e prossima indicazione. Usato nella schermata SPARTITO e
+// nella finestra a schermo intero per i musicisti.
+class ConductorView : public Fl_Widget {
+public:
+    ConductorView(int x, int y, int w, int h);
+    void setState(const FollowState& s);
+    const FollowState& state() const { return st_; }
+    void adoptState(const ConductorView& o) { st_ = o.st_; redraw(); }
+    void draw() override;
+    int handle(int event) override;
+    bool fullscreenOnDoubleClick = false;  // finestra per i musicisti: doppio clic = schermo intero
+    // Punti di battuta (ictus) del gesto per n movimenti, in -1..1 (y in basso).
+    static std::vector<std::pair<double, double>> pattern(int beats);
+    // Posizione della punta della bacchetta: movimento 1..n e fase 0..1.
+    static std::pair<double, double> baton(int beats, int beat, double phase);
+
+private:
+    FollowState st_;
+};
+
+// Spartito a "rullo": battute con numero, note delle parti (quelle seguite in
+// arancio) e cursore della posizione. Clic = onLocate(posizione in quarti
+// dell'inizio della battuta cliccata).
+class ScoreRollView : public Fl_Widget {
+public:
+    ScoreRollView(int x, int y, int w, int h);
+    void setScore(std::shared_ptr<const Score> score, uint64_t partMask);
+    void setPosition(double pos, bool following);
+    void adoptState(const ScoreRollView& o) {
+        score_ = o.score_; mask_ = o.mask_; pos_ = o.pos_; following_ = o.following_; lo_ = o.lo_; hi_ = o.hi_; redraw();
+    }
+    void draw() override;
+    int handle(int event) override;
+    std::function<void(double)> onLocate;
+
+private:
+    double posAt(int px) const;
+    std::shared_ptr<const Score> score_;
+    uint64_t mask_ = 0;
+    double pos_ = 0;
+    bool following_ = false;
+    int lo_ = 60, hi_ = 84;   // estensione delle note mostrate
+};
 
 class MainWindow : public Fl_Double_Window {
 public:
@@ -457,6 +503,18 @@ private:
     void applyClickControls();
     void updateBacking();
     std::vector<size_t> visibleStrips() const;
+    // Spartito che segue l'esecuzione (schermata SPARTITO).
+    Fl_Group* buildScore(int x, int y, int w, int h);
+    void openScoreFile();
+    bool loadScoreFile(const std::filesystem::path& file, bool quiet);
+    void clearScore();
+    void readScoreControls();       // controlli -> scoreSetup_ -> inseguitore
+    void refreshScorePanel();       // scoreSetup_ e spartito -> controlli
+    void updateScore();             // timer: direttore, rullo, livello, pagina web
+    void saveScoreSetup();          // config/spartito.json (ultimo spartito aperto)
+    void showConductorWindow();     // finestra a schermo intero per i musicisti
+    void scoreGotoMeasure();
+    std::string scoreStateJson(const FollowState& s) const;
     // Fase 9: profili per brano, scene, scalette.
     Fl_Group* buildProfiles(int x, int y, int w, int h);
     Fl_Group* buildScenes(int x, int y, int w, int h);
@@ -908,6 +966,28 @@ private:
     std::chrono::steady_clock::time_point lostHideAt_{};
 
     // Controllo remoto (REMOTE)
+    // SPARTITO
+    std::shared_ptr<const Score> score_;
+    ScoreSetup scoreSetup_;
+    std::string scFileText_, scInfoText_, scLevelText_;
+    Fl_Box* scFile_ = nullptr;
+    Fl_Box* scInfo_ = nullptr;
+    Fl_Box* scLevel_ = nullptr;
+    Fl_Choice* scPart_ = nullptr;
+    Fl_Choice* scInput_ = nullptr;
+    Fl_Choice* scMode_ = nullptr;
+    Fl_Value_Input* scGate_ = nullptr;
+    Fl_Value_Input* scStop_ = nullptr;
+    Fl_Value_Input* scOffset_ = nullptr;
+    Fl_Value_Input* scTempo_ = nullptr;
+    Fl_Input* scGoto_ = nullptr;
+    Fl_Button* scStart_ = nullptr;
+    ConductorView* scConductor_ = nullptr;
+    ScoreRollView* scRoll_ = nullptr;
+    Fl_Double_Window* condWin_ = nullptr;
+    ConductorView* condWinView_ = nullptr;
+    uint64_t scLastSerial_ = 0;
+
     RemoteServer remote_;
     Fl_Check_Button* remEnable_ = nullptr;
     Fl_Input* remPort_ = nullptr;

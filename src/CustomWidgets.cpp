@@ -6,6 +6,7 @@
 #include <qrcodegen.hpp>
 
 #include <FL/Fl.H>
+#include <FL/Fl_Window.H>
 
 #include <cstdio>
 
@@ -1549,6 +1550,299 @@ int StageMap::handle(int event) {
     default:
         return Fl_Widget::handle(event);
     }
+}
+
+} // namespace zl8::gui
+
+// ---------------------------------------------------------------------------
+// Spartito che segue: direttore e rullo
+// ---------------------------------------------------------------------------
+namespace zl8::gui {
+
+ConductorView::ConductorView(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) {}
+
+void ConductorView::setState(const FollowState& s) {
+    st_ = s;
+    redraw();
+}
+
+std::vector<std::pair<double, double>> ConductorView::pattern(int beats) {
+    // Schemi classici visti da chi suona (y verso il basso): il primo
+    // movimento sempre in basso al centro, l'ultimo sale verso l'alto.
+    switch (beats) {
+    case 1: return {{0.0, 0.65}};
+    case 2: return {{0.0, 0.65}, {0.35, 0.35}};
+    case 3: return {{0.0, 0.65}, {0.6, 0.4}, {0.2, -0.3}};
+    case 4: return {{0.0, 0.65}, {-0.6, 0.35}, {0.65, 0.35}, {0.2, -0.3}};
+    case 5: return {{0.0, 0.65}, {-0.45, 0.4}, {-0.75, 0.25}, {0.65, 0.35}, {0.2, -0.3}};
+    case 6: return {{0.0, 0.65}, {-0.35, 0.45}, {-0.7, 0.3}, {0.35, 0.45}, {0.7, 0.3}, {0.2, -0.3}};
+    default: break;
+    }
+    // Altri: in basso, poi da sinistra a destra, ultimo in alto.
+    std::vector<std::pair<double, double>> p{{0.0, 0.65}};
+    const int mid = std::max(0, beats - 2);
+    for (int i = 0; i < mid; ++i) p.push_back({-0.75 + 1.5 * (i + 0.5) / mid, 0.35});
+    if (beats > 1) p.push_back({0.2, -0.3});
+    return p;
+}
+
+std::pair<double, double> ConductorView::baton(int beats, int beat, double phase) {
+    const auto p = pattern(std::max(1, beats));
+    const size_t n = p.size();
+    const size_t a = static_cast<size_t>(std::clamp(beat, 1, static_cast<int>(n))) - 1, b = (a + 1) % n;
+    // Curva da un movimento al successivo con rimbalzo verso l'alto: la
+    // bacchetta rallenta in cima e accelera verso il punto di battuta.
+    const double t = std::clamp(phase, 0.0, 1.0);
+    const double e = t * t * (3 - 2 * t);
+    // Rimbalzo: dall'ultimo movimento la bacchetta sale e ricade sull'1.
+    const bool last = b == 0;
+    const double cx = last ? p[a].first : (p[a].first + p[b].first) / 2;
+    const double cy = std::min(p[a].second, p[b].second) - (last ? 0.55 : 0.4);
+    const double u = 1 - e;
+    const double x = u * u * p[a].first + 2 * u * e * cx + e * e * p[b].first;
+    const double y = u * u * p[a].second + 2 * u * e * cy + e * e * p[b].second;
+    return {x, y};
+}
+
+void ConductorView::draw() {
+    fl_push_clip(x(), y(), w(), h());
+    fl_color(fl_rgb_color(14, 14, 16));
+    fl_rectf(x(), y(), w(), h());
+    const bool active = st_.status == FollowStatus::Following || st_.status == FollowStatus::Lost;
+    const Fl_Color orange = fl_rgb_color(240, 130, 30), dim = fl_rgb_color(70, 70, 76), text = fl_rgb_color(235, 235, 235);
+    const int pad = std::max(8, w() / 60);
+    // In alto: battuta, segno di chiamata, stato.
+    const int topH = std::max(40, h() / 7);
+    char buf[160];
+    fl_font(FL_HELVETICA_BOLD, std::max(14, topH * 2 / 5));
+    fl_color(fl_rgb_color(170, 170, 175));
+    fl_draw("BATTUTA", x() + pad, y() + pad, w() / 3, topH / 3, FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    fl_font(FL_HELVETICA_BOLD, std::max(18, topH * 4 / 5));
+    fl_color(text);
+    fl_draw(st_.measure >= 0 ? st_.measureNumber.c_str() : "-", x() + pad, y() + pad + topH / 3, w() / 3,
+            topH, FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    if (!st_.rehearsal.empty()) {
+        const int bs = topH;
+        const int bx = x() + w() / 2 - bs / 2, by = y() + pad;
+        fl_color(orange);
+        fl_rect(bx, by, bs, bs);
+        fl_rect(bx + 1, by + 1, bs - 2, bs - 2);
+        fl_font(FL_HELVETICA_BOLD, std::max(14, bs * 3 / 5));
+        fl_draw(st_.rehearsal.c_str(), bx, by, bs, bs, FL_ALIGN_CENTER);
+    }
+    fl_font(FL_HELVETICA_BOLD, std::max(12, topH / 3));
+    const Fl_Color stc = st_.status == FollowStatus::Following ? fl_rgb_color(90, 210, 110)
+                         : st_.status == FollowStatus::Lost    ? fl_rgb_color(245, 190, 60)
+                         : st_.status == FollowStatus::Stopped ? fl_rgb_color(235, 80, 70)
+                                                               : fl_rgb_color(170, 170, 175);
+    fl_color(stc);
+    fl_draw(followStatusName(st_.status), x() + w() * 2 / 3, y() + pad, w() / 3 - pad, topH / 3, FL_ALIGN_RIGHT | FL_ALIGN_TOP);
+    if (st_.bpm > 0) {
+        std::snprintf(buf, sizeof buf, "%.0f BPM", st_.bpm / st_.beatUnit);
+        fl_color(text);
+        fl_font(FL_HELVETICA_BOLD, std::max(16, topH * 3 / 5));
+        fl_draw(buf, x() + w() * 2 / 3, y() + pad + topH / 3, w() / 3 - pad, topH * 2 / 3, FL_ALIGN_RIGHT | FL_ALIGN_TOP);
+        if (std::fabs(st_.tempoRatio - 1.0) > 0.03) {
+            std::snprintf(buf, sizeof buf, "scritto %.0f  (%+.0f%%)", st_.scoreBpm / st_.beatUnit, (st_.tempoRatio - 1) * 100);
+            fl_font(FL_HELVETICA, std::max(11, topH / 4));
+            fl_color(fl_rgb_color(170, 170, 175));
+            fl_draw(buf, x() + w() * 2 / 3, y() + pad + topH, w() / 3 - pad, topH / 3, FL_ALIGN_RIGHT | FL_ALIGN_TOP);
+        }
+    }
+
+    // In basso: prossima indicazione.
+    const int botH = std::max(24, h() / 10);
+    if (!st_.nextMark.empty() && st_.status != FollowStatus::NoScore) {
+        std::snprintf(buf, sizeof buf, "tra %.0f: %s", std::ceil(st_.nextMarkBeats), st_.nextMark.c_str());
+        fl_font(FL_HELVETICA_BOLD, std::max(12, botH / 2));
+        fl_color(st_.nextMarkBeats <= st_.beatsInMeasure ? orange : fl_rgb_color(170, 170, 175));
+        fl_draw(buf, x() + pad, y() + h() - botH, w() - 2 * pad, botH - pad, FL_ALIGN_CENTER);
+    }
+
+    // Centro: gesto + numero del movimento.
+    const int areaY = y() + topH + 2 * pad, areaH = h() - topH - botH - 3 * pad;
+    const int n = std::max(1, st_.beatsInMeasure);
+    const int side = std::max(20, std::min(w() * 3 / 5, areaH));
+    const int gx = x() + w() / 2 + (w() > areaH * 2 ? side / 3 : 0), gy = areaY + areaH / 2;
+    const double rad = side / 2.0;
+    if (st_.status != FollowStatus::NoScore && st_.beat > 0) {
+        // Traccia del gesto.
+        fl_color(dim);
+        fl_line_style(FL_SOLID, std::max(2, side / 120));
+        for (int b = 1; b <= n; ++b) {
+            fl_begin_line();
+            for (int k = 0; k <= 24; ++k) {
+                const auto [px, py] = baton(n, b, k / 24.0);
+                fl_vertex(gx + px * rad, gy + py * rad);
+            }
+            fl_end_line();
+        }
+        fl_line_style(0);
+        const auto pts = pattern(n);
+        fl_font(FL_HELVETICA_BOLD, std::max(10, side / 16));
+        for (size_t i = 0; i < pts.size(); ++i) {
+            const int px = static_cast<int>(gx + pts[i].first * rad), py = static_cast<int>(gy + pts[i].second * rad);
+            const bool cur = static_cast<int>(i) + 1 == st_.beat;
+            fl_color(cur ? orange : dim);
+            const int r = std::max(4, side / 40);
+            fl_pie(px - r, py - r, 2 * r, 2 * r, 0, 360);
+            std::snprintf(buf, sizeof buf, "%d", static_cast<int>(i) + 1);
+            fl_draw(buf, px + r + 2, py - 2 * r, 3 * r, 2 * r, FL_ALIGN_LEFT);
+        }
+        // Punta della bacchetta.
+        const double ph = active ? st_.beatPhase : 0.0;
+        const auto [bx, by] = baton(n, st_.beat, ph);
+        const int br = std::max(8, side / 18);
+        // Lampo sul punto di battuta (inizio del movimento).
+        const double flash = active ? std::max(0.0, 1.0 - ph * 4.0) : 0.0;
+        const auto mix = [&](int a, int b) { return static_cast<uchar>(a + (b - a) * flash); };
+        fl_color(fl_rgb_color(mix(240, 255), mix(130, 240), mix(30, 200)));
+        const int rr = static_cast<int>(br * (1.0 + 0.6 * flash));
+        fl_pie(static_cast<int>(gx + bx * rad) - rr, static_cast<int>(gy + by * rad) - rr, 2 * rr, 2 * rr, 0, 360);
+    }
+    // Numero del movimento, grande a sinistra del gesto.
+    if (st_.beat > 0) {
+        std::snprintf(buf, sizeof buf, "%d", st_.beat);
+        const int fs = std::max(30, std::min(areaH * 2 / 3, w() / 4));
+        fl_font(FL_HELVETICA_BOLD, fs);
+        fl_color(active ? text : fl_rgb_color(120, 120, 125));
+        const int bw = w() > areaH * 2 ? w() / 3 : w() / 4;
+        fl_draw(buf, x() + pad, areaY, bw, areaH, FL_ALIGN_CENTER);
+        std::snprintf(buf, sizeof buf, "di %d", n);
+        fl_font(FL_HELVETICA_BOLD, std::max(12, fs / 6));
+        fl_color(fl_rgb_color(150, 150, 155));
+        fl_draw(buf, x() + pad, areaY + areaH / 2 + fs / 2, bw, fs / 4, FL_ALIGN_CENTER);
+    } else {
+        fl_font(FL_HELVETICA_BOLD, std::max(14, h() / 16));
+        fl_color(fl_rgb_color(150, 150, 155));
+        fl_draw(st_.status == FollowStatus::NoScore ? "Apri uno spartito MusicXML" : followStatusName(st_.status),
+                x(), areaY, w(), areaH, FL_ALIGN_CENTER);
+    }
+    fl_pop_clip();
+}
+
+int ConductorView::handle(int event) {
+    if (event == FL_PUSH && fullscreenOnDoubleClick && Fl::event_clicks() > 0) {
+        if (auto* win = window()) {
+            if (win->fullscreen_active()) win->fullscreen_off();
+            else win->fullscreen();
+        }
+        return 1;
+    }
+    if (event == FL_PUSH && fullscreenOnDoubleClick) return 1;
+    return Fl_Widget::handle(event);
+}
+
+ScoreRollView::ScoreRollView(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) {}
+
+void ScoreRollView::setScore(std::shared_ptr<const Score> score, uint64_t partMask) {
+    score_ = std::move(score);
+    mask_ = partMask;
+    lo_ = 127;
+    hi_ = 0;
+    if (score_)
+        for (const auto& n : score_->notes) {
+            lo_ = std::min(lo_, n.midi);
+            hi_ = std::max(hi_, n.midi);
+        }
+    if (lo_ > hi_) {
+        lo_ = 60;
+        hi_ = 84;
+    }
+    lo_ -= 2;
+    hi_ += 2;
+    redraw();
+}
+
+void ScoreRollView::setPosition(double pos, bool following) {
+    if (std::fabs(pos - pos_) < 1e-4 && following == following_) return;
+    pos_ = pos;
+    following_ = following;
+    redraw();
+}
+
+namespace {
+constexpr double kRollBefore = 3.0, kRollAfter = 13.0;  // quarti visibili prima e dopo il cursore
+}
+
+double ScoreRollView::posAt(int px) const {
+    return pos_ - kRollBefore + (px - x()) * (kRollBefore + kRollAfter) / std::max(1, w());
+}
+
+void ScoreRollView::draw() {
+    fl_push_clip(x(), y(), w(), h());
+    fl_color(fl_rgb_color(20, 20, 23));
+    fl_rectf(x(), y(), w(), h());
+    if (!score_ || score_->measures.empty()) {
+        fl_color(fl_rgb_color(120, 120, 125));
+        fl_font(FL_HELVETICA, 14);
+        fl_draw("Nessuno spartito", x(), y(), w(), h(), FL_ALIGN_CENTER);
+        fl_pop_clip();
+        return;
+    }
+    const double span = kRollBefore + kRollAfter, q0 = pos_ - kRollBefore;
+    const double pxq = w() / span;
+    auto X = [&](double q) { return x() + static_cast<int>((q - q0) * pxq); };
+    const int headH = 22;
+    const int ny = y() + headH, nh = h() - headH;
+    auto Y = [&](int midi) { return ny + nh - static_cast<int>((midi - lo_ + 0.5) * nh / (hi_ - lo_ + 1)); };
+    // Battute e segni di chiamata.
+    fl_font(FL_HELVETICA_BOLD, 12);
+    for (size_t i = 0; i < score_->measures.size(); ++i) {
+        const auto& m = score_->measures[i];
+        if (m.start > q0 + span) break;
+        if (m.start + m.length < q0) continue;
+        const int mx = X(m.start);
+        fl_color(fl_rgb_color(85, 85, 92));
+        fl_line(mx, y(), mx, y() + h());
+        fl_color(fl_rgb_color(48, 48, 54));
+        for (double b = m.beatUnit(); b < m.length - 1e-6; b += m.beatUnit()) fl_line(X(m.start + b), ny, X(m.start + b), y() + h());
+        fl_color(fl_rgb_color(200, 200, 205));
+        fl_draw(m.number.c_str(), mx + 3, y() + 2, 60, headH - 4, FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    }
+    for (const auto& mk : score_->marks) {
+        if (mk.pos < q0 || mk.pos > q0 + span) continue;
+        if (mk.kind != ScoreMark::Kind::Rehearsal && mk.kind != ScoreMark::Kind::Dynamic) continue;
+        const int mx = X(mk.pos);
+        fl_font(mk.kind == ScoreMark::Kind::Dynamic ? FL_TIMES_BOLD_ITALIC : FL_HELVETICA_BOLD, 13);
+        const int tw = static_cast<int>(fl_width(mk.text.c_str())) + 8;
+        fl_color(fl_rgb_color(240, 130, 30));
+        if (mk.kind == ScoreMark::Kind::Rehearsal) {
+            fl_rect(mx + 28, y() + 2, tw, headH - 4);
+            fl_draw(mk.text.c_str(), mx + 28, y() + 2, tw, headH - 4, FL_ALIGN_CENTER);
+        } else {
+            fl_draw(mk.text.c_str(), mx + 2, y() + h() - 18, tw, 16, FL_ALIGN_LEFT);
+        }
+    }
+    // Note: prima le parti non seguite (grigie), poi quelle seguite.
+    const int nhgt = std::max(3, nh / (hi_ - lo_ + 1));
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& n : score_->notes) {
+            if (n.onset > q0 + span) break;
+            if (n.onset + n.dur < q0) continue;
+            const bool followed = !mask_ || (n.part < 64 && (mask_ >> n.part) & 1u);
+            if (followed != (pass == 1)) continue;
+            const bool now = n.onset <= pos_ && pos_ < n.onset + n.dur;
+            fl_color(!followed ? fl_rgb_color(80, 80, 88) : now ? fl_rgb_color(255, 200, 110) : fl_rgb_color(230, 120, 30));
+            const int x0 = X(n.onset) + 1, x1 = X(n.onset + n.dur) - 1;
+            fl_rectf(x0, Y(n.midi) - nhgt / 2, std::max(2, x1 - x0), nhgt);
+        }
+    }
+    // Cursore.
+    const int cx = X(pos_);
+    fl_color(following_ ? fl_rgb_color(90, 210, 110) : fl_rgb_color(235, 235, 235));
+    fl_rectf(cx - 1, y(), 3, h());
+    fl_pop_clip();
+}
+
+int ScoreRollView::handle(int event) {
+    if (event == FL_PUSH && score_ && !score_->measures.empty()) {
+        const double p = std::clamp(posAt(Fl::event_x()), 0.0, score_->length());
+        const int m = score_->measureAt(p);
+        if (onLocate && m >= 0) onLocate(score_->measures[static_cast<size_t>(m)].start);
+        return 1;
+    }
+    return Fl_Widget::handle(event);
 }
 
 } // namespace zl8::gui

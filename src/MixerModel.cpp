@@ -1213,6 +1213,23 @@ bool copyPlayerFiles(PlayerSetup& ps, const fs::path& audioDir, std::vector<std:
 }
 } // namespace
 
+std::string scoreSetupToJson(const ScoreSetup& sc, const fs::path& baseDir) {
+    return scoreJson(sc, baseDir).dump(2) + "\n";
+}
+
+bool scoreSetupFromJson(std::string_view text, const fs::path& baseDir, ScoreSetup& out) {
+    const json j = json::parse(text.begin(), text.end(), nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+    ScoreSetup sc;
+    try {
+        scoreFrom(j, baseDir, sc);
+    } catch (const json::exception&) {
+        return false;
+    }
+    out = sc;
+    return true;
+}
+
 // Lo spartito viaggia con le basi (stessa cartella Audio/ dell'esportazione).
 static bool copyScoreFile(ScoreSetup& sc, const fs::path& dir, std::vector<std::string>& used, std::string& error) {
     if (sc.file.empty()) return true;

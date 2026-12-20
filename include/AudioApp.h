@@ -1468,6 +1468,9 @@ struct ScoreSetup {
     std::filesystem::path file;  // vuoto = nessuno spartito
     FollowSettings follow;
 };
+// Lo stesso oggetto JSON del profilo (config/spartito.json senza profilo).
+std::string scoreSetupToJson(const ScoreSetup& sc, const std::filesystem::path& baseDir);
+bool scoreSetupFromJson(std::string_view text, const std::filesystem::path& baseDir, ScoreSetup& out);
 
 // Il callback audio copia l'ingresso scelto in una coda lock-free; un thread
 // calcola un cromagramma ogni ~20 ms e aggiorna la posizione con un modello
@@ -1751,6 +1754,8 @@ std::vector<LocalAddress> localIPv4Addresses();
 
 // Pagina web per il telefono (web/remote.html, incorporata dalla build).
 std::string_view remotePageHtml();
+// Pagina del direttore per i musicisti (web/direttore.html).
+std::string_view conductorPageHtml();
 
 class RemoteServer {
 public:
@@ -1766,6 +1771,8 @@ public:
     unsigned port() const;
 
     void publishState(std::string json);              // thread GUI
+    // Spartito che segue: stato del direttore per /direttore (senza PIN, sola lettura).
+    void publishScore(std::string json);              // thread GUI
     std::vector<RemoteCommand> takeCommands();        // thread GUI
 
     struct Client {
