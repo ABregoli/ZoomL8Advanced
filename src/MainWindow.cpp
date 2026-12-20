@@ -85,6 +85,7 @@ constexpr ScreenInfo kScreens[] = {
     {"STAGE", 10, "Mappa del palco: dove sono le sorgenti, con livello e regolazione rapida."},
     {"SPECTRUM", 4, "Analizzatori FFT individuali per ogni ingresso, 20 Hz - 20 kHz."},
     {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor e anti-Larsen (Fase 6)."},
+    {"EFFECTS", 13, "Effetti d'insert per ingresso: cassa armonica, drive, tono, chorus, delay, riverbero."},
     {"BACKING TRACK", 8, "Base stereo, multitraccia sincronizzata, loop e click."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sincronizzata, con sessioni."},
     {"SONG PROFILES", 9, "Profili per brano: salvataggio e richiamo di tutte le impostazioni."},
@@ -420,6 +421,7 @@ void MainWindow::buildScreens(int W, int ch) {
                       : sc == Screen::Stage    ? buildStage(0, cy, W, ch)
                       : sc == Screen::Spectrum  ? buildSpectrum(0, cy, W, ch)
                       : sc == Screen::Equalizer ? buildEqualizer(0, cy, W, ch)
+                      : sc == Screen::Effects   ? buildEffects(0, cy, W, ch)
                       : sc == Screen::Recording ? buildRecording(0, cy, W, ch)
                       : sc == Screen::BackingTrack ? buildBacking(0, cy, W, ch)
                       : sc == Screen::SongProfiles ? buildProfiles(0, cy, W, ch)
@@ -951,6 +953,7 @@ void MainWindow::rebuildMixerStrips() {
     refreshMixerNote();
     publishMixer();
     refreshStageList();
+    refreshFxPanel();
     if (stPop_ && stPop_->shown()) {
         if (stPopG_ < mixer_.stripCount()) refreshStagePopup();
         else stPop_->hide();
@@ -962,6 +965,8 @@ void MainWindow::publishMixer() {
     auto snap = mixer_.snapshot();
     snap.rampSec = rampSec_;  // 10 ms, o la transizione di scena/brano
     engine_.setMixer(snap);
+    // Effetti: stesso momento (scene, profili, stato salvato all'avvio).
+    publishEffects();
     // Valori in dB sotto i fader.
     auto fmt = [](float db) {
         char buf[16];
@@ -1148,6 +1153,7 @@ void MainWindow::onTimer() {
         if (c < strips_.size() && strips_[c].global == c) strips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
         if (c < monStrips_.size() && monStrips_[c].global == c) monStrips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
         if (c < recMeterIn_) recMeters_->update(c, m.peak, m.rms, m.clip, dt);
+        if (c == fxSel_ && fxMeter_) fxMeter_->update(0, m.peak, m.rms, m.clip, dt);
     }
     // Canali virtuali: una lettura per meter, poi le strisce che li mostrano.
     for (unsigned v = 0; v < kVirtualChannels; ++v) {
@@ -1199,6 +1205,7 @@ void MainWindow::onTimer() {
     updateAntiLarsen();
     updateRecording();
     updateBacking();
+    updateEffects();
     updateLive();
     updateUpdates();
     updateRemote();
@@ -2280,6 +2287,427 @@ void MainWindow::setStatus(const std::string& text) {
     statusText_ = "  " + text;
     status_->label(statusText_.c_str());
     status_->redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Schermata EFFECTS: effetti d'insert per ingresso (violino elettrico & co.)
+// ---------------------------------------------------------------------------
+namespace {
+// Descrizione di una manopola: nome, limiti, predefinito, formato, scala, log.
+struct KnobSpec {
+    const char* name;
+    double lo, hi, def;
+    const char* fmt;
+    double scale;
+    bool log;
+    const char* tip;
+};
+struct ModuleSpec {
+    const char* title;
+    const char* hint;
+    Fl_Color color;
+    std::vector<KnobSpec> knobs;
+};
+const std::array<ModuleSpec, 7>& fxModuleSpecs() {
+    static const std::array<ModuleSpec, 7> specs = {{
+        {"COMPRESSORE", "Livello più costante: l'arco non sparisce nei piano e non esplode nei forte.",
+         fl_rgb_color(90, 170, 240),
+         {{"Soglia", -60, 0, -24, "%.0f dB", 1, false, "Sopra questo livello il segnale viene compresso"},
+          {"Rapporto", 1, 20, 3, "%.1f:1", 1, true, "Quanto comprimere: 2:1 leggero, 8:1 deciso"},
+          {"Attacco", 0.5, 100, 10, "%.1f ms", 1, true, "Rapidità di intervento: lento lascia passare l'attacco dell'arco"},
+          {"Rilascio", 20, 1000, 150, "%.0f ms", 1, true, "Tempo di ritorno dopo la compressione"},
+          {"Guadagno", 0, 24, 0, "+%.1f dB", 1, false, "Recupera il volume tolto dalla compressione"}}},
+        {"CORPO ACUSTICO", "Le risonanze della cassa armonica che il piezo non sente.",
+         fl_rgb_color(200, 140, 70),
+         {{"Corpo", 0, 1, 0.7, "%.0f %%", 100, false, "0 = solo piezo, 100 = solo corpo simulato"},
+          {"Misura", 0.8, 1.3, 1.0, "%.2fx", 1, false, "Corpo più grande = risonanze più basse (viola: ~1,15)"},
+          {"Risonanza", 0, 1, 0.5, "%.0f %%", 100, false, "Durata delle risonanze del legno"},
+          {"Anti-piezo", 0, 1, 0.5, "%.0f %%", 100, false, "Toglie il suono nasale (1,3 kHz) e frizzante (sopra 7 kHz) del pickup"}}},
+        {"DRIVE", "Saturazione: valvola = calda, overdrive = graffiante, fuzz = distorto.",
+         fl_rgb_color(230, 70, 50),
+         {{"Drive", 0, 1, 0.3, "%.0f %%", 100, false, "Quantità di saturazione"},
+          {"Tono", 0, 1, 0.5, "%.0f %%", 100, false, "Filtro dopo la saturazione: basso = scuro, alto = aperto"},
+          {"Mix", 0, 1, 1.0, "%.0f %%", 100, false, "Parallelo: pulito + saturato"},
+          {"Livello", -24, 12, 0, "%+.1f dB", 1, false, "Volume dopo il drive"}}},
+        {"TONO", "Equalizzazione finale: calore, presenza, aria.",
+         fl_rgb_color(120, 200, 90),
+         {{"Taglio", 20, 300, 80, "%.0f Hz", 1, true, "Taglio dei bassi (passa-alto): toglie rimbombo e rumori di manipolazione"},
+          {"Calore", -12, 12, 0, "%+.1f dB", 1, false, "Campana a 250 Hz: corpo e calore"},
+          {"Presenza", -12, 12, 0, "%+.1f dB", 1, false, "Campana a 2,5 kHz: il violino esce dal mix (+) o si ammorbidisce (-)"},
+          {"Aria", -12, 12, 0, "%+.1f dB", 1, false, "Shelving da 8 kHz: brillantezza dell'arco"}}},
+        {"CHORUS", "Due voci leggermente mosse: suono più largo, effetto sezione.",
+         fl_rgb_color(160, 110, 230),
+         {{"Velocità", 0.1, 5, 0.8, "%.2f Hz", 1, true, "Velocità della modulazione"},
+          {"Profondità", 0, 1, 0.4, "%.0f %%", 100, false, "Ampiezza della modulazione"},
+          {"Mix", 0, 1, 0.35, "%.0f %%", 100, false, "Quantità di effetto"}}},
+        {"DELAY", "Eco: corta per lo slapback, lunga per gli assoli e i tappeti.",
+         fl_rgb_color(60, 190, 190),
+         {{"Tempo", 20, 1500, 350, "%.0f ms", 1, true, "Distanza fra le ripetizioni"},
+          {"Ripetizioni", 0, 0.9, 0.3, "%.0f %%", 100, false, "Ritorno: quante volte si ripete"},
+          {"Tono", 0, 1, 0.5, "%.0f %%", 100, false, "Ripetizioni più scure (basso) o più chiare (alto)"},
+          {"Mix", 0, 1, 0.2, "%.0f %%", 100, false, "Volume delle ripetizioni"}}},
+        {"RIVERBERO", "Lo spazio attorno allo strumento: stanza, sala, chiesa.",
+         fl_rgb_color(90, 130, 230),
+         {{"Ampiezza", 0, 1, 0.6, "%.0f %%", 100, false, "Dimensione dell'ambiente (durata della coda)"},
+          {"Smorzam.", 0, 1, 0.5, "%.0f %%", 100, false, "Coda più scura (alto) o più brillante (basso)"},
+          {"Pre-delay", 0, 200, 20, "%.0f ms", 1, false, "Pausa prima del riverbero: mantiene chiaro l'attacco"},
+          {"Mix", 0, 1, 0.2, "%.0f %%", 100, false, "Quantità di riverbero"}}},
+    }};
+    return specs;
+}
+
+// Puntatori ai valori di FxSettings nell'ordine delle manopole.
+std::array<std::vector<float*>, 7> fxValues(FxSettings& f) {
+    return {{{&f.comp.thresholdDb, &f.comp.ratio, &f.comp.attackMs, &f.comp.releaseMs, &f.comp.makeupDb},
+             {&f.body.mix, &f.body.size, &f.body.resonance, &f.body.piezo},
+             {&f.drive.amount, &f.drive.tone, &f.drive.mix, &f.drive.levelDb},
+             {&f.tone.lowCutHz, &f.tone.warmthDb, &f.tone.presenceDb, &f.tone.airDb},
+             {&f.chorus.rateHz, &f.chorus.depth, &f.chorus.mix},
+             {&f.delay.timeMs, &f.delay.feedback, &f.delay.tone, &f.delay.mix},
+             {&f.reverb.size, &f.reverb.damping, &f.reverb.preDelayMs, &f.reverb.mix}}};
+}
+std::array<bool*, 7> fxSwitches(FxSettings& f) {
+    return {&f.comp.on, &f.body.on, &f.drive.on, &f.tone.on, &f.chorus.on, &f.delay.on, &f.reverb.on};
+}
+} // namespace
+
+Fl_Group* MainWindow::buildEffects(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Effects)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    auto cb = [](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readFxControls(); };
+
+    // Riga in alto: canale, accensione della catena, preset.
+    int bx = x + 10;
+    auto* chLbl = new Fl_Box(bx, y + 8, 60, 30, "Ingresso");
+    chLbl->labelsize(13);
+    chLbl->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    bx += 62;
+    const int chW = std::clamp(w / 7, 150, 240);
+    fxChannel_ = new Fl_Choice(bx, y + 8, chW, 30);
+    fxChannel_->tooltip("Ingresso a cui applicare gli effetti (es. il canale del violino)");
+    fxChannel_->callback([](Fl_Widget* wd, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const int v = static_cast<Fl_Choice*>(wd)->value();
+        if (v >= 0) self->fxSel_ = static_cast<unsigned>(v);
+        if (self->fxPreset_) self->fxPreset_->value(0);
+        self->refreshFxPanel();
+    }, this);
+    bx += chW + 10;
+    fxOn_ = new LitButton(bx, y + 8, 120, 30, "EFFETTI ON", fl_rgb_color(70, 200, 90));
+    fxOn_->tooltip("Accende o esclude tutta la catena di questo ingresso (confronto con il suono diretto)");
+    fxOn_->callback(cb, this);
+    bx += 130;
+    auto* pLbl = new Fl_Box(bx, y + 8, 50, 30, "Preset");
+    pLbl->labelsize(13);
+    pLbl->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    bx += 52;
+    const int pW = std::clamp(w / 6, 170, 260);
+    fxPreset_ = new Fl_Choice(bx, y + 8, pW, 30);
+    fxPreset_->tooltip("Scegli un suono: viene applicato subito all'ingresso");
+    fxPreset_->callback([](Fl_Widget* wd, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (self->fxRefreshing_ || self->fxSel_ >= self->mixer_.size()) return;
+        const int i = static_cast<Fl_Choice*>(wd)->value();
+        const auto& builtin = builtinFxPresets();
+        FxSettings fx;
+        std::string name;
+        if (i >= 1 && static_cast<size_t>(i) <= builtin.size()) {
+            fx = builtin[static_cast<size_t>(i - 1)].fx;
+            name = builtin[static_cast<size_t>(i - 1)].name;
+        } else if (const size_t u = static_cast<size_t>(i) - builtin.size() - 1;
+                   i > 0 && u < self->fxPresetFiles_.size()) {
+            std::ifstream in(self->fxPresetFiles_[u], std::ios::binary);
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            std::string err;
+            if (!in || !fxPresetFromJson(ss.str(), fx, err)) {
+                self->setStatus("Preset non caricato: " + (err.empty() ? std::string("file illeggibile") : err));
+                return;
+            }
+            name = std::filesystem::path(self->fxPresetFiles_[u]).stem().string();
+        } else {
+            return;
+        }
+        self->mixer_.channel(self->fxSel_).fx = fx;
+        self->refreshFxPanel();
+        self->publishEffects();
+        self->setStatus("Effetti \"" + name + "\" su " + self->mixer_.channel(self->fxSel_).name);
+    }, this);
+    bx += pW + 8;
+    auto* save = new Fl_Button(bx, y + 8, 110, 30, "Salva preset");
+    save->labelsize(12);
+    save->tooltip("Salva la catena di questo ingresso fra i preset (cartella Profiles/Effetti)");
+    save->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (self->fxSel_ >= self->mixer_.size()) return;
+        const char* name = fl_input("Nome del preset di effetti:", "Il mio violino");
+        if (!name || !*name) return;
+        const auto dir = self->paths_.profiles / "Effetti";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const auto file = dir / (presetFileName(name) + ".json");
+        const auto tmp = dir / (presetFileName(name) + ".json.tmp");
+        bool ok = false;
+        {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            out << fxPresetToJson(self->mixer_.channel(self->fxSel_).fx, name);
+            out.flush();
+            ok = static_cast<bool>(out);
+        }
+        if (ok) std::filesystem::rename(tmp, file, ec);
+        if (!ok || ec) {
+            std::filesystem::remove(tmp, ec);
+            self->setStatus("Preset non salvato in " + dir.string());
+            return;
+        }
+        self->refreshFxPresets();
+        self->setStatus("Preset di effetti salvato: " + file.string());
+    }, this);
+    bx += 118;
+    auto* reset = new Fl_Button(bx, y + 8, 90, 30, "Azzera");
+    reset->labelsize(12);
+    reset->tooltip("Spegne tutti gli effetti di questo ingresso e riporta i valori iniziali");
+    reset->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if (self->fxSel_ >= self->mixer_.size()) return;
+        if (fl_choice("Azzerare gli effetti di %s?", "Annulla", "Azzera", nullptr,
+                      self->mixer_.channel(self->fxSel_).name.c_str()) != 1)
+            return;
+        self->mixer_.channel(self->fxSel_).fx = FxSettings{};
+        self->fxPreset_->value(0);
+        self->refreshFxPanel();
+        self->publishEffects();
+    }, this);
+
+    fxInfo_ = new Fl_Box(x + 10, y + 42, w - 20, 22);
+    fxInfo_->labelsize(12);
+    fxInfo_->labelcolor(fl_rgb_color(170, 170, 170));
+    fxInfo_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+    sizeLabels_.push_back(fxInfo_);
+
+    // Pannelli: INGRESSO/USCITA + 7 blocchi, in ordine di elaborazione, su 2 righe da 4.
+    const int top = y + 68, gap = 8;
+    const int pw = (w - 20 - 3 * gap) / 4;
+    const int ph = (h - (top - y) - 8 - gap) / 2;
+    auto panelAt = [&](int k, int& px, int& py) {
+        px = x + 10 + (k % 4) * (pw + gap);
+        py = top + (k / 4) * (ph + gap);
+    };
+    auto panelBox = [&](int px, int py) {
+        auto* bg = new Fl_Box(px, py, pw, ph);
+        bg->box(FL_FLAT_BOX);
+        bg->color(fl_rgb_color(30, 30, 33));
+    };
+    auto hintBox = [&](int px, int py, const char* text) {
+        auto* hb = new Fl_Box(px + 6, py + ph - 38, pw - 12, 34, text);
+        hb->labelsize(11);
+        hb->labelcolor(fl_rgb_color(150, 150, 150));
+        hb->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
+    };
+    // Altezza delle manopole: lo spazio fra titolo (e menu) e descrizione.
+    auto knobRow = [&](int px, int kyTop, int kyBottom, const std::vector<KnobSpec>& ks, Fl_Color ring,
+                       std::vector<FxKnob*>& out) {
+        const int n = static_cast<int>(ks.size());
+        const int kw = std::min(92, (pw - 8) / 5);  // stessa misura in tutti i pannelli (max 5 manopole)
+        const int kh = std::clamp(kyBottom - kyTop, 50, std::max(50, kw + 30));
+        const int kx0 = px + (pw - kw * n) / 2;
+        const int ky = kyTop + std::max(0, (kyBottom - kyTop - kh) / 2);
+        for (int i = 0; i < n; ++i) {
+            const auto& s = ks[static_cast<size_t>(i)];
+            auto* k = new FxKnob(kx0 + i * kw, ky, kw, kh, s.name, s.lo, s.hi, s.def, s.fmt, s.scale, s.log);
+            k->ringColor(ring);
+            k->color(fl_rgb_color(30, 30, 33));
+            k->labelsize(kw < 60 ? 10 : 11);
+            k->tooltip(s.tip);
+            k->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readFxControls(); }, this);
+            out.push_back(k);
+        }
+    };
+
+    {   // 0: ingresso e uscita della catena, meter, compressione.
+        int px, py;
+        panelAt(0, px, py);
+        panelBox(px, py);
+        auto* t = new Fl_Box(px + 6, py + 4, pw - 12, 28, "INGRESSO / USCITA");
+        t->labelfont(FL_HELVETICA_BOLD);
+        t->labelsize(13);
+        t->labelcolor(fl_rgb_color(230, 230, 230));
+        t->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+        const int mw = std::clamp(pw / 3, 76, 96);
+        const int kw = std::min({92, (pw - mw - 16) / 2, (pw - 8) / 5 + 12});
+        const int kh = std::clamp(ph - 36 - 44 - 26, 50, kw + 30);
+        fxInput_ = new FxKnob(px + 6, py + 36, kw, kh, "Ingresso", -12, 24, 0, "%+.1f dB");
+        fxInput_->color(fl_rgb_color(30, 30, 33));
+        fxInput_->tooltip("Guadagno all'ingresso della catena (piezo debole: alza qui)");
+        fxInput_->callback(cb, this);
+        fxOutput_ = new FxKnob(px + 6 + kw, py + 36, kw, kh, "Uscita", -24, 12, 0, "%+.1f dB");
+        fxOutput_->color(fl_rgb_color(30, 30, 33));
+        fxOutput_->tooltip("Volume all'uscita della catena (verso Master e monitor)");
+        fxOutput_->callback(cb, this);
+        fxMeter_ = new LevelMeterBank(px + pw - mw - 6, py + 36, mw, ph - 36 - 44);
+        fxMeter_->setChannels({"IN", "FX"});
+        fxMeter_->tooltip("IN = segnale diretto dello strumento, FX = dopo gli effetti");
+        fxGr_ = new Fl_Box(px + 6, py + 36 + kh + 2, pw - mw - 18, 22);
+        fxGr_->labelsize(12);
+        fxGr_->labelfont(FL_COURIER_BOLD);
+        fxGr_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+        hintBox(px, py, "Ordine: compressore, corpo, drive, tono, chorus, delay, riverbero.");
+    }
+    const auto& specs = fxModuleSpecs();
+    for (int m = 0; m < kFxModules; ++m) {
+        const auto& sp = specs[static_cast<size_t>(m)];
+        int px, py;
+        panelAt(m + 1, px, py);
+        panelBox(px, py);
+        auto& ui = fxUi_[static_cast<size_t>(m)];
+        ui.knobs.clear();
+        const bool hasType = m == kFxBody || m == kFxDrive;
+        ui.on = new LitButton(px + 6, py + 4, hasType ? pw / 2 - 8 : pw - 12, 28, sp.title, sp.color);
+        ui.on->tooltip("Accende o spegne questo effetto");
+        ui.on->callback([](Fl_Widget* wd, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            // Acceso un effetto con la catena esclusa: si accende anche la catena.
+            if (static_cast<LitButton*>(wd)->value() && !self->fxOn_->value()) self->fxOn_->value(1);
+            self->readFxControls();
+        }, this);
+        ui.type = nullptr;
+        if (hasType) {
+            ui.type = new Fl_Choice(px + pw / 2, py + 4, pw / 2 - 6, 28);
+            if (m == kFxBody)
+                for (unsigned k = 0; k < static_cast<unsigned>(BodyModel::Count); ++k)
+                    ui.type->add(bodyModelName(static_cast<BodyModel>(k)));
+            else
+                for (unsigned k = 0; k < static_cast<unsigned>(DriveType::Count); ++k)
+                    ui.type->add(driveTypeName(static_cast<DriveType>(k)));
+            ui.type->value(0);
+            ui.type->tooltip(m == kFxBody ? "Modello di cassa armonica" : "Tipo di saturazione");
+            ui.type->callback(cb, this);
+        }
+        knobRow(px, py + 36, py + ph - 40, sp.knobs, sp.color, ui.knobs);
+        hintBox(px, py, sp.hint);
+    }
+    g->end();
+    refreshFxPresets();
+    refreshFxPanel();
+    return g;
+}
+
+void MainWindow::refreshFxPresets() {
+    if (!fxPreset_) return;
+    fxPresetFiles_.clear();
+    std::error_code ec;
+    const auto dir = paths_.profiles / "Effetti";
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == ".json") fxPresetFiles_.push_back(it->path().string());
+    std::sort(fxPresetFiles_.begin(), fxPresetFiles_.end());
+    std::vector<std::string> names = {"(scegli un suono)"};
+    for (const auto& p : builtinFxPresets()) names.emplace_back(p.name);
+    for (const auto& f : fxPresetFiles_) names.push_back("Mio: " + std::filesystem::path(f).stem().string());
+    fxRefreshing_ = true;
+    fillChoice(fxPreset_, names, 0);
+    fxRefreshing_ = false;
+}
+
+void MainWindow::refreshFxPanel() {
+    if (!fxChannel_) return;
+    fxRefreshing_ = true;
+    const size_t n = std::min<size_t>(mixer_.size(), kPhysicalMaxChannels);
+    std::vector<std::string> names;
+    for (size_t i = 0; i < n; ++i) {
+        const auto& c = mixer_.channel(i);
+        std::string t = c.name;
+        if (!c.label.empty()) t += " - " + c.label;
+        if (c.fx.enabled) t += "  [FX]";
+        names.push_back(t);
+    }
+    if (names.empty()) {
+        fxChannel_->clear();
+        fxChannel_->add("(nessun ingresso)");
+        fxChannel_->value(0);
+    } else {
+        if (fxSel_ == kNoFxSel) {
+            // Primo ingresso con effetti; altrimenti il primo strumento (non i MASTER L/R dello L-8).
+            fxSel_ = 0;
+            for (size_t i = n; i-- > 0;)
+                if (mixer_.channel(i).name.rfind("MASTER", 0) != 0) fxSel_ = static_cast<unsigned>(i);
+            for (size_t i = n; i-- > 0;)
+                if (mixer_.channel(i).fx.enabled) fxSel_ = static_cast<unsigned>(i);
+        }
+        fxSel_ = std::min<unsigned>(fxSel_, static_cast<unsigned>(names.size() - 1));
+        fillChoice(fxChannel_, names, static_cast<int>(fxSel_));
+    }
+    if (n == 0) fxSel_ = kNoFxSel;
+    FxSettings fx = fxSel_ < n ? mixer_.channel(fxSel_).fx : FxSettings{};
+    fxOn_->value(fx.enabled);
+    fxInput_->value(fx.inputDb);
+    fxOutput_->value(fx.outputDb);
+    const auto vals = fxValues(fx);
+    const auto sw = fxSwitches(fx);
+    for (size_t m = 0; m < fxUi_.size(); ++m) {
+        auto& ui = fxUi_[m];
+        if (!ui.on) continue;
+        ui.on->value(*sw[m]);
+        for (size_t k = 0; k < ui.knobs.size() && k < vals[m].size(); ++k) ui.knobs[k]->value(*vals[m][k]);
+    }
+    if (fxUi_[kFxBody].type) fxUi_[kFxBody].type->value(static_cast<int>(fx.body.model));
+    if (fxUi_[kFxDrive].type) fxUi_[kFxDrive].type->value(static_cast<int>(fx.drive.type));
+    fxInfoText_ = n == 0 ? "Nessun ingresso disponibile: avvia il motore audio (SETTINGS)."
+                         : "Effetti su " + mixer_.channel(fxSel_).name +
+                               ": vanno al Master e ai monitor. Registrazione, SPECTRUM e anti-Larsen usano il segnale diretto.";
+    fxInfo_->label(fxInfoText_.c_str());
+    fxRefreshing_ = false;
+    if (auto* p = fxChannel_->parent()) p->redraw();
+}
+
+void MainWindow::readFxControls() {
+    if (fxRefreshing_ || fxSel_ >= std::min<size_t>(mixer_.size(), kPhysicalMaxChannels)) return;
+    FxSettings& fx = mixer_.channel(fxSel_).fx;
+    const bool wasOn = fx.enabled;
+    fx.enabled = fxOn_->value() != 0;
+    fx.inputDb = static_cast<float>(fxInput_->value());
+    fx.outputDb = static_cast<float>(fxOutput_->value());
+    const auto vals = fxValues(fx);
+    const auto sw = fxSwitches(fx);
+    for (size_t m = 0; m < fxUi_.size(); ++m) {
+        auto& ui = fxUi_[m];
+        *sw[m] = ui.on->value() != 0;
+        for (size_t k = 0; k < ui.knobs.size() && k < vals[m].size(); ++k)
+            *vals[m][k] = static_cast<float>(ui.knobs[k]->value());
+    }
+    if (const int t = fxUi_[kFxBody].type->value(); t >= 0) fx.body.model = static_cast<BodyModel>(t);
+    if (const int t = fxUi_[kFxDrive].type->value(); t >= 0) fx.drive.type = static_cast<DriveType>(t);
+    sanitizeFx(fx);
+    if (wasOn != fx.enabled) refreshFxPanel();  // [FX] nel menu degli ingressi
+    publishEffects();
+}
+
+void MainWindow::publishEffects() { engine_.setEffects(mixer_.fxSnapshot()); }
+
+void MainWindow::updateEffects() {
+    if (!fxMeter_) return;
+    const bool visible = tabs_->value() == screens_[static_cast<size_t>(Screen::Effects)];
+    if (!visible) return;
+    const float dt = static_cast<float>(kTimerSec);
+    // IN arriva dalla lettura comune degli ingressi (onTimer); OUT da qui.
+    if (fxSel_ < mixer_.size() && mixer_.channel(fxSel_).fx.enabled) {
+        const auto m = engine_.readFxMeter(fxSel_);
+        fxMeter_->update(1, m.peak, m.rms, m.clip, dt);
+    } else {
+        fxMeter_->update(1, 0, 0, false, dt);
+    }
+    fxMeter_->redraw();
+    const float gr = fxSel_ < kPhysicalMaxChannels ? engine_.fxGainReduction(fxSel_) : 0.0f;
+    fxGrShown_ = std::min(gr, fxGrShown_ + 20.0f * dt);  // risale lentamente per essere leggibile
+    char buf[48];
+    const bool compOn = fxSel_ < mixer_.size() && mixer_.channel(fxSel_).fx.enabled && mixer_.channel(fxSel_).fx.comp.on;
+    if (compOn) std::snprintf(buf, sizeof buf, "Compr. %5.1f dB", fxGrShown_);
+    else std::snprintf(buf, sizeof buf, "Compr. spento");
+    if (fxGrText_ != buf) {
+        fxGrText_ = buf;
+        fxGr_->label(fxGrText_.c_str());
+        fxGr_->redraw();
+    }
 }
 
 // ---------------------------------------------------------------------------

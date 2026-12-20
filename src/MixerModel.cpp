@@ -613,6 +613,13 @@ MixerSnapshot MixerModel::snapshot() const {
     return s;
 }
 
+FxSnapshot MixerModel::fxSnapshot() const {
+    FxSnapshot s;
+    s.channels = static_cast<unsigned>(std::min<size_t>(channels_.size(), kPhysicalMaxChannels));
+    for (unsigned i = 0; i < s.channels; ++i) s.ch[i] = channels_[i].fx;
+    return s;
+}
+
 // ---------------------------------------------------------------------------
 // Fase 5 - Bus monitor
 // ---------------------------------------------------------------------------
@@ -855,6 +862,7 @@ json stripToJson(const ChannelStrip& c) {
     if (!c.label.empty()) j["label"] = c.label;
     if (!c.source.empty()) j["source"] = c.source;
     if (c.stageX >= 0.0f && c.stageY >= 0.0f) j["stage"] = {{"x", c.stageX}, {"y", c.stageY}};
+    j["effects"] = fxSettingsToJson(c.fx);
     return j;
 }
 
@@ -876,6 +884,13 @@ void stripFromJson(const json& c, ChannelStrip& d) {
         } else {
             d.stageX = d.stageY = -1.0f;
         }
+    }
+    // Sempre scritti: un file senza "effects" è precedente agli effetti e
+    // lascia la catena com'è (un profilo vecchio non spegne gli effetti).
+    if (auto e = c.find("effects"); e != c.end() && e->is_object()) {
+        FxSettings fx;  // campi mancanti = valori predefiniti
+        fxSettingsFromJson(*e, fx);
+        d.fx = fx;
     }
 }
 } // namespace

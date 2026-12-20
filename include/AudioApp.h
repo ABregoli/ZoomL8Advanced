@@ -5,6 +5,7 @@
 //   Hardware Zoom L-8         -> ZoomL8Device.cpp    (Fase 2)
 //   Motore audio              -> AudioEngine.cpp     (Fase 2, 3, 5, 8)
 //   DSP                       -> DSPProcessor.cpp    (Fase 4, 5, 6)
+//   Effetti d'insert          -> EffectsProcessor.cpp
 //   Registrazione             -> RecordingEngine.cpp (Fase 7)
 // Le classi delle fasi successive verranno dichiarate qui quando implementate.
 #pragma once
@@ -485,6 +486,129 @@ void panGains(float pan, float& left, float& right);
 float faderPosToDb(float pos);
 float faderDbToPos(float db);
 
+// ===========================================================================
+// EFFETTI D'INSERT PER CANALE (EffectsProcessor.cpp)
+// ===========================================================================
+// Pensati per il violino elettrico con pickup piezo (suono "secco", nasale e
+// senza cassa), validi per qualsiasi ingresso mono. Ogni ingresso fisico ha
+// la sua catena, in ordine fisso:
+//   ingresso -> compressore -> corpo acustico -> drive -> tono -> chorus
+//   -> delay -> riverbero -> uscita
+// Solo filtri IIR e linee di ritardo: latenza zero. Il segnale con gli
+// effetti va al Master e ai monitor; registrazione, analizzatori e meter di
+// ingresso restano sul segnale diretto dello strumento.
+enum class BodyModel : uint8_t { Violin, DarkViolin, Viola, Bright, Count };
+enum class DriveType : uint8_t { Tube, Overdrive, Fuzz, Count };
+const char* bodyModelName(BodyModel m);
+const char* driveTypeName(DriveType t);
+
+struct FxSettings {
+    bool enabled = false;    // catena accesa (spenta = segnale diretto)
+    float inputDb = 0.0f;    // -12..+24
+    float outputDb = 0.0f;   // -24..+12
+    struct Comp {
+        bool on = false;
+        float thresholdDb = -24.0f;  // -60..0
+        float ratio = 3.0f;          // 1..20
+        float attackMs = 10.0f;      // 0,5..100
+        float releaseMs = 150.0f;    // 20..1000
+        float makeupDb = 0.0f;       // 0..24
+    } comp;
+    // Cassa armonica: risonanze del corpo di uno strumento acustico (modi A0,
+    // B1-, B1+, "bridge hill"...) sommate al segnale del piezo.
+    struct Body {
+        bool on = false;
+        BodyModel model = BodyModel::Violin;
+        float mix = 0.7f;        // 0 = solo piezo, 1 = solo corpo
+        float size = 1.0f;       // 0,8..1,3: corpo più grande = risonanze più basse
+        float resonance = 0.5f;  // 0..1: durata delle risonanze
+        float piezo = 0.5f;      // 0..1: correzione del suono nasale e frizzante del piezo
+    } body;
+    struct Drive {
+        bool on = false;
+        DriveType type = DriveType::Tube;
+        float amount = 0.3f;     // 0..1 (fino a +36 dB prima della saturazione)
+        float tone = 0.5f;       // 0..1: filtro dopo la saturazione 1,2..12 kHz
+        float mix = 1.0f;        // 0..1: parallelo (pulito + saturato)
+        float levelDb = 0.0f;    // -24..+12
+    } drive;
+    struct Tone {
+        bool on = false;
+        float lowCutHz = 80.0f;  // 20..300 (passa-alto)
+        float warmthDb = 0.0f;   // -12..+12, campana a 250 Hz
+        float presenceDb = 0.0f; // -12..+12, campana a 2,5 kHz
+        float airDb = 0.0f;      // -12..+12, shelving da 8 kHz
+    } tone;
+    struct Chorus {
+        bool on = false;
+        float rateHz = 0.8f;     // 0,1..5
+        float depth = 0.4f;      // 0..1
+        float mix = 0.35f;       // 0..1
+    } chorus;
+    struct Delay {
+        bool on = false;
+        float timeMs = 350.0f;   // 20..1500
+        float feedback = 0.3f;   // 0..0,9
+        float tone = 0.5f;       // 0..1: ripetizioni più scure o più chiare
+        float mix = 0.2f;        // 0..1
+    } delay;
+    struct Reverb {
+        bool on = false;
+        float size = 0.6f;       // 0..1
+        float damping = 0.5f;    // 0..1
+        float preDelayMs = 20.0f;// 0..200
+        float mix = 0.2f;        // 0..1
+    } reverb;
+};
+// Riporta i valori nei limiti (NaN compresi).
+void sanitizeFx(FxSettings& fx);
+bool operator==(const FxSettings& a, const FxSettings& b);
+// JSON di una catena (in mixer.json, nei profili e nei preset Profiles/Effetti).
+nlohmann::json fxSettingsToJson(const FxSettings& fx);
+// Campi assenti: si conserva il valore attuale.
+void fxSettingsFromJson(const nlohmann::json& j, FxSettings& fx);
+// Preset di una catena come file a sé.
+std::string fxPresetToJson(const FxSettings& fx, const std::string& name);
+bool fxPresetFromJson(std::string_view text, FxSettings& fx, std::string& error);
+
+// Preset pronti, pensati per il violino elettrico.
+struct FxPreset {
+    const char* name;
+    const char* description;
+    FxSettings fx;
+};
+const std::vector<FxPreset>& builtinFxPresets();
+
+// Catena di effetti mono per il thread audio. prepare() alloca le linee di
+// ritardo; process() non alloca, non blocca e non fa I/O. I parametri vengono
+// inseguiti in ~30 ms; accensione, spegnimento e cambio di modello/tipo di
+// ogni blocco avvengono con una dissolvenza di 20 ms: niente click.
+class FxChain {
+public:
+    FxChain();
+    ~FxChain();
+    FxChain(FxChain&&) noexcept;
+    FxChain& operator=(FxChain&&) noexcept;
+    void prepare(double sampleRate);
+    void setTarget(const FxSettings& fx) noexcept;
+    // in e out possono coincidere.
+    void process(const float* in, float* out, unsigned frames) noexcept;
+    // false: catena spenta e dissolvenza finita (out sarebbe uguale a in).
+    bool active() const noexcept;
+    // Riduzione di guadagno del compressore nell'ultimo buffer (dB, <= 0).
+    float gainReductionDb() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Parametri delle catene degli ingressi fisici per il motore (POD).
+struct FxSnapshot {
+    unsigned channels = 0;
+    FxSettings ch[kPhysicalMaxChannels]{};
+};
+
 struct ChannelStrip {
     std::string name;
     float faderDb = 0.0f;
@@ -496,6 +620,8 @@ struct ChannelStrip {
     std::string source;    // tipo di sorgente (icona), es. "vox"; vedi sourceTypes()
     float stageX = -1.0f;  // posizione sulla mappa del palco 0..1; < 0 = non posizionato
     float stageY = -1.0f;
+    // Effetti d'insert (solo ingressi fisici; ignorati sui canali virtuali).
+    FxSettings fx;
 };
 
 // Libreria dei tipi di sorgente (microfoni e strumenti) per le icone.
@@ -654,6 +780,8 @@ public:
     bool audible(size_t i) const;
 
     MixerSnapshot snapshot() const;
+    // Effetti d'insert degli ingressi fisici.
+    FxSnapshot fxSnapshot() const;
 
     // Fase 5: bus monitor, indipendenti dal Master e dai fader dei canali
     // (mandate pre-fader: né il Master né i fader/mute del MIXER li cambiano).
@@ -1335,6 +1463,11 @@ public:
 
     // Fase 5: parametri dei 4 bus monitor (stesso meccanismo di setMixer).
     void setMonitors(const MonitorSnapshot& snapshot);
+
+    // Effetti d'insert degli ingressi fisici (stesso meccanismo di setMixer).
+    void setEffects(const FxSnapshot& snapshot);
+    MeterReading readFxMeter(unsigned ch);       // uscita della catena
+    float fxGainReduction(unsigned ch) const;    // compressore, dB <= 0
     MeterReading readMonitorMeter(unsigned bus, unsigned side);  // dopo EQ e fader
 
     // Fase 4: analizzatore di spettro (ingressi e bus monitor). Il thread di

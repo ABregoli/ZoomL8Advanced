@@ -257,6 +257,13 @@ struct AudioEngine::Impl {
     std::array<const float*, kMaxChannels> chPtr{};  // sorgente di ogni canale del mixer
     std::array<AtomicMeter, kVirtualChannels> virtMeters;
 
+    // Effetti d'insert degli ingressi fisici.
+    TripleBuffer<FxSnapshot> fxIn;
+    FxSnapshot fxScratch;                          // lettura dal TripleBuffer
+    std::array<FxChain, kPhysicalMaxChannels> fx;
+    std::vector<float> fxBuf;                      // kPhysicalMaxChannels x maxFrames
+    std::array<AtomicMeter, kPhysicalMaxChannels> fxMeters;
+
     // Tono di prova
     std::atomic<float> toneFreq{1000.0f};
     std::atomic<float> toneGain{0.1f};
@@ -351,6 +358,16 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.audioSlot = m.activeSlot.load();
     m.fadeFrom = -1;
     m.click.prepare(sampleRate);
+    m.fxBuf.assign(static_cast<size_t>(kPhysicalMaxChannels) * m.maxFrames, 0.0f);
+    {
+        FxSnapshot* pending = &m.fxScratch;
+        if (!m.fxIn.read(*pending)) pending = nullptr;
+        for (unsigned c = 0; c < kPhysicalMaxChannels; ++c) {
+            m.fx[c].prepare(sampleRate);
+            if (pending) m.fx[c].setTarget(pending->ch[c]);
+        }
+    }
+    for (auto& mt : m.fxMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
     for (auto& mt : m.virtMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
     { MonitorSnapshot pending; if (m.monIn.read(pending)) m.monTarget = pending; }
     for (auto& a : m.monStartL) a.fill(0.0f);
@@ -487,6 +504,28 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         for (unsigned v = 0; v < kVirtualChannels; ++v) {
             m.chPtr[kVirtualBase + v] = m.virtPtr[v];
             mixIdx[nMixIdx++] = kVirtualBase + v;
+        }
+        // 1c. Effetti d'insert: il canale del mixer (Master e monitor) usa il
+        // segnale elaborato; meter di ingresso, analizzatore e registrazione
+        // restano sul segnale diretto.
+        static_assert(std::is_trivially_copyable_v<FxSnapshot>);
+        if (m.fxIn.read(m.fxScratch))
+            for (unsigned c = 0; c < kPhysicalMaxChannels; ++c) m.fx[c].setTarget(m.fxScratch.ch[c]);
+        for (unsigned c = 0; c < nPhys; ++c) {
+            if (!m.fx[c].active()) continue;
+            float* y = m.fxBuf.data() + static_cast<size_t>(c) * m.maxFrames;
+            m.fx[c].process(m.chPtr[c], y, frames);
+            m.chPtr[c] = y;
+            auto& mt = m.fxMeters[c];
+            float pk = 0.0f, ms = mt.meanSquare;
+            for (unsigned i = 0; i < frames; ++i) {
+                pk = std::max(pk, std::fabs(y[i]));
+                ms = y[i] * y[i] + (ms - y[i] * y[i]) * m.rmsCoef;
+            }
+            mt.meanSquare = ms;
+            atomicMax(mt.peak, pk);
+            mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
+            if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
         }
     }
 
@@ -1145,12 +1184,25 @@ void AudioEngine::setMonitors(const MonitorSnapshot& snapshot) {
     impl_->monIn.write(snapshot);
 }
 
+void AudioEngine::setEffects(const FxSnapshot& snapshot) {
+    impl_->fxIn.write(snapshot);
+}
+
+MeterReading AudioEngine::readFxMeter(unsigned ch) {
+    return ch < kPhysicalMaxChannels ? readMeter(impl_->fxMeters[ch]) : MeterReading{};
+}
+
+float AudioEngine::fxGainReduction(unsigned ch) const {
+    return ch < kPhysicalMaxChannels ? impl_->fx[ch].gainReductionDb() : 0.0f;
+}
+
 void AudioEngine::resetClips() {
     for (auto& mt : impl_->inMeters) mt.clip = false;
     for (auto& mt : impl_->outMeters) mt.clip = false;
     for (auto& mt : impl_->masterMeters) mt.clip = false;
     for (auto& mt : impl_->monMeters) mt.clip = false;
     for (auto& mt : impl_->virtMeters) mt.clip = false;
+    for (auto& mt : impl_->fxMeters) mt.clip = false;
 }
 
 void AudioEngine::setMixer(const MixerSnapshot& snapshot) {

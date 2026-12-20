@@ -23,6 +23,7 @@
 //         (posizione, pausa, spostamento, loop, punti, fine), multitraccia
 //         sincronizzata, click al campione giusto, canali virtuali nel mixer,
 //         basi e click nel motore e nella registrazione.
+// Effetti d'insert: vedi test_effects.cpp.
 // Fase 9: profili per brano (JSON, percorsi, archivio, copie, LOCK,
 //         esportazione), scalette, transizioni 50-500 ms, cambio di brano
 //         con dissolvenza e precarico.
@@ -1390,6 +1391,13 @@ static void testNoAllocationInProcess() {
         }
         mm.monitor(1).mono = true;
         rig.e.setMonitors(mm.monitorSnapshot());
+        // Effetti: tutti i blocchi accesi su due canali.
+        for (size_t c : {3u, 5u}) {
+            auto& fx = mm.channel(c).fx;
+            fx = zl8::builtinFxPresets().back().fx;
+            fx.comp.on = fx.body.on = fx.drive.on = fx.tone.on = true;
+        }
+        rig.e.setEffects(mm.fxSnapshot());
         rig.e.analyzer().setEnabled(zl8::kMonitorSourceBase + 1, true);
     }
     rig.run(2, [](unsigned, size_t) { return 0.1f; }); // riscaldamento
@@ -2918,6 +2926,7 @@ static void testChannelLabelsAndStage() {
 }
 
 void testRemoteCommands();
+void testEffects();
 void testRemoteServerHttp();
 void testRebuildProgram();
 
@@ -2978,6 +2987,7 @@ int main(int argc, char** argv) {
     testSongSwitch();
     testUpdatesAndNotes();
     testRecordingCrashSafety();
+    testEffects();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;
