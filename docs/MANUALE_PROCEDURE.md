@@ -20,6 +20,7 @@ per i limiti hardware dello L-8 vedi [PIANO_DI_LAVORO.md](PIANO_DI_LAVORO.md).
 8. [Far regolare la spia ai musicisti dal telefono](#8-far-regolare-la-spia-ai-musicisti-dal-telefono)
 9. [Recuperare una registrazione dopo un blocco](#9-recuperare-una-registrazione-dopo-un-blocco)
 10. [Aggiornare il programma](#10-aggiornare-il-programma)
+11. [Dare al violino elettrico il suono di uno acustico (EFFECTS)](#11-dare-al-violino-elettrico-il-suono-di-uno-acustico-effects)
 
 ## Come viaggia l'audio
 
@@ -226,3 +227,47 @@ aperte e mostra cosa ha recuperato (si perdono al massimo gli ultimi
 3. In caso di errore leggi `config/aggiornamento.log`.
 
 ![Riquadro AGGIORNAMENTI in SETTINGS](img/aggiornamenti.png)
+
+## 11. Dare al violino elettrico il suono di uno acustico (EFFECTS)
+
+Un violino elettrico con pickup piezo (es. Yamaha YEV) ha un suono diretto,
+nasale e senza la "cassa": il piezo sente il ponticello, non il legno che
+risuona. La schermata **EFFECTS** aggiunge una catena di effetti a un
+ingresso, prima del mixer: il suono elaborato va al Master e ai monitor.
+
+**Sullo L-8**
+1. Collega il violino a un canale (es. CH1), con il PAD/guadagno come per
+   una chitarra: il LED non deve diventare rosso nei forte.
+2. Se senti il violino anche dal MASTER dello L-8, quello è il suono
+   **diretto** (senza effetti): abbassa quel canale nel MASTER e nei MIX
+   A/B/C e ascolta il violino dal Master del programma o da un
+   **RITORNO CH7/CH8** (procedure 2-4).
+
+**Nel programma**
+1. Apri **EFFECTS**, scegli l'**Ingresso** del violino.
+2. Scegli un **Preset** di partenza: si sente subito.
+   - *Violino acustico*: cassa armonica e una piccola stanza.
+   - *Violino caldo*: corpo scuro, un filo di valvola, acuti morbidi.
+   - *Viola*, *Solista brillante*, *Sala da concerto*.
+   - *Graffiante* (overdrive), *Distorto (fuzz)*, *Ambient* (eco e riverbero lunghi).
+3. Regola i blocchi (ognuno si accende con il suo tasto colorato):
+   - **CORPO ACUSTICO**: *Corpo* = quanto suono della cassa; *Anti-piezo*
+     toglie il nasale e il frizzante del pickup; *Misura* > 1 = corpo più
+     grande (viola); il menu sceglie il modello.
+   - **TONO**: *Calore* (250 Hz), *Presenza* (2,5 kHz), *Aria* (acuti).
+   - **DRIVE**: *Valvola* = caldo, *Overdrive* = graffiante, *Fuzz* = distorto;
+     *Mix* sotto il 100% mescola pulito e saturato.
+   - **COMPRESSORE**, **CHORUS**, **DELAY**, **RIVERBERO** come su una pedaliera.
+4. **EFFETTI ON** esclude o riaccende tutta la catena: utile per confrontare
+   con il suono diretto. I meter **IN** e **FX** mostrano il livello prima
+   e dopo gli effetti: tienili simili con *Ingresso* e *Uscita*.
+5. **Salva preset** salva il tuo suono in `Profiles/Effetti/`; compare nel
+   menu come *Mio: ...*. Gli effetti si salvano anche nei profili dei brani
+   e nelle scene (es. drive solo nell'assolo).
+
+![EFFECTS: preset "Violino caldo" sul canale 1](img/effects.png)
+
+La registrazione, lo SPECTRUM e l'anti-Larsen usano il segnale diretto
+dello strumento: nelle registrazioni il violino è senza effetti e può
+essere rielaborato dopo. Gli effetti non aggiungono latenza.
+

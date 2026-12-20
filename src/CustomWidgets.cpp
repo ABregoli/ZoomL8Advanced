@@ -310,6 +310,108 @@ int PanKnob::handle(int event) {
     }
 }
 
+FxKnob::FxKnob(int x, int y, int w, int h, const char* label, double lo, double hi, double def, const char* format,
+               double scale, bool logScale)
+    : Fl_Valuator(x, y, w, h, label), def_(def), format_(format), scale_(scale), log_(logScale && lo > 0),
+      ring_(fl_rgb_color(230, 120, 30)) {
+    bounds(lo, hi);
+    value(def);
+    box(FL_NO_BOX);
+    align(FL_ALIGN_INSIDE);  // nome disegnato da draw(), non dal gruppo
+    labelsize(11);
+}
+
+double FxKnob::toPos(double v) const {
+    const double lo = minimum(), hi = maximum();
+    if (hi <= lo) return 0;
+    if (log_) return std::log(std::clamp(v, lo, hi) / lo) / std::log(hi / lo);
+    return (std::clamp(v, lo, hi) - lo) / (hi - lo);
+}
+
+double FxKnob::fromPos(double p) const {
+    const double lo = minimum(), hi = maximum();
+    p = std::clamp(p, 0.0, 1.0);
+    return log_ ? lo * std::pow(hi / lo, p) : lo + p * (hi - lo);
+}
+
+void FxKnob::draw() {
+    fl_rectf(x(), y(), w(), h(), color());  // colore del pannello (impostato da chi la crea)
+    const int textH = 14;
+    // Testo più piccolo se non ci sta nella larghezza della manopola.
+    auto fit = [&](Fl_Font f, const char* t) {
+        int sz = labelsize();
+        fl_font(f, sz);
+        while (sz > 8 && fl_width(t) > w() - 2) fl_font(f, --sz);
+    };
+    fl_color(active_r() ? fl_rgb_color(200, 200, 200) : fl_rgb_color(110, 110, 110));
+    if (label()) {
+        fit(FL_HELVETICA, label());
+        fl_draw(label(), x(), y(), w(), textH, FL_ALIGN_CENTER | FL_ALIGN_CLIP);
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof buf, format_.c_str(), value() * scale_);
+    fit(FL_HELVETICA_BOLD, buf);
+    fl_color(active_r() ? fl_rgb_color(240, 240, 240) : fl_rgb_color(110, 110, 110));
+    fl_draw(buf, x(), y() + h() - textH, w(), textH, FL_ALIGN_CENTER | FL_ALIGN_CLIP);
+    const int d = std::max(10, std::min(w() - 8, h() - 2 * textH - 6));
+    const int cx = x() + w() / 2, cy = y() + textH + (h() - 2 * textH) / 2;
+    const int r = d / 2;
+    // Corona: grigia per tutta la corsa, colorata fino al valore (-135°..+135°).
+    const double pos = toPos(value());
+    fl_line_style(FL_SOLID, 3);
+    fl_color(fl_rgb_color(60, 60, 64));
+    fl_arc(cx - r, cy - r, d, d, -45, 225);
+    fl_color(active_r() ? ring_ : fl_rgb_color(90, 90, 94));
+    if (pos > 0.002) fl_arc(cx - r, cy - r, d, d, 225 - 270 * pos, 225);
+    fl_line_style(0);
+    const int k = std::max(6, d - 10);
+    fl_color(fl_rgb_color(30, 30, 32));
+    fl_pie(cx - k / 2, cy - k / 2, k, k, 0, 360);
+    fl_color(fl_rgb_color(70, 70, 74));
+    fl_pie(cx - k / 2 + 2, cy - k / 2 + 2, k - 4, k - 4, 0, 360);
+    const double ang = (pos * 270.0 - 135.0 - 90.0) * 3.14159265358979 / 180.0;
+    fl_color(fl_rgb_color(240, 240, 240));
+    fl_line_style(FL_SOLID, 2);
+    fl_line(cx + static_cast<int>(std::cos(ang) * k * 0.12), cy + static_cast<int>(std::sin(ang) * k * 0.12),
+            cx + static_cast<int>(std::cos(ang) * (k / 2 - 2)), cy + static_cast<int>(std::sin(ang) * (k / 2 - 2)));
+    fl_line_style(0);
+}
+
+int FxKnob::handle(int event) {
+    switch (event) {
+    case FL_PUSH:
+        if (Fl::event_clicks()) {
+            Fl::event_clicks(0);
+            handle_push();
+            handle_drag(def_);
+            handle_release();
+            return 1;
+        }
+        dragStartY_ = Fl::event_y();
+        dragStartPos_ = toPos(value());
+        handle_push();
+        return 1;
+    case FL_DRAG: {
+        const double span = (Fl::event_state() & FL_SHIFT) ? 800.0 : 160.0;
+        handle_drag(fromPos(dragStartPos_ + (dragStartY_ - Fl::event_y()) / span));
+        return 1;
+    }
+    case FL_RELEASE:
+        handle_release();
+        return 1;
+    case FL_MOUSEWHEEL:
+        handle_push();
+        handle_drag(fromPos(toPos(value()) - Fl::event_dy() * ((Fl::event_state() & FL_SHIFT) ? 0.005 : 0.025)));
+        handle_release();
+        return 1;
+    case FL_ENTER:
+    case FL_LEAVE:
+        return 1;
+    default:
+        return Fl_Valuator::handle(event);
+    }
+}
+
 LitButton::LitButton(int x, int y, int w, int h, const char* label, Fl_Color litColor)
     : Fl_Button(x, y, w, h, label), lit_(litColor) {
     type(FL_TOGGLE_BUTTON);

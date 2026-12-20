@@ -176,6 +176,31 @@ private:
     double dragStartValue_ = 0;
 };
 
+// Manopola degli effetti: nome sopra, valore sotto. Il valore è nelle unità
+// del parametro (dB, ms, Hz, 0..1); 'scale' moltiplica il valore mostrato
+// (0..1 -> 0..100 %), 'logScale' per tempi e frequenze. Trascina in verticale
+// (Shift = fine), rotella, doppio clic = valore predefinito.
+class FxKnob : public Fl_Valuator {
+public:
+    FxKnob(int x, int y, int w, int h, const char* label, double lo, double hi, double def, const char* format,
+           double scale = 1.0, bool logScale = false);
+    void draw() override;
+    int handle(int event) override;
+    double defaultValue() const { return def_; }
+    void ringColor(Fl_Color c) { ring_ = c; redraw(); }
+
+private:
+    double toPos(double v) const;
+    double fromPos(double p) const;
+    double def_;
+    std::string format_;
+    double scale_;
+    bool log_;
+    Fl_Color ring_;
+    int dragStartY_ = 0;
+    double dragStartPos_ = 0;
+};
+
 // Pulsante a levetta illuminato (MUTE rosso, SOLO giallo...).
 class LitButton : public Fl_Button {
 public:
@@ -333,7 +358,7 @@ private:
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
     // I 4 monitor stanno nella schermata MIXER (tasti MASTER / MONITOR 1-4).
-    Mixer, Stage, Spectrum, Equalizer, BackingTrack, Recording,
+    Mixer, Stage, Spectrum, Equalizer, Effects, BackingTrack, Recording,
     SongProfiles, Scenes, Setlist, Live, Remote, Settings, Count
 };
 
@@ -409,6 +434,13 @@ private:
     void updateAntiLarsen();
     void refreshSuspectButtons();
     void applyAntiLarsenControls();
+    // Effetti d'insert per canale (schermata EFFECTS).
+    Fl_Group* buildEffects(int x, int y, int w, int h);
+    void refreshFxPanel();          // canali, preset e controlli dal modello
+    void refreshFxPresets();
+    void readFxControls();          // controlli -> modello -> motore
+    void publishEffects();
+    void updateEffects();           // meter e riduzione del compressore
     Fl_Group* buildRecording(int x, int y, int w, int h);
     void startRecording();
     void stopRecording(const char* reason = nullptr);
@@ -686,6 +718,30 @@ private:
     std::array<std::string, kSuspectButtons> alApplyText_{};
     std::array<float, kSuspectButtons> alApplyHz_{};
     std::array<bool, kSuspectButtons> alFits_{};
+
+    // Schermata EFFECTS
+    unsigned fxSel_ = kNoFxSel;            // ingresso fisico scelto
+    static constexpr unsigned kNoFxSel = ~0u;  // non ancora scelto: primo con effetti o primo strumento
+    Fl_Choice* fxChannel_ = nullptr;
+    LitButton* fxOn_ = nullptr;
+    Fl_Choice* fxPreset_ = nullptr;
+    std::vector<std::string> fxPresetFiles_;   // preset dell'utente (dopo quelli pronti)
+    Fl_Box* fxInfo_ = nullptr;
+    std::string fxInfoText_;
+    FxKnob* fxInput_ = nullptr;
+    FxKnob* fxOutput_ = nullptr;
+    LevelMeterBank* fxMeter_ = nullptr;
+    Fl_Box* fxGr_ = nullptr;
+    std::string fxGrText_;
+    float fxGrShown_ = 0;
+    struct FxModuleUi {
+        LitButton* on = nullptr;
+        Fl_Choice* type = nullptr;          // modello del corpo / tipo di drive
+        std::vector<FxKnob*> knobs;
+    };
+    enum FxModule { kFxComp, kFxBody, kFxDrive, kFxTone, kFxChorus, kFxDelay, kFxReverb, kFxModules };
+    std::array<FxModuleUi, kFxModules> fxUi_{};
+    bool fxRefreshing_ = false;
 
     // Schermata RECORDING (Fase 7)
     std::filesystem::path recRoot_;           // cartella delle sessioni

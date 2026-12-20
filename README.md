@@ -26,6 +26,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 | ![STAGE](docs/img/stage.png) **STAGE**: mappa del palco | ![MIXER, vista monitor](docs/img/monitor-ritorno.png) **MIXER** in vista monitor: mix per le spie |
 | ![EQUALIZER](docs/img/equalizer.png) **EQUALIZER** e anti-Larsen | ![RECORDING](docs/img/recording.png) **RECORDING** multitraccia |
 | ![SETLIST](docs/img/setlist.png) **SETLIST** con precarico | ![LIVE](docs/img/live.png) **LIVE** per il concerto |
+| ![EFFECTS](docs/img/effects.png) **EFFECTS**: cassa armonica, drive e riverbero per il violino elettrico | |
 
 ## Requisiti
 
@@ -278,6 +279,30 @@ grafico compare "CHx … Hz: fuori dal PC" e la barra di stato dice quale
 canale abbassare sullo L-8. "Senza uscita: EQ inattivo" avvisa che l'uscita
 scelta non è assegnata a nessuna uscita USB.
 
+### Effetti per strumento (EFFECTS)
+
+Ogni ingresso fisico ha una catena di effetti d'insert, pensata per il
+violino elettrico con pickup piezo (es. Yamaha YEV-104) ma valida per
+qualsiasi strumento mono. Ordine fisso:
+
+| Blocco | Cosa fa |
+|---|---|
+| COMPRESSORE | soglia, rapporto, attacco, rilascio, guadagno |
+| CORPO ACUSTICO | risonanze della cassa armonica (modelli Violino, Violino scuro, Viola, Brillante: modi A0, B1-, B1+, bridge hill), misura del corpo, durata delle risonanze, correzione del piezo |
+| DRIVE | Valvola (asimmetrica: armoniche pari, calda), Overdrive, Fuzz; tono, mix parallelo, livello. Anti-aliasing ADAA |
+| TONO | taglio dei bassi, calore (250 Hz), presenza (2,5 kHz), aria (8 kHz) |
+| CHORUS | due voci modulate |
+| DELAY | fino a 1,5 s, ripetizioni filtrate |
+| RIVERBERO | Freeverb mono con pre-delay |
+
+Solo filtri IIR e linee di ritardo: **latenza zero**. Parametri inseguiti in
+30 ms e accensioni con dissolvenza di 20 ms (niente click, anche al cambio
+di scena). Il segnale elaborato va al Master e ai monitor; meter di
+ingresso, SPECTRUM, anti-Larsen e registrazione restano sul segnale diretto.
+Otto preset pronti per il violino, preset dell'utente in
+`Profiles/Effetti/`; le catene sono salvate in `mixer.json`, nei profili e
+nelle scene. Procedura: [manuale, punto 11](docs/MANUALE_PROCEDURE.md#11-dare-al-violino-elettrico-il-suono-di-uno-acustico-effects).
+
 ### Registrazione (RECORDING)
 
 **REC** avvia la registrazione delle tracce scelte (ingressi, Mix Master,
@@ -464,12 +489,14 @@ ZoomL8Advanced/
 │   ├── MixerModel.cpp      configurazione JSON, cartelle; poi mixer/profili/scene
 │   ├── AudioEngine.cpp     motore audio, DEMO, meter, limiter, latenza
 │   ├── DSPProcessor.cpp    (Fase 4-8) FFT, EQ, anti-Larsen, click
+│   ├── EffectsProcessor.cpp effetti d'insert (corpo acustico, drive, riverbero...)
 │   ├── RecordingEngine.cpp (Fase 7-8) registrazione, lettura basi
 │   ├── ZoomL8Device.cpp    dispositivi audio, riconoscimento L-8, nomi canali
 │   ├── DiagTool.cpp        strumento diagnostico zl8_diag
 │   ├── MainWindow.cpp      finestra e schermate
 │   └── CustomWidgets.cpp   tema e controlli stile L-8
 ├── tests/test_main.cpp     test funzionali (CTest); tests/data: file audio di prova
+│   (test_effects.cpp, test_remote.cpp, test_update.cpp: effetti, telefono, aggiornamenti)
 ├── config/default.json
 ├── Profiles/  Setlists/  Recordings/
 ```
