@@ -87,6 +87,7 @@ constexpr ScreenInfo kScreens[] = {
     {"SPECTRUM", 4, "Analizzatori FFT individuali per ogni ingresso, 20 Hz - 20 kHz."},
     {"EQUALIZER", 5, "EQ a 20 bande per uscita monitor e anti-Larsen (Fase 6)."},
     {"EFFECTS", 13, "Effetti d'insert per ingresso: cassa armonica, drive, tono, chorus, delay, riverbero."},
+    {"ACCORDATORE", 15, "Accordatore cromatico per violino, chitarra, basso, voce e fiati, dall'ingresso scelto."},
     {"BACKING TRACK", 8, "Base stereo, multitraccia sincronizzata, loop e click."},
     {"SPARTITO", 14, "Spartito MusicXML che segue i musicisti: battuta, movimento e gesto del direttore."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sincronizzata, con sessioni."},
@@ -241,7 +242,8 @@ int restoreState(const WidgetState& st, Fl_Widget* to, const std::vector<const F
     // Widget personalizzati: dati propri.
     adoptAs<SourceBadge>(st.widget, to) || adoptAs<QrView>(st.widget, to) || adoptAs<StageMap>(st.widget, to) ||
         adoptAs<LevelMeterBank>(st.widget, to) || adoptAs<EqGraph>(st.widget, to) ||
-        adoptAs<SpectrumView>(st.widget, to) || adoptAs<WaveformView>(st.widget, to) || adoptAs<LitButton>(st.widget, to);
+        adoptAs<SpectrumView>(st.widget, to) || adoptAs<WaveformView>(st.widget, to) || adoptAs<LitButton>(st.widget, to) ||
+        adoptAs<TunerView>(st.widget, to);
 
     using K = WidgetState::Kind;
     switch (st.kind) {
@@ -428,6 +430,7 @@ void MainWindow::buildScreens(int W, int ch) {
                       : sc == Screen::Recording ? buildRecording(0, cy, W, ch)
                       : sc == Screen::BackingTrack ? buildBacking(0, cy, W, ch)
                       : sc == Screen::Score     ? buildScore(0, cy, W, ch)
+                      : sc == Screen::Tuner     ? buildTuner(0, cy, W, ch)
                       : sc == Screen::SongProfiles ? buildProfiles(0, cy, W, ch)
                       : sc == Screen::Scenes    ? buildScenes(0, cy, W, ch)
                       : sc == Screen::Setlist   ? buildSetlist(0, cy, W, ch)
@@ -1193,6 +1196,7 @@ void MainWindow::onTimer() {
     }
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Spectrum)]) updateSpectrum();
     updateScore();
+    updateTuner();
     // Una lettura per bus (la lettura azzera il picco): MONITOR e LIVE insieme.
     for (unsigned b = 0; b < kMonitorBuses && monMeter_; ++b)
         for (unsigned side = 0; side < 2; ++side) {
@@ -6331,6 +6335,170 @@ std::string MainWindow::scoreStateJson(const FollowState& s) const {
                     {"nextBeats", std::ceil(s.nextMarkBeats)},
                     {"pos", r3(s.pos)}};
     return j.dump();
+}
+
+
+// ---------------------------------------------------------------------------
+// ACCORDATORE
+// ---------------------------------------------------------------------------
+Fl_Group* MainWindow::buildTuner(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::Tuner)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    const int lx = x + 20, lw = std::clamp(w * 34 / 100, 360, 440);
+    const int fx = lx + 110, fw = lw - 110;
+    int yy = y + 12;
+    auto cb = [](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readTunerControls(); };
+
+    sectionTitle(lx, yy, lw, "COSA ASCOLTARE");
+    yy += 28;
+    tuInput_ = new Fl_Choice(fx, yy, fw, 28, "Ingresso");
+    tuInput_->tooltip("L'ingresso del mixer dove è collegato lo strumento da accordare");
+    tuInput_->callback(cb, this);
+    yy += 32;
+    tuGate_ = scoreNumber(fx, yy, 70, "Soglia dB", -90, -10, 1,
+                          "Sotto questo livello l'accordatore non legge (alzala se il rumore del palco dà letture false)");
+    tuGate_->callback(cb, this);
+    tuLevel_ = new Fl_Box(fx + 76, yy, fw - 76, 28);
+    tuLevel_->labelsize(12);
+    tuLevel_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    yy += 38;
+
+    sectionTitle(lx, yy, lw, "STRUMENTO");
+    yy += 28;
+    tuInstrument_ = new Fl_Choice(fx, yy, fw, 28, "Strumento");
+    for (const auto& ins : tunerInstruments()) tuInstrument_->add(menuText(ins.name).c_str());
+    tuInstrument_->tooltip("Con uno strumento a corde la lettura è riferita alla corda più vicina");
+    tuInstrument_->callback(cb, this);
+    yy += 32;
+    tuString_ = new Fl_Choice(fx, yy, fw, 28, "Corda");
+    tuString_->tooltip("Automatica: la corda più vicina alla nota suonata. Una corda scelta: lo scarto è sempre da quella "
+                       "(utile con una corda molto scordata)");
+    tuString_->callback(cb, this);
+    yy += 32;
+    tuTranspose_ = new Fl_Choice(fx, yy, fw, 28, "Tonalità");
+    for (const auto& t : tunerTransposes()) tuTranspose_->add(menuText(t.name).c_str());
+    tuTranspose_->tooltip("Strumenti traspositori: la nota mostrata è quella scritta sulla parte");
+    tuTranspose_->callback(cb, this);
+    yy += 38;
+
+    sectionTitle(lx, yy, lw, "RIFERIMENTO");
+    yy += 28;
+    tuRef_ = scoreNumber(fx, yy, 70, "La4 Hz", 415, 466, 0.5, "Frequenza del La centrale (440 standard, 442-443 orchestra)");
+    tuRef_->callback(cb, this);
+    const int qb = (fw - 76 - 8) / 3;
+    const double quick[] = {440, 442, 443};
+    for (int i = 0; i < 3; ++i) {
+        auto* b = new Fl_Button(fx + 76 + i * (qb + 4), yy, qb, 28);
+        b->copy_label(std::to_string(static_cast<int>(quick[i])).c_str());
+        b->callback([](Fl_Widget* w, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            self->tuRef_->value(std::atof(w->label()));
+            self->readTunerControls();
+        }, this);
+    }
+    yy += 32;
+    tuTol_ = scoreNumber(fx, yy, 70, "Tolleranza", 0.5, 20, 0.5, "Scarto in cent entro cui la nota è intonata (verde)");
+    tuTol_->callback(cb, this);
+    yy += 32;
+    tuNotation_ = new Fl_Choice(fx, yy, fw, 28, "Nomi note");
+    tuNotation_->add("Do Re Mi (italiano)");
+    tuNotation_->add("C D E (inglese)");
+    tuNotation_->callback(cb, this);
+    yy += 38;
+    auto* help = new Fl_Box(lx, yy, lw, std::max(1, y + h - yy - 8),
+                            "Suona una nota alla volta, lasciandola suonare. La lancetta al centro e la nota in verde "
+                            "= intonato; a sinistra la nota è calante (tendi la corda), a destra crescente (allentala). "
+                            "L'accordatore ascolta solo mentre questa schermata è aperta e non cambia il suono: "
+                            "se il pubblico non deve sentire l'accordatura abbassa il fader dello strumento sullo L-8.");
+    help->labelsize(12);
+    help->labelcolor(fl_rgb_color(160, 160, 160));
+    help->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+
+    const int rx = lx + lw + 24, rw = x + w - rx - 16;
+    tuView_ = new TunerView(rx, y + 12, rw, h - 24);
+    g->end();
+
+    if (!rebuilding_) {
+        if (std::ifstream in{paths_.root / "config" / "accordatore.json", std::ios::binary}) {
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            tunerSettingsFromJson(ss.str(), tunerSettings_);
+        }
+        engine_.tuner().setSettings(tunerSettings_);
+    }
+    refreshTunerPanel();
+    return g;
+}
+
+void MainWindow::refreshTunerPanel() {
+    if (!tuInput_) return;
+    const auto& s = tunerSettings_;
+    const unsigned nIn = std::max(12u, engine_.inputChannels());
+    tuInput_->clear();
+    for (unsigned c = 0; c < nIn; ++c) {
+        std::string name = c < engine_.inputChannels() ? engine_.inputChannelName(c) : "Ingresso " + std::to_string(c + 1);
+        if (c < mixer_.size() && !mixer_.strip(c).label.empty()) name += "  -  " + mixer_.strip(c).label;
+        tuInput_->add(menuText(name).c_str());
+    }
+    tuInput_->value(std::clamp(s.input, 0, static_cast<int>(nIn) - 1));
+    tuInstrument_->value(s.instrument);
+    tuString_->clear();
+    tuString_->add("Automatica (la più vicina)");
+    const auto& strings = tunerInstruments()[static_cast<size_t>(s.instrument)].strings;
+    for (size_t i = 0; i < strings.size(); ++i)
+        tuString_->add(menuText(std::to_string(i + 1) + ". " + tunerNoteName(strings[i], s.notation)).c_str());
+    tuString_->value(s.string + 1);
+    strings.empty() ? tuString_->deactivate() : tuString_->activate();
+    tuTranspose_->value(s.transpose);
+    tuRef_->value(s.referenceHz);
+    tuTol_->value(s.toleranceCents);
+    tuGate_->value(s.gateDb);
+    tuNotation_->value(s.notation == TunerNotation::English ? 1 : 0);
+    tuView_->setState(engine_.tuner().state(), s);
+}
+
+void MainWindow::readTunerControls() {
+    if (!tuInput_) return;
+    auto& s = tunerSettings_;
+    s.input = std::max(0, tuInput_->value());
+    const int ins = std::clamp(tuInstrument_->value(), 0, static_cast<int>(tunerInstruments().size()) - 1);
+    if (ins != s.instrument) {
+        s.instrument = ins;
+        s.string = -1;  // altro strumento: corda automatica
+    } else {
+        s.string = tuString_->value() - 1;
+    }
+    s.transpose = std::max(0, tuTranspose_->value());
+    s.referenceHz = static_cast<float>(std::clamp(tuRef_->value(), 415.0, 466.0));
+    s.toleranceCents = static_cast<float>(std::clamp(tuTol_->value(), 0.5, 20.0));
+    s.gateDb = static_cast<float>(std::clamp(tuGate_->value(), -90.0, -10.0));
+    s.notation = tuNotation_->value() == 1 ? TunerNotation::English : TunerNotation::Italian;
+    engine_.tuner().setSettings(s);
+    refreshTunerPanel();
+    std::ofstream out{paths_.root / "config" / "accordatore.json", std::ios::binary | std::ios::trunc};
+    if (out) out << tunerSettingsToJson(s);
+}
+
+void MainWindow::updateTuner() {
+    auto& t = engine_.tuner();
+    const bool tab = tuView_ && tabs_->value() == screens_[static_cast<size_t>(Screen::Tuner)];
+    if (tab && !t.enabled()) refreshTunerPanel();  // nomi e etichette degli ingressi aggiornati
+    t.setEnabled(tab);
+    if (!tab) return;
+    const auto st = t.state();
+    if (st.serial == tuSerial_) return;
+    tuSerial_ = st.serial;
+    tuView_->setState(st, tunerSettings_);
+    char buf[64];
+    const bool sound = st.levelDb >= tunerSettings_.gateDb;
+    std::snprintf(buf, sizeof buf, "livello %.0f dB%s", std::max(-99.0f, st.levelDb), sound ? "" : "  (troppo basso)");
+    if (tuLevelText_ != buf) {
+        tuLevelText_ = buf;
+        tuLevel_->label(tuLevelText_.c_str());
+        tuLevel_->labelcolor(sound ? fl_rgb_color(90, 210, 110) : fl_rgb_color(170, 170, 175));
+        tuLevel_->redraw();
+    }
 }
 
 } // namespace zl8::gui

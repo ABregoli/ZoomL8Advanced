@@ -22,6 +22,7 @@ per i limiti hardware dello L-8 vedi [PIANO_DI_LAVORO.md](PIANO_DI_LAVORO.md).
 10. [Aggiornare il programma](#10-aggiornare-il-programma)
 11. [Dare al violino elettrico il suono di uno acustico (EFFECTS)](#11-dare-al-violino-elettrico-il-suono-di-uno-acustico-effects)
 12. [Far seguire lo spartito e dare il direttore ai musicisti (SPARTITO)](#12-far-seguire-lo-spartito-e-dare-il-direttore-ai-musicisti-spartito)
+13. [Accordare uno strumento (ACCORDATORE)](#13-accordare-uno-strumento-accordatore)
 
 ## Come viaggia l'audio
 
@@ -332,3 +333,46 @@ la scaletta, al cambio di brano si apre anche lo spartito giusto.
 
 > Provato solo con audio sintetico (rallentando e fermata): alla prima prova
 > con gli strumenti veri controlla soprattutto **Silenzio dB**.
+
+## 13. Accordare uno strumento (ACCORDATORE)
+
+La schermata **ACCORDATORE** ascolta un ingresso dello L-8 e mostra la nota
+suonata, quanto è calante o crescente (in cent, 100 cent = un semitono) e,
+per gli strumenti a corde, quale corda stai accordando.
+
+**Sullo L-8**
+1. Collega lo strumento al suo canale come per il concerto (es. il violino
+   elettrico su CH2) e regola il **GAIN** come al solito.
+2. L'accordatore **non cambia il suono**: se il pubblico non deve sentire
+   l'accordatura abbassa il fader del canale (o premi il suo MUTE) sullo L-8.
+
+**Nel programma**
+1. Apri **ACCORDATORE**. Ascolta solo mentre la schermata è aperta.
+2. **Ingresso**: il canale dello strumento. Il "livello" accanto a
+   **Soglia dB** deve diventare verde quando suoni; se il rumore del palco dà
+   letture false alza la soglia (es. -45).
+3. **Strumento**: *Violino*, *Viola*, *Violoncello*, *Contrabbasso*,
+   *Chitarra*, *Basso 4/5 corde*, *Ukulele*, *Mandolino* oppure *Cromatico*
+   (voce, fiati, pianoforte: tutte le note). Con uno strumento a corde in
+   basso compaiono le corde a vuoto e si illumina quella più vicina alla nota.
+   Se una corda è molto scordata scegli la **Corda** a mano: lo scarto si
+   legge sempre da quella.
+4. **La4 Hz**: 440 è lo standard; i tasti **442** e **443** per suonare con
+   orchestre o pianoforti accordati più alti.
+5. Suona **una corda alla volta** e lasciala suonare: lancetta al centro e
+   nota **verde** = intonata (entro la **Tolleranza**, 3 cent). Lancetta a
+   sinistra (CALANTE) = tendi la corda; a destra (CRESCENTE) = allentala.
+6. **Tonalità**: per gli strumenti traspositori (tromba e clarinetto in Sib,
+   sax contralto in Mib, corno in Fa) la nota mostrata è quella scritta
+   sulla parte. **Nomi note**: Do Re Mi oppure C D E.
+
+![ACCORDATORE: violino, corda La intonata](img/accordatore.png)
+
+Con il La a 442 Hz lo stesso La a 440 Hz risulta calante di circa 8 cent:
+
+![ACCORDATORE: La calante con riferimento 442 Hz](img/accordatore-calante.png)
+
+Le impostazioni restano salvate in `config/accordatore.json`.
+
+> Provato con segnali sintetici e nella modalità DEMO: alla prima prova con
+> il violino vero controlla la lettura con un accordatore di riferimento.

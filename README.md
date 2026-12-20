@@ -27,6 +27,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 | ![EQUALIZER](docs/img/equalizer.png) **EQUALIZER** e anti-Larsen | ![RECORDING](docs/img/recording.png) **RECORDING** multitraccia |
 | ![SETLIST](docs/img/setlist.png) **SETLIST** con precarico | ![LIVE](docs/img/live.png) **LIVE** per il concerto |
 | ![EFFECTS](docs/img/effects.png) **EFFECTS**: cassa armonica, drive e riverbero per il violino elettrico | ![SPARTITO](docs/img/spartito.png) **SPARTITO**: lo spartito MusicXML segue i musicisti, con il direttore per tablet e secondo schermo |
+| ![ACCORDATORE](docs/img/accordatore.png) **ACCORDATORE**: accordatore cromatico e per corde (violino, viola, violoncello, chitarra, basso...), La regolabile | |
 
 ## Requisiti
 
@@ -491,13 +492,15 @@ ZoomL8Advanced/
 │   ├── AudioEngine.cpp     motore audio, DEMO, meter, limiter, latenza
 │   ├── DSPProcessor.cpp    (Fase 4-8) FFT, EQ, anti-Larsen, click
 │   ├── EffectsProcessor.cpp effetti d'insert (corpo acustico, drive, riverbero...)
+│   ├── ScoreFollower.cpp   spartito MusicXML che segue l'esecuzione
+│   ├── Tuner.cpp           accordatore (altezza con il metodo di McLeod)
 │   ├── RecordingEngine.cpp (Fase 7-8) registrazione, lettura basi
 │   ├── ZoomL8Device.cpp    dispositivi audio, riconoscimento L-8, nomi canali
 │   ├── DiagTool.cpp        strumento diagnostico zl8_diag
 │   ├── MainWindow.cpp      finestra e schermate
 │   └── CustomWidgets.cpp   tema e controlli stile L-8
 ├── tests/test_main.cpp     test funzionali (CTest); tests/data: file audio di prova
-│   (test_effects.cpp, test_remote.cpp, test_update.cpp: effetti, telefono, aggiornamenti)
+│   (test_effects.cpp, test_remote.cpp, test_update.cpp, test_score.cpp, test_tuner.cpp)
 ├── config/default.json
 ├── Profiles/  Setlists/  Recordings/
 ```

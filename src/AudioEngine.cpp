@@ -208,6 +208,7 @@ struct AudioEngine::Impl {
     OutputLimiter limiter;
     SpectrumAnalyzer analyzer;   // Fase 4
     ScoreFollower follower;      // spartito che segue l'esecuzione
+    Tuner tuner;                 // accordatore
 
     std::array<AtomicMeter, kMaxChannels> inMeters;
     std::array<AtomicMeter, kMaxChannels> outMeters;
@@ -391,6 +392,7 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.demoSource.prepare(sampleRate, nIn);
     m.analyzer.prepare(sampleRate, nIn);
     m.follower.prepare(sampleRate);
+    m.tuner.prepare(sampleRate);
     m.limiter.prepare(sampleRate);
     m.rmsCoef = static_cast<float>(std::exp(-1.0 / (kRmsWindowSec * sampleRate)));
     for (auto& mt : m.inMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
@@ -442,6 +444,8 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     {
         const int fc = m.follower.inputChannel();
         if (fc >= 0 && static_cast<unsigned>(fc) < nIn) m.follower.push(in + static_cast<size_t>(fc) * frames, frames);
+        const int tc = m.tuner.inputChannel();
+        if (tc >= 0 && static_cast<unsigned>(tc) < nIn) m.tuner.push(in + static_cast<size_t>(tc) * frames, frames);
     }
 
     // 1b. Canali virtuali (Fase 8): base stereo, multitraccia, click.
@@ -847,6 +851,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
     }
     m.analyzer.startThread(); // solo dopo la validazione: un avvio rifiutato non lo lascia attivo
     m.follower.startThread();
+    m.tuner.startThread();
 
     if (settings.demoMode || settings.api == "demo") {
         m.demo = true;
@@ -893,6 +898,7 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
         m.rt.reset();
         m.analyzer.stopThread(); // nessun thread di analisi se il motore non parte
         m.follower.stopThread();
+        m.tuner.stopThread();
         // Nessuno stream: niente canali, così una misura di latenza viene rifiutata.
         nIn_ = 0;
         nOut_ = 0;
@@ -1101,6 +1107,7 @@ void AudioEngine::stop() {
     setShutdownStage("motore: arresto degli analizzatori");
     m.analyzer.stopThread();
     m.follower.stopThread();
+    m.tuner.stopThread();
     setShutdownStage("motore: chiusura della registrazione");
     if (m.recorder.active()) m.recorder.stop();
 
@@ -1233,6 +1240,7 @@ void AudioEngine::setActiveSlot(int slot, float fadeSec) {
 }
 ClickGenerator& AudioEngine::click() { return impl_->click; }
 ScoreFollower& AudioEngine::follower() { return impl_->follower; }
+Tuner& AudioEngine::tuner() { return impl_->tuner; }
 
 SpectrumAnalyzer& AudioEngine::analyzer() { return impl_->analyzer; }
 
