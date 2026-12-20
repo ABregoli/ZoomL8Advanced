@@ -421,6 +421,13 @@ LitButton::LitButton(int x, int y, int w, int h, const char* label, Fl_Color lit
     clear_visible_focus();
 }
 
+bool LitButton::showState(int v) {
+    if (Fl::pushed() == this) return false;  // clic in corso: decide il rilascio
+    if ((value() != 0) == (v != 0)) return false;
+    value(v);
+    return true;
+}
+
 void LitButton::draw() {
     const bool on = value() != 0;
     fl_rectf(x(), y(), w(), h(), fl_rgb_color(18, 18, 20));

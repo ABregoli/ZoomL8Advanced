@@ -3099,11 +3099,10 @@ void MainWindow::updateRecording() {
     // REC lampeggia in pausa.
     if (recording_ && st.state == Recorder::State::Paused) {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-        recBtn_->value((ms / 500) % 2 == 0);
+        recBtn_->showState((ms / 500) % 2 == 0);
     } else {
-        recBtn_->value(recording_);
+        recBtn_->showState(recording_);
     }
-    recBtn_->redraw();
 
     // Riepilogo: tracce, occupazione, autonomia del disco.
     const auto sources = recording_ ? recInfo_.sources : recordingSources();
@@ -3542,8 +3541,7 @@ void MainWindow::updateBacking() {
             ui.time->redraw();
         }
         const bool playing = st == BackingPlayer::State::Playing;
-        if ((ui.play->value() != 0) != playing) {
-            ui.play->value(playing);
+        if (ui.play->showState(playing)) {  // non durante un clic
             ui.play->label(playing ? "@||  PAUSA" : "@>  PLAY");
             ui.play->redraw();
         }
@@ -4887,8 +4885,7 @@ void MainWindow::updateLiveScreen() {
     set(6, lvOuts_, outs);
     const bool playing = engine_.backing().state() == BackingPlayer::State::Playing ||
                          engine_.multitrack().state() == BackingPlayer::State::Playing;
-    if ((lvPlay_->value() != 0) != playing) {
-        lvPlay_->value(playing);
+    if (lvPlay_->showState(playing)) {  // non durante un clic
         lvPlay_->label(playing ? "@||  PAUSA" : "@>  PLAY");
         lvPlay_->redraw();
     }
