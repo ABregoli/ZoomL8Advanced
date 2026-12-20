@@ -1846,3 +1846,159 @@ int ScoreRollView::handle(int event) {
 }
 
 } // namespace zl8::gui
+
+// ---------------------------------------------------------------------------
+// TunerView
+// ---------------------------------------------------------------------------
+namespace zl8::gui {
+
+TunerView::TunerView(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) { box(FL_FLAT_BOX); }
+
+void TunerView::setState(const TunerState& s, const TunerSettings& settings) {
+    st_ = s;
+    set_ = settings;
+    redraw();
+}
+
+void TunerView::draw() {
+    fl_push_clip(x(), y(), w(), h());
+    fl_color(fl_rgb_color(14, 14, 16));
+    fl_rectf(x(), y(), w(), h());
+    const Fl_Color green = fl_rgb_color(90, 210, 110), orange = fl_rgb_color(240, 130, 30);
+    const Fl_Color grey = fl_rgb_color(170, 170, 175), dim = fl_rgb_color(70, 70, 76), text = fl_rgb_color(235, 235, 235);
+    const int pad = std::max(8, w() / 60);
+    const bool on = st_.active;
+    const float tol = std::max(0.5f, set_.toleranceCents);
+    const bool inTune = on && std::fabs(st_.reading.cents) <= tol;
+    const Fl_Color accent = !on ? dim : st_.held ? grey : inTune ? green : orange;
+    char buf[160];
+
+    // Corde dello strumento in basso.
+    const auto& instruments = tunerInstruments();
+    const auto& ins = instruments[static_cast<size_t>(std::clamp(set_.instrument, 0, static_cast<int>(instruments.size()) - 1))];
+    const int strH = std::max(34, h() / 9);
+    const int bottom = y() + h() - pad;
+    if (!ins.strings.empty()) {
+        const int n = static_cast<int>(ins.strings.size());
+        const int gap = pad;
+        const int bw = std::min(140, (w() - 2 * pad - (n - 1) * gap) / n);
+        int bx = x() + (w() - (n * bw + (n - 1) * gap)) / 2;
+        const int by = bottom - strH;
+        const auto& tr = tunerTransposes();
+        const int semis = tr[static_cast<size_t>(std::clamp(set_.transpose, 0, static_cast<int>(tr.size()) - 1))].semitones;
+        for (int i = 0; i < n; ++i, bx += bw + gap) {
+            const bool target = on && st_.reading.string == i;
+            const bool fixed = set_.string == i;
+            fl_color(target ? accent : fl_rgb_color(32, 32, 36));
+            fl_rectf(bx, by, bw, strH);
+            fl_color(fixed ? orange : dim);
+            fl_rect(bx, by, bw, strH);
+            if (fixed) fl_rect(bx + 1, by + 1, bw - 2, strH - 2);
+            fl_font(FL_HELVETICA_BOLD, std::max(12, strH * 2 / 5));
+            fl_color(target ? fl_rgb_color(14, 14, 16) : text);
+            const std::string nm = tunerNoteName(ins.strings[static_cast<size_t>(i)] + semis, set_.notation);
+            fl_draw(nm.c_str(), bx, by, bw, strH, FL_ALIGN_CENTER);
+        }
+    } else {
+        fl_font(FL_HELVETICA_BOLD, std::max(12, strH / 3));
+        fl_color(grey);
+        fl_draw("CROMATICO", x(), bottom - strH, w(), strH, FL_ALIGN_CENTER);
+    }
+
+    // Riga di stato sopra le corde: riferimento, tolleranza, trasposizione.
+    const int smallH = std::max(14, h() / 45);
+    const int statusY = bottom - strH - pad - smallH;
+    fl_font(FL_HELVETICA, smallH);
+    fl_color(grey);
+    const auto& tr = tunerTransposes();
+    const auto& tp = tr[static_cast<size_t>(std::clamp(set_.transpose, 0, static_cast<int>(tr.size()) - 1))];
+    std::snprintf(buf, sizeof buf, "La4 = %.1f Hz     tolleranza %.1f cent%s%s", set_.referenceHz, tol,
+                  tp.semitones ? "     note scritte in " : "", tp.semitones ? tp.name : "");
+    fl_draw(buf, x(), statusY, w(), smallH + 2, FL_ALIGN_CENTER);
+
+    // Scala ad arco -50..+50 cent con la zona intonata; sotto il perno la
+    // nota grande, lo scarto e le frequenze.
+    const int areaTop = y() + pad, areaBottom = statusY - pad;
+    const int areaH = areaBottom - areaTop;
+    const int r = std::max(30, std::min((w() - 6 * pad) * 45 / 100, areaH * 46 / 100));
+    const int cx = x() + w() / 2, cy = areaTop + r * 115 / 100 + pad;
+    auto angleOf = [](double cents) { return 90.0 - std::clamp(cents, -50.0, 50.0) * 60.0 / 50.0; };  // gradi, 0 = destra
+    auto pt = [&](double deg, double rad) {
+        const double a = deg * 3.14159265358979323846 / 180.0;
+        return std::pair<int, int>{cx + static_cast<int>(std::lround(rad * std::cos(a))), cy - static_cast<int>(std::lround(rad * std::sin(a)))};
+    };
+    fl_color(fl_rgb_color(30, 66, 38));
+    fl_pie(cx - r, cy - r, 2 * r, 2 * r, angleOf(tol), angleOf(-tol));
+    fl_color(fl_rgb_color(14, 14, 16));
+    fl_pie(cx - r * 3 / 4, cy - r * 3 / 4, r * 3 / 2, r * 3 / 2, 0, 180);
+    fl_font(FL_HELVETICA, std::max(10, r / 14));
+    for (int c = -50; c <= 50; c += 5) {
+        const bool major = c % 10 == 0;
+        const auto [x1, y1] = pt(angleOf(c), r);
+        const auto [x2, y2] = pt(angleOf(c), r * (major ? 0.86 : 0.92));
+        fl_color(c == 0 ? green : major ? grey : dim);
+        fl_line_style(FL_SOLID, c == 0 ? 3 : major ? 2 : 1);
+        fl_line(x1, y1, x2, y2);
+        if (major) {
+            const auto [tx, ty] = pt(angleOf(c), r * 1.09);
+            std::snprintf(buf, sizeof buf, "%+d", c);
+            fl_color(grey);
+            fl_draw(c == 0 ? "0" : buf, tx - 30, ty - 12, 60, 24, FL_ALIGN_CENTER);
+        }
+    }
+    fl_line_style(0);
+    const int sideH = std::max(16, r / 9);
+    fl_font(FL_HELVETICA_BOLD, sideH);
+    const bool flat = on && !st_.held && st_.reading.cents < -tol, sharp = on && !st_.held && st_.reading.cents > tol;
+    const int sideY = cy - r / 2 - sideH;
+    fl_color(flat ? orange : dim);
+    fl_draw("CALANTE", cx - r * 115 / 100, sideY + r / 2, r / 2, sideH, FL_ALIGN_LEFT);
+    fl_color(sharp ? orange : dim);
+    fl_draw("CRESCENTE", cx + r * 115 / 100 - r / 2, sideY + r / 2, r / 2, sideH, FL_ALIGN_RIGHT);
+    if (on) {
+        const auto [nx, ny] = pt(angleOf(st_.reading.cents), r * 0.97);
+        fl_color(accent);
+        fl_line_style(FL_SOLID | FL_CAP_ROUND, std::max(3, r / 60));
+        fl_line(cx, cy, nx, ny);
+        fl_line_style(0);
+    }
+    fl_color(on ? accent : dim);
+    const int hub = std::max(6, r / 18);
+    fl_pie(cx - hub, cy - hub, 2 * hub, 2 * hub, 0, 360);
+
+    const int noteY = cy + hub + pad;
+    const int infoH = std::max(16, std::min(r / 8, (areaBottom - noteY) / 7));
+    const int noteH = std::max(24, std::min(r * 45 / 100, areaBottom - noteY - 2 * infoH - 3 * pad));
+    if (on) {
+        const std::string name = tunerNoteName(st_.reading.written, set_.notation, false);
+        const int pc = ((st_.reading.written % 12) + 12) % 12;
+        const std::string oct = std::to_string((st_.reading.written - pc) / 12 - 1);
+        fl_font(FL_HELVETICA_BOLD, noteH);
+        const int nw = static_cast<int>(fl_width(name.c_str()));
+        fl_font(FL_HELVETICA_BOLD, noteH / 2);
+        const int ow = static_cast<int>(fl_width(oct.c_str()));
+        const int sx = cx - (nw + ow) / 2;
+        fl_color(accent);
+        fl_font(FL_HELVETICA_BOLD, noteH);
+        fl_draw(name.c_str(), sx, noteY, nw, noteH, FL_ALIGN_LEFT | FL_ALIGN_TOP);
+        fl_font(FL_HELVETICA_BOLD, noteH / 2);
+        fl_draw(oct.c_str(), sx + nw + 2, noteY + noteH / 2, ow + 4, noteH / 2, FL_ALIGN_LEFT | FL_ALIGN_TOP);
+        const int infoY = noteY + noteH + pad / 2;
+        fl_font(FL_HELVETICA_BOLD, infoH);
+        std::snprintf(buf, sizeof buf, "%+.1f cent%s", st_.reading.cents,
+                      st_.held ? "   (ultima lettura)" : inTune ? "   INTONATO" : "");
+        fl_draw(buf, x(), infoY, w(), infoH + 4, FL_ALIGN_CENTER);
+        fl_font(FL_HELVETICA, std::max(12, infoH * 3 / 4));
+        fl_color(grey);
+        std::snprintf(buf, sizeof buf, "%.2f Hz   (%s = %.2f Hz)", st_.hz,
+                      tunerNoteName(st_.reading.written, set_.notation).c_str(), st_.reading.targetHz);
+        fl_draw(buf, x(), infoY + infoH + pad, w(), infoH, FL_ALIGN_CENTER);
+    } else {
+        fl_font(FL_HELVETICA_BOLD, std::max(14, noteH / 3));
+        fl_color(grey);
+        fl_draw("Suona una nota", x(), noteY, w(), noteH, FL_ALIGN_CENTER);
+    }
+    fl_pop_clip();
+}
+
+} // namespace zl8::gui

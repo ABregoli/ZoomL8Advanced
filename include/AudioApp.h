@@ -8,6 +8,7 @@
 //   Effetti d'insert          -> EffectsProcessor.cpp
 //   Registrazione             -> RecordingEngine.cpp (Fase 7)
 //   Spartito che segue        -> ScoreFollower.cpp
+//   Accordatore               -> Tuner.cpp
 // Le classi delle fasi successive verranno dichiarate qui quando implementate.
 #pragma once
 
@@ -1516,6 +1517,128 @@ private:
 };
 
 // ===========================================================================
+// ACCORDATORE - Accordatore cromatico per gli strumenti (Tuner.cpp)
+// ===========================================================================
+// Rilevamento dell'altezza con il metodo di McLeod (funzione di differenza
+// quadratica normalizzata, NSDF) calcolata con la FFT: funziona con violino,
+// viola, violoncello, chitarra, basso, voce e fiati, dai 25 Hz ai 4,2 kHz.
+inline constexpr float kTunerMinHz = 25.0f;
+inline constexpr float kTunerMaxHz = 4200.0f;
+
+enum class TunerNotation : uint8_t { Italian, English };  // Do Re Mi / C D E
+
+// Nome della nota MIDI con l'ottava scientifica (La4 = A4 = 440 Hz):
+// "La4", "Do#3" (Italian) o "A4", "C#3" (English). withOctave=false: solo "La".
+std::string tunerNoteName(int midi, TunerNotation n, bool withOctave = true);
+
+struct TunerInstrument {
+    const char* name;
+    std::vector<int> strings;  // note MIDI delle corde a vuoto, dalla più grave; vuoto = cromatico
+};
+// Cromatico, Violino, Viola, Violoncello, Contrabbasso, Chitarra, Basso 4 e 5
+// corde, Ukulele, Mandolino. L'indice 0 è sempre il cromatico.
+const std::vector<TunerInstrument>& tunerInstruments();
+
+// Strumenti traspositori: la nota mostrata è quella scritta sulla parte.
+struct TunerTranspose {
+    const char* name;
+    int semitones;  // da aggiungere alla nota reale per avere quella scritta
+};
+const std::vector<TunerTranspose>& tunerTransposes();
+
+struct TunerSettings {
+    int input = 0;                 // ingresso fisico 0.. (kFollowInputNone = spento)
+    float referenceHz = 440.0f;    // La4 (415..466)
+    int instrument = 0;            // indice in tunerInstruments()
+    int string = -1;               // corda scelta; -1 = automatica (la più vicina)
+    int transpose = 0;             // indice in tunerTransposes()
+    TunerNotation notation = TunerNotation::Italian;
+    float toleranceCents = 3.0f;   // dentro questo scarto = intonato (verde)
+    float gateDb = -60.0f;         // sotto questo livello nessuna lettura
+};
+std::string tunerSettingsToJson(const TunerSettings& s);
+bool tunerSettingsFromJson(std::string_view text, TunerSettings& out);
+
+// Lettura di una frequenza rispetto alle impostazioni (nota o corda più vicina).
+struct TunerReading {
+    int midi = 69;        // nota reale di riferimento (la corda, se c'è)
+    int written = 69;     // nota mostrata (trasposizione applicata)
+    float cents = 0;      // scarto dalla nota di riferimento (+ = crescente)
+    int string = -1;      // corda di riferimento, -1 = cromatico
+    double targetHz = 440;
+};
+TunerReading tunerRead(double hz, const TunerSettings& s);
+double tunerNoteHz(int midi, double referenceHz);
+
+// Rilevatore di altezza su un blocco di campioni (alloca solo in prepare).
+class PitchDetector {
+public:
+    PitchDetector();
+    ~PitchDetector();
+    PitchDetector(const PitchDetector&) = delete;
+    PitchDetector& operator=(const PitchDetector&) = delete;
+    // frameSize campioni per analisi (consigliati ~85 ms: 4096 a 48 kHz).
+    void prepare(unsigned sampleRate, unsigned frameSize);
+    unsigned frameSize() const { return n_; }
+    // Restituisce i Hz (0 = nessuna altezza riconoscibile) e la chiarezza
+    // 0..1 (quanto il segnale è periodico).
+    double detect(const float* x, float& clarity, float minHz = kTunerMinHz, float maxHz = kTunerMaxHz) noexcept;
+
+private:
+    struct Fft;
+    std::unique_ptr<Fft> fft_;
+    unsigned sr_ = 48000, n_ = 0;
+    std::vector<float> buf_, acf_, nsdf_;
+};
+
+struct TunerState {
+    bool active = false;       // c'è una lettura da mostrare
+    bool held = false;         // ultima lettura tenuta dopo che il suono è finito
+    double hz = 0;
+    TunerReading reading;
+    float clarity = 0;
+    float levelDb = -120;
+    uint64_t serial = 0;
+};
+
+// Il callback audio copia l'ingresso scelto in una coda lock-free (solo
+// mentre l'accordatore è acceso: schermata visibile); un thread analizza un
+// blocco ogni ~20 ms e smussa la lettura (mediana + media mobile in cent).
+class Tuner {
+public:
+    Tuner();
+    ~Tuner();
+    Tuner(const Tuner&) = delete;
+    Tuner& operator=(const Tuner&) = delete;
+
+    // --- Thread GUI ---------------------------------------------------------
+    void setSettings(const TunerSettings& s);
+    TunerSettings settings() const;
+    void setEnabled(bool on);    // spento: nessuna copia dal callback, nessuna analisi
+    bool enabled() const { return enabled_.load(std::memory_order_relaxed); }
+    TunerState state() const;
+
+    // --- Motore audio -------------------------------------------------------
+    void prepare(unsigned sampleRate);  // motore fermo (alloca)
+    int inputChannel() const noexcept {
+        return enabled_.load(std::memory_order_relaxed) ? input_.load(std::memory_order_relaxed) : kFollowInputNone;
+    }
+    void push(const float* data, unsigned frames) noexcept;  // thread audio
+
+    void startThread();
+    void stopThread();
+    // Elabora l'audio in coda (thread di analisi; i test la chiamano
+    // direttamente). Restituisce le analisi eseguite.
+    unsigned processNow();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    std::atomic<int> input_{0};
+    std::atomic<bool> enabled_{false};
+};
+
+// ===========================================================================
 // FASE 9 - Profili per brano, scene e scalette (MixerModel.cpp)
 // ===========================================================================
 // File JSON versionati. I percorsi delle basi dentro la cartella del profilo
@@ -1688,6 +1811,8 @@ public:
     ClickGenerator& click();        // CLICK
     // Spartito che segue l'esecuzione (riceve l'ingresso scelto).
     ScoreFollower& follower();
+    // Accordatore (riceve l'ingresso scelto mentre è acceso).
+    Tuner& tuner();
     MeterReading readVirtualMeter(unsigned v);
 
     // Tono di prova su un'uscita (-1 = spento). Livello in dBFS.

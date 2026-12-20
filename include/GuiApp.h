@@ -358,7 +358,7 @@ private:
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
     // I 4 monitor stanno nella schermata MIXER (tasti MASTER / MONITOR 1-4).
-    Mixer, Stage, Spectrum, Equalizer, Effects, BackingTrack, Score, Recording,
+    Mixer, Stage, Spectrum, Equalizer, Effects, Tuner, BackingTrack, Score, Recording,
     SongProfiles, Scenes, Setlist, Live, Remote, Settings, Count
 };
 
@@ -395,6 +395,21 @@ public:
 
 private:
     FollowState st_;
+};
+
+// Accordatore: nota grande, lancetta -50..+50 cent con zona intonata,
+// frequenza letta e di riferimento, corde dello strumento (quella di
+// riferimento evidenziata).
+class TunerView : public Fl_Widget {
+public:
+    TunerView(int x, int y, int w, int h);
+    void setState(const TunerState& s, const TunerSettings& settings);
+    void adoptState(const TunerView& o) { st_ = o.st_; set_ = o.set_; redraw(); }
+    void draw() override;
+
+private:
+    TunerState st_;
+    TunerSettings set_;
 };
 
 // Spartito a "rullo": battute con numero, note delle parti (quelle seguite in
@@ -515,6 +530,11 @@ private:
     void showConductorWindow();     // finestra a schermo intero per i musicisti
     void scoreGotoMeasure();
     std::string scoreStateJson(const FollowState& s) const;
+    // Accordatore (schermata ACCORDATORE).
+    Fl_Group* buildTuner(int x, int y, int w, int h);
+    void readTunerControls();       // controlli -> tunerSettings_ -> accordatore
+    void refreshTunerPanel();       // tunerSettings_ -> controlli
+    void updateTuner();             // timer: acceso solo con la schermata visibile
     // Fase 9: profili per brano, scene, scalette.
     Fl_Group* buildProfiles(int x, int y, int w, int h);
     Fl_Group* buildScenes(int x, int y, int w, int h);
@@ -987,6 +1007,21 @@ private:
     Fl_Double_Window* condWin_ = nullptr;
     ConductorView* condWinView_ = nullptr;
     uint64_t scLastSerial_ = 0;
+
+    // ACCORDATORE
+    TunerSettings tunerSettings_;
+    Fl_Choice* tuInput_ = nullptr;
+    Fl_Choice* tuInstrument_ = nullptr;
+    Fl_Choice* tuString_ = nullptr;
+    Fl_Choice* tuNotation_ = nullptr;
+    Fl_Choice* tuTranspose_ = nullptr;
+    Fl_Value_Input* tuRef_ = nullptr;
+    Fl_Value_Input* tuTol_ = nullptr;
+    Fl_Value_Input* tuGate_ = nullptr;
+    Fl_Box* tuLevel_ = nullptr;
+    std::string tuLevelText_;
+    TunerView* tuView_ = nullptr;
+    uint64_t tuSerial_ = 0;
 
     RemoteServer remote_;
     Fl_Check_Button* remEnable_ = nullptr;
