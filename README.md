@@ -163,11 +163,32 @@ ZoomL8Advanced --check         verifica configurazione e cartelle, poi esce
 ZoomL8Advanced --version
 ```
 
-All'avvio il programma cerca `config/default.json` accanto all'eseguibile
-(la build lo copia automaticamente). Le impostazioni dell'utente andranno in
-`config/user.json`, che ha la precedenza; un file corrotto viene ignorato con
-un avviso e si ripiega su `default.json`. Le cartelle `Profiles/`, `Setlists/`
-e `Recordings/` vengono create se mancano.
+Le impostazioni stanno in una **cartella globale dell'utente**, separata dal
+programma, così aggiornamenti, ricompilazioni e pulizie della cartella di build
+non le toccano:
+
+| Sistema | Cartella dati |
+|---|---|
+| Windows | `%APPDATA%\ZoomL8Advanced` (es. `C:\Users\<nome>\AppData\Roaming\ZoomL8Advanced`) |
+| Linux | `~/.local/share/ZoomL8Advanced` (o `$XDG_DATA_HOME/ZoomL8Advanced`) |
+| macOS | `~/Library/Application Support/ZoomL8Advanced` |
+
+Lì si trovano `config/` (user.json, mixer.json, finestra.json, spartito.json,
+accordatore.json, log), `Profiles/`, `Setlists/` e `Recordings/`. La cartella in
+uso è indicata in SETTINGS e da `ZoomL8Advanced --check`.
+
+- Al primo avvio di questa versione le impostazioni trovate accanto
+  all'eseguibile vengono copiate nella cartella globale e le registrazioni
+  spostate (nota in `config/migrazione.log`). Le versioni successive non le
+  sovrascrivono più.
+- `config/default.json` è il modello e viene rinnovato a ogni avvio con quello
+  del programma; le scelte dell'utente stanno in `config/user.json`, che ha la
+  precedenza (un file corrotto viene ignorato con un avviso).
+- Lo stato del mixer viene salvato in `config/mixer.json` entro 3 secondi da
+  ogni modifica e di nuovo all'inizio della chiusura.
+- `ZL8_DATA_DIR=<cartella>` usa un'altra cartella dati; un file vuoto
+  `portable` accanto all'eseguibile tiene i dati nella cartella del programma
+  (modalità portabile, come nelle versioni fino alla 0.22).
 
 Al primo avvio la configurazione è in modalità DEMO: 12 ingressi virtuali con
 la stessa disposizione dello L-8 e un loopback virtuale delle uscite. Per usare
@@ -180,7 +201,8 @@ Con lo L-8 il computer può restituire audio solo sui canali 7 (USB1-2) e
 8 (USB3-4) del mixer. Per sentire il Master del software imposta INPUT SEL
 del canale 7 su USB. I canali MASTER L/R in ingresso partono in MUTE: se li
 riattivi, il Master del software rientra in sé stesso (anello audio).
-Lo stato del mixer viene salvato in `config/mixer.json` alla chiusura.
+Lo stato del mixer viene salvato in `config/mixer.json` (cartella dati globale)
+pochi secondi dopo ogni modifica.
 
 ### Etichette e mappa del palco (STAGE)
 

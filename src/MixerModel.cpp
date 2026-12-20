@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -371,39 +372,146 @@ bool saveConfig(const fs::path& file, const AppConfig& cfg, std::string& error) 
     return true;
 }
 
-fs::path findDataRoot(const fs::path& executablePath) {
+namespace {
+// Cartella dei file del programma: quella che contiene config/default.json
+// (modello in sola lettura). Vuota se non trovata.
+fs::path findProgramRoot(const fs::path& exeDir) {
     std::error_code ec;
     auto hasConfig = [&](const fs::path& c) { return !c.empty() && fs::exists(c / "config" / "default.json", ec); };
-    fs::path exeDir;
-    if (!executablePath.empty()) {
-        exeDir = fs::absolute(executablePath, ec).lexically_normal().parent_path();
-        if (hasConfig(exeDir)) return exeDir;
-        if (hasConfig(exeDir.parent_path())) return exeDir.parent_path();  // es. build/Release -> build
-    }
-#ifndef _WIN32
-    // Programma installato (cmake --install): <prefisso>/bin/ZoomL8Advanced con
-    // <prefisso>/share/zoom-l8-advanced/config/default.json, non scrivibile.
-    // I dati dell'utente vanno in $XDG_DATA_HOME/ZoomL8Advanced (di norma
-    // ~/.local/share/ZoomL8Advanced), dove si copia default.json.
-    if (!exeDir.empty()) {
-        const fs::path shared = exeDir.parent_path() / "share" / "zoom-l8-advanced" / "config" / "default.json";
-        if (fs::exists(shared, ec)) {
-            fs::path base;
-            if (const char* x = std::getenv("XDG_DATA_HOME"); x && *x) base = x;
-            else if (const char* h = std::getenv("HOME"); h && *h) base = fs::path(h) / ".local" / "share";
-            if (!base.empty()) {
-                const fs::path user = base / "ZoomL8Advanced";
-                fs::create_directories(user / "config", ec);
-                // Sempre la versione installata: le scelte dell'utente stanno in user.json.
-                fs::copy_file(shared, user / "config" / "default.json", fs::copy_options::overwrite_existing, ec);
-                return user;
+    if (hasConfig(exeDir)) return exeDir;
+    if (!exeDir.empty() && hasConfig(exeDir.parent_path())) return exeDir.parent_path();  // es. build/Release -> build
+    const fs::path cwd = fs::current_path(ec);
+    if (hasConfig(cwd)) return cwd;
+    return {};
+}
+
+// Copia ricorsiva che non sovrascrive i file già presenti nella destinazione.
+void copyMissing(const fs::path& from, const fs::path& to) {
+    std::error_code ec;
+    if (!fs::is_directory(from, ec)) return;
+    fs::create_directories(to, ec);
+    fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::skip_existing, ec);
+}
+
+bool dirHasEntries(const fs::path& d) {
+    std::error_code ec;
+    return fs::is_directory(d, ec) && fs::directory_iterator(d, ec) != fs::directory_iterator();
+}
+} // namespace
+
+fs::path globalDataDir() {
+    auto env = [](const char* name) -> fs::path {
+#ifdef _WIN32
+        // Variabili lette in UTF-16: i nomi utente con lettere accentate restano corretti.
+        std::wstring w(name, name + std::strlen(name));
+        if (const wchar_t* v = _wgetenv(w.c_str()); v && *v) return fs::path(v);
+#else
+        if (const char* v = std::getenv(name); v && *v) return fs::path(v);
+#endif
+        return {};
+    };
+    if (auto forced = env("ZL8_DATA_DIR"); !forced.empty()) return forced;
+#ifdef _WIN32
+    if (auto a = env("APPDATA"); !a.empty()) return a / "ZoomL8Advanced";
+    if (auto h = env("USERPROFILE"); !h.empty()) return h / "AppData" / "Roaming" / "ZoomL8Advanced";
+#elif defined(__APPLE__)
+    if (auto h = env("HOME"); !h.empty()) return h / "Library" / "Application Support" / "ZoomL8Advanced";
+#else
+    if (auto x = env("XDG_DATA_HOME"); !x.empty()) return x / "ZoomL8Advanced";
+    if (auto h = env("HOME"); !h.empty()) return h / ".local" / "share" / "ZoomL8Advanced";
+#endif
+    return {};
+}
+
+bool migrateUserData(const fs::path& from, const fs::path& to, std::vector<std::string>* log) {
+    std::error_code ec;
+    if (from.empty() || to.empty()) return false;
+    if (fs::equivalent(from, to, ec)) return false;
+    if (fs::exists(to / "config" / "user.json", ec) || fs::exists(to / "config" / "mixer.json", ec)) return false;
+    bool any = false;
+    fs::create_directories(to / "config", ec);
+    // Impostazioni: tutti i .json di config/ tranne il modello default.json.
+    if (fs::is_directory(from / "config", ec)) {
+        for (const auto& e : fs::directory_iterator(from / "config", ec)) {
+            const auto name = e.path().filename();
+            if (!e.is_regular_file(ec) || e.path().extension() != ".json" || name == "default.json") continue;
+            if (fs::copy_file(e.path(), to / "config" / name, fs::copy_options::skip_existing, ec)) {
+                any = true;
+                if (log) log->push_back("config/" + name.string());
             }
         }
     }
-#endif
-    const fs::path cwd = fs::current_path(ec);
-    if (hasConfig(cwd)) return cwd;
-    return exeDir.empty() ? cwd : exeDir;
+    for (const char* d : {"Profiles", "Setlists"}) {
+        if (!dirHasEntries(from / d)) continue;
+        copyMissing(from / d, to / d);
+        any = true;
+        if (log) log->push_back(d);
+    }
+    // Registrazioni: spostate (istantaneo sullo stesso disco), non copiate.
+    if (dirHasEntries(from / "Recordings") && !dirHasEntries(to / "Recordings")) {
+        fs::remove(to / "Recordings", ec);  // eventuale cartella vuota
+        fs::rename(from / "Recordings", to / "Recordings", ec);
+        if (!ec) {
+            fs::create_directories(from / "Recordings", ec);
+            std::ofstream note(from / "Recordings" / "LEGGIMI - registrazioni spostate.txt");
+            note << "Le registrazioni sono state spostate in:\n" << (to / "Recordings").string() << "\n";
+            any = true;
+            if (log) log->push_back("Recordings (spostate)");
+        } else if (log) {
+            log->push_back("Recordings non spostate (" + ec.message() + "): restano in " +
+                           (from / "Recordings").string());
+        }
+    }
+    return any;
+}
+
+fs::path findDataRoot(const fs::path& executablePath) {
+    return findDataRoot(executablePath, globalDataDir());
+}
+
+fs::path findDataRoot(const fs::path& executablePath, const fs::path& globalDir) {
+    std::error_code ec;
+    fs::path exeDir;
+    if (!executablePath.empty()) exeDir = fs::absolute(executablePath, ec).lexically_normal().parent_path();
+
+    // Modello default.json: accanto all'eseguibile (build) oppure, se il
+    // programma è installato (cmake --install), in <prefisso>/share/zoom-l8-advanced.
+    fs::path program = findProgramRoot(exeDir);
+    fs::path model = program.empty() ? fs::path() : program / "config" / "default.json";
+    if (model.empty() && !exeDir.empty()) {
+        const fs::path shared = exeDir.parent_path() / "share" / "zoom-l8-advanced" / "config" / "default.json";
+        if (fs::exists(shared, ec)) model = shared;
+    }
+
+    // Modalità portabile: un file "portable" accanto all'eseguibile tiene i
+    // dati nella cartella del programma, come nelle versioni precedenti.
+    const bool portable = !exeDir.empty() && (fs::exists(exeDir / "portable", ec) || fs::exists(exeDir / "portable.txt", ec));
+    if (portable || globalDir.empty()) {
+        if (!program.empty()) return program;
+        return exeDir.empty() ? fs::current_path(ec) : exeDir;
+    }
+
+    // Impostazioni globali dell'utente (es. %APPDATA%\ZoomL8Advanced o
+    // ~/.local/share/ZoomL8Advanced): sopravvivono a ricompilazioni,
+    // aggiornamenti e pulizie della cartella del programma.
+    fs::create_directories(globalDir / "config", ec);
+    if (ec && !fs::is_directory(globalDir / "config")) {
+        if (!program.empty()) return program;  // cartella globale non scrivibile
+        return exeDir.empty() ? fs::current_path(ec) : exeDir;
+    }
+    // Primo avvio con la cartella globale: si portano le impostazioni attuali.
+    if (!program.empty()) {
+        std::vector<std::string> moved;
+        if (migrateUserData(program, globalDir, &moved)) {
+            std::ofstream logf(globalDir / "config" / "migrazione.log", std::ios::app);
+            logf << localTimeIso() << " impostazioni copiate da " << program.string() << ":";
+            for (const auto& m : moved) logf << " " << m << ";";
+            logf << "\n";
+        }
+    }
+    // Sempre il modello della versione in uso: le scelte dell'utente stanno in user.json.
+    if (!model.empty()) fs::copy_file(model, globalDir / "config" / "default.json", fs::copy_options::overwrite_existing, ec);
+    return globalDir;
 }
 
 bool prepareAppPaths(const fs::path& root, const AppConfig& cfg, AppPaths& out, std::string& error) {
