@@ -46,6 +46,8 @@
 #include <FL/Fl_Input.H>
 #include <FL/Fl_Light_Button.H>
 #include <FL/Fl_Menu_Button.H>
+#include <FL/Fl_Multi_Browser.H>
+#include <FL/Fl_Progress.H>
 #include <FL/Fl_Native_File_Chooser.H>
 #include <FL/Fl_Scroll.H>
 #include <FL/Fl_Scrollbar.H>
@@ -91,6 +93,7 @@ constexpr ScreenInfo kScreens[] = {
     {"BACKING TRACK", 8, "Base stereo, multitraccia sincronizzata, loop e click."},
     {"SPARTITO", 14, "Spartito MusicXML che segue i musicisti: battuta, movimento e gesto del direttore."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sincronizzata, con sessioni."},
+    {"SCHEDA SD", 16, "Progetti registrati dallo L-8 sulla scheda SD: tracce, copia sul PC, ascolto nelle basi."},
     {"SONG PROFILES", 9, "Profili per brano: salvataggio e richiamo di tutte le impostazioni."},
     {"SCENES", 9, "Scene all'interno di ogni brano (intro, strofa, ritornello...)."},
     {"SETLIST", 9, "Scalette, navigazione NEXT/PREVIOUS e precaricamento."},
@@ -431,6 +434,7 @@ void MainWindow::buildScreens(int W, int ch) {
                       : sc == Screen::BackingTrack ? buildBacking(0, cy, W, ch)
                       : sc == Screen::Score     ? buildScore(0, cy, W, ch)
                       : sc == Screen::Tuner     ? buildTuner(0, cy, W, ch)
+                      : sc == Screen::SdCard    ? buildSdCard(0, cy, W, ch)
                       : sc == Screen::SongProfiles ? buildProfiles(0, cy, W, ch)
                       : sc == Screen::Scenes    ? buildScenes(0, cy, W, ch)
                       : sc == Screen::Setlist   ? buildSetlist(0, cy, W, ch)
@@ -515,6 +519,7 @@ void MainWindow::relayout() {
     // Secondo passaggio: anche i contenuti appena ricostruiti.
     int missing = 0;
     for (size_t i = 0; i < old.size(); ++i) missing += restoreState(saved[i], screens_[i], sizeLabels_, true);
+    reselectSdFiles();  // la selezione multipla non fa parte dello stato copiato
     for (auto* g : screens_) g->labelsize(tabSize);
     for (auto* g : old) delete g;
     tabs_->value(screens_[current]);
@@ -1197,6 +1202,7 @@ void MainWindow::onTimer() {
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Spectrum)]) updateSpectrum();
     updateScore();
     updateTuner();
+    updateSdCard();
     // Una lettura per bus (la lettura azzera il picco): MONITOR e LIVE insieme.
     for (unsigned b = 0; b < kMonitorBuses && monMeter_; ++b)
         for (unsigned side = 0; side < 2; ++side) {
@@ -3377,7 +3383,6 @@ void MainWindow::buildPlayerPanel(unsigned k, int x, int y, int w, int h) {
 }
 
 void MainWindow::loadPlayer(unsigned k) {
-    auto& ui = bt_[k];
     Fl_Native_File_Chooser fc;
     fc.title(k == 1 ? "Tracce della multitraccia" : "Base stereo");
     fc.type(k == 1 ? Fl_Native_File_Chooser::BROWSE_MULTI_FILE : Fl_Native_File_Chooser::BROWSE_FILE);
@@ -3390,10 +3395,15 @@ void MainWindow::loadPlayer(unsigned k) {
     if (files.empty()) return;
     std::sort(files.begin(), files.end());  // ordine stabile delle tracce
     btLastDir_ = files.front().parent_path().string();
+    loadPlayerFiles(k, files);
+}
+
+bool MainWindow::loadPlayerFiles(unsigned k, const std::vector<std::filesystem::path>& files) {
+    auto& ui = bt_[k];
     std::string err, warn;
     if (!ui.player->load(files, err, &warn)) {
         setStatus("Base non caricata: " + err);
-        return;
+        return false;
     }
     // Nomi delle strisce TRACCIA: dal nome del file, se l'utente non li ha cambiati.
     if (k == 1) {
@@ -3418,6 +3428,7 @@ void MainWindow::loadPlayer(unsigned k) {
     rebuildMonitorStrips();
     setStatus(std::string(k == 1 ? "Multitraccia caricata: " : "Base caricata: ") +
               std::to_string(ui.player->tracks().size()) + " file" + (warn.empty() ? "" : "  | " + warn));
+    return true;
 }
 
 // Forma d'onda in un thread (la decodifica completa può richiedere secondi).
@@ -5227,6 +5238,19 @@ void MainWindow::requestClose() {
     // Esc non chiude l'applicazione (sul palco sarebbe un incidente).
     if (Fl::event() == FL_SHORTCUT && Fl::event_key() == FL_Escape) return;
     fl_message_title("Chiudi ZOOM L-8 ADVANCED");
+    if (sdCopy_.running()) {
+        if (fl_choice("È in corso la copia dalla scheda SD.\n\nInterromperla e chiudere? I file già copiati restano; "
+                      "la prossima copia riprende da dove si è fermata.",
+                      "Annulla", "Interrompi e chiudi", nullptr) != 1)
+            return;
+        sdCopy_.cancel();
+        sdCopy_.wait();
+        fl_message_title("Chiudi ZOOM L-8 ADVANCED");
+        if (!recording_ && !(haveProfile_ && dirty_ && !cur_.locked && !cfg_.live.autosave)) {
+            while (Fl_Window* w = Fl::first_window()) w->hide();
+            return;
+        }
+    }
     if (recording_) {
         const auto st = engine_.recorder().status();
         const std::string dur = hms(st.sampleRate ? static_cast<double>(st.frames) / st.sampleRate : 0.0);
@@ -6495,6 +6519,406 @@ void MainWindow::updateTuner() {
         tuLevel_->label(tuLevelText_.c_str());
         tuLevel_->labelcolor(sound ? fl_rgb_color(90, 210, 110) : fl_rgb_color(170, 170, 175));
         tuLevel_->redraw();
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// SCHEDA SD dello L-8
+// ---------------------------------------------------------------------------
+Fl_Group* MainWindow::buildSdCard(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::SdCard)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    const int lx = x + 20, right = x + w - 20;
+    int yy = y + 12;
+
+    sdSource_ = new Fl_Choice(lx + 70, yy, std::clamp(w * 36 / 100, 300, 560), 28, "Sorgente");
+    sdSource_->tooltip("La scheda SD dello L-8 (trovata da sola quando il PC la vede), le copie già fatte sul PC "
+                       "o una cartella scelta da te");
+    sdSource_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const int i = self->sdSource_->value();
+        if (i >= 0 && static_cast<size_t>(i) < self->sdSourcePaths_.size()) self->sdScan(self->sdSourcePaths_[static_cast<size_t>(i)]);
+    }, this);
+    int bx = sdSource_->x() + sdSource_->w() + 8;
+    auto* again = new Fl_Button(bx, yy, 120, 28, "Rileggi");
+    again->tooltip("Cerca di nuovo le schede collegate e rilegge la sorgente scelta");
+    again->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->sdCards_ = findL8Cards();
+        self->refreshSdSources();
+        if (!self->sdRoot_.empty()) self->sdScan(self->sdRoot_);
+        else if (!self->sdCards_.empty()) self->sdScan(self->sdCards_.front());
+    }, this);
+    bx += 128;
+    auto* pick = new Fl_Button(bx, yy, 160, 28, "Scegli cartella...");
+    pick->tooltip("La scheda (o una sua copia) da una cartella qualsiasi: la radice della scheda, la cartella "
+                  "PROJECT o la cartella di un progetto");
+    pick->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        Fl_Native_File_Chooser fc;
+        fc.title("Cartella della scheda SD o di un progetto dello L-8");
+        fc.type(Fl_Native_File_Chooser::BROWSE_DIRECTORY);
+        if (!self->sdRoot_.empty()) fc.directory(self->sdRoot_.string().c_str());
+        if (fc.show() != 0 || !fc.filename() || !*fc.filename()) return;
+        self->sdCustom_ = fc.filename();
+        self->refreshSdSources();
+        self->sdScan(self->sdCustom_);
+    }, this);
+    bx += 168;
+    sdInfo_ = new Fl_Box(bx, yy, std::max(1, right - bx), 28);
+    sdInfo_->labelsize(12);
+    sdInfo_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+    yy += 40;
+
+    const int helpH = 64, actH = 34, progH = 26;
+    const int listBottom = y + h - 12 - helpH - 8 - progH - 8 - actH - 8;
+    const int lw = std::clamp(w * 42 / 100, 380, 720);
+    const int rx = lx + lw + 20, rw = right - rx;
+
+    sectionTitle(lx, yy, lw, "PROGETTI SULLA SCHEDA");
+    sectionTitle(rx, yy, rw, "TRACCE DEL PROGETTO");
+    yy += 28;
+    sdProjects_ = new Fl_Hold_Browser(lx, yy, lw, std::max(60, listBottom - yy));
+    sdProjects_->format_char(0);  // i nomi dei file possono contenere '@'
+    sdProjects_->textsize(13);
+    const int pw = lw - 20;
+    sdProjCols_ = {pw * 30 / 100, pw * 30 / 100, pw * 13 / 100, pw * 11 / 100, 0, 0};  // 0 = fine dell'elenco
+    sdProjects_->column_widths(sdProjCols_.data());
+    sdProjects_->column_char('\t');
+    sdProjects_->tooltip("Nome (data e ora di registrazione), durata, tracce e misura di ogni progetto");
+    sdProjects_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const int line = self->sdProjects_->value();
+        self->sdProject_ = line > 0 ? line - 1 : -1;
+        self->sdSel_.clear();
+        self->refreshSdFiles();
+    }, this);
+
+    const int detailH = 44;
+    sdDetail_ = new Fl_Box(rx, yy, rw, detailH);
+    sdDetail_->labelsize(12);
+    sdDetail_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
+    sdFiles_ = new Fl_Multi_Browser(rx, yy + detailH + 4, rw, std::max(40, listBottom - yy - detailH - 4));
+    sdFiles_->format_char(0);
+    sdFiles_->textsize(13);
+    const int fw = rw - 20;
+    sdFileCols_ = {fw * 15 / 100, fw * 24 / 100, fw * 24 / 100, fw * 11 / 100, fw * 12 / 100, 0, 0};
+    sdFiles_->column_widths(sdFileCols_.data());
+    sdFiles_->column_char('\t');
+    sdFiles_->tooltip("Scegli le tracce da mettere nella MULTITRACCIA (Ctrl o Maiusc + clic per sceglierne più d'una)");
+    sdFiles_->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->sdSel_.clear();
+        for (int i = 1; i <= self->sdFiles_->size(); ++i)
+            if (self->sdFiles_->selected(i)) self->sdSel_.push_back(i - 1);
+    }, this);
+
+    yy = listBottom + 8;
+    sdCopyBtn_ = new Fl_Button(lx, yy, (lw - 8) / 2, actH, "Copia il progetto sul PC");
+    sdCopyBtn_->tooltip("Copia la cartella del progetto in Recordings/SD L-8 (la scheda non viene modificata)");
+    sdCopyBtn_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->sdCopy(false); }, this);
+    sdCopyAllBtn_ = new Fl_Button(lx + (lw - 8) / 2 + 8, yy, (lw - 8) / 2, actH, "Copia tutta la scheda");
+    sdCopyAllBtn_->tooltip("Copia tutti i progetti e i SOUND PAD in Recordings/SD L-8; i file già copiati si saltano");
+    sdCopyAllBtn_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->sdCopy(true); }, this);
+    sdMasterBtn_ = new Fl_Button(rx, yy, (rw - 8) / 2, actH, "MASTER nella BASE");
+    sdMasterBtn_->tooltip("Carica MASTER.WAV del progetto come base stereo nella schermata BACKING TRACK");
+    sdMasterBtn_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->sdLoad(true); }, this);
+    sdMultiBtn_ = new Fl_Button(rx + (rw - 8) / 2 + 8, yy, (rw - 8) / 2, actH, "Tracce nella MULTITRACCIA");
+    sdMultiBtn_->tooltip("Carica le tracce scelte (o, se nessuna è scelta, CH1-CH7 = 8 canali) nella MULTITRACCIA");
+    sdMultiBtn_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->sdLoad(false); }, this);
+    yy += actH + 8;
+
+    sdProgress_ = new Fl_Progress(lx, yy, right - lx - 130, progH);
+    sdProgress_->minimum(0);
+    sdProgress_->maximum(1);
+    sdProgress_->selection_color(fl_rgb_color(240, 130, 30));
+    sdProgress_->labelsize(12);
+    sdCancelBtn_ = new Fl_Button(right - 120, yy, 120, progH, "Annulla copia");
+    sdCancelBtn_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->sdCopy_.cancel(); }, this);
+    yy += progH + 8;
+
+    auto* help = new Fl_Box(lx, yy, right - lx, helpH,
+                            "Per vedere la scheda dal PC: sullo L-8 premi RECORDER, poi SETTING > SD CARD > CARD READER > YES "
+                            "(oppure inserisci la scheda in un lettore del PC). In CARD READER lo L-8 non fa da scheda "
+                            "audio: copia i progetti sul PC, esci dal modo CARD READER, poi scegli \"Copie sul PC\" per "
+                            "ascoltarli nelle basi. La scheda viene solo letta, mai modificata.");
+    help->labelsize(12);
+    help->labelcolor(fl_rgb_color(160, 160, 160));
+    help->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+    g->end();
+
+    if (!rebuilding_) {
+        sdCards_ = findL8Cards();
+        sdRoot_ = !sdCards_.empty() ? sdCards_.front() : sdCopiesRoot();
+        sdContent_ = scanSdCard(sdRoot_);
+        sdLastCardCheck_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    refreshSdSources();
+    refreshSdProjects();
+    return g;
+}
+
+std::filesystem::path MainWindow::sdCopiesRoot() const { return paths_.recordings / "SD L-8"; }
+
+void MainWindow::refreshSdSources() {
+    if (!sdSource_) return;
+    sdSourcePaths_.clear();
+    sdSource_->clear();
+    for (const auto& c : sdCards_) {
+        sdSourcePaths_.push_back(c);
+        sdSource_->add(menuText("Scheda L-8  (" + c.string() + ")").c_str());
+    }
+    sdSourcePaths_.push_back(sdCopiesRoot());
+    sdSource_->add(menuText("Copie sul PC  (" + sdCopiesRoot().string() + ")").c_str());
+    if (!sdCustom_.empty() && std::find(sdSourcePaths_.begin(), sdSourcePaths_.end(), sdCustom_) == sdSourcePaths_.end()) {
+        sdSourcePaths_.push_back(sdCustom_);
+        sdSource_->add(menuText("Cartella: " + sdCustom_.string()).c_str());
+    }
+    const auto it = std::find(sdSourcePaths_.begin(), sdSourcePaths_.end(), sdRoot_);
+    sdSource_->value(it != sdSourcePaths_.end() ? static_cast<int>(it - sdSourcePaths_.begin()) : -1);
+}
+
+void MainWindow::sdScan(const std::filesystem::path& root) {
+    fl_cursor(FL_CURSOR_WAIT);
+    Fl::check();
+    const std::string keep = sdProject_ >= 0 && static_cast<size_t>(sdProject_) < sdContent_.projects.size()
+                                 ? sdContent_.projects[static_cast<size_t>(sdProject_)].name
+                                 : std::string();
+    const bool same = root == sdRoot_;
+    sdRoot_ = root;
+    sdContent_ = scanSdCard(root);
+    sdProject_ = -1;
+    if (same && !keep.empty())
+        for (size_t i = 0; i < sdContent_.projects.size(); ++i)
+            if (sdContent_.projects[i].name == keep) sdProject_ = static_cast<int>(i);
+    if (sdProject_ < 0) sdSel_.clear();
+    fl_cursor(FL_CURSOR_DEFAULT);
+    refreshSdSources();
+    refreshSdProjects();
+}
+
+void MainWindow::refreshSdProjects() {
+    if (!sdProjects_) return;
+    const auto& c = sdContent_;
+    std::error_code ec;
+    if (!std::filesystem::is_directory(c.root, ec))
+        sdInfoText_ = c.root == sdCopiesRoot() ? "Nessuna copia sul PC per ora" : "Cartella non raggiungibile: scheda scollegata?";
+    else if (c.projects.empty())
+        sdInfoText_ = c.l8 ? "Nessun progetto" : "Qui non ci sono progetti dello L-8";
+    else {
+        size_t n = 0;
+        for (const auto& p : c.projects) n += p.soundPad ? 0 : 1;
+        sdInfoText_ = std::to_string(n) + (n == 1 ? " progetto, " : " progetti, ") + sdFormatBytes(c.bytes);
+    }
+    sdInfo_->label(sdInfoText_.c_str());
+    sdInfo_->redraw();
+    sdProjects_->clear();
+    for (const auto& p : c.projects) {
+        size_t tracks = 0;
+        for (const auto& f : p.files) tracks += f.part == 0 && f.role != SdFileRole::Master ? 1 : 0;
+        std::string line = p.name + "\t" + (p.soundPad ? std::string("suoni dei pad") : p.dateText) + "\t" +
+                           (p.seconds > 0 ? sdFormatDuration(p.seconds) : std::string("-")) + "\t" +
+                           std::to_string(p.soundPad ? p.files.size() : tracks) + (p.soundPad ? " file" : " tr.") + "\t" +
+                           sdFormatBytes(p.bytes);
+        sdProjects_->add(line.c_str());
+    }
+    if (sdProject_ < 0 && !c.projects.empty()) sdProject_ = 0;
+    if (sdProject_ >= static_cast<int>(c.projects.size())) sdProject_ = -1;
+    if (sdProject_ >= 0) sdProjects_->value(sdProject_ + 1);
+    refreshSdFiles();
+}
+
+void MainWindow::refreshSdFiles() {
+    if (!sdFiles_) return;
+    sdFiles_->clear();
+    const bool have = sdProject_ >= 0 && static_cast<size_t>(sdProject_) < sdContent_.projects.size();
+    if (!have) {
+        sdDetailText_ = sdContent_.projects.empty() ? "" : "Scegli un progetto a sinistra.";
+    } else {
+        const auto& p = sdContent_.projects[static_cast<size_t>(sdProject_)];
+        for (const auto& f : p.files) {
+            std::string fmt = "-", dur = "-", note;
+            if (f.valid) {
+                char b[64];
+                std::snprintf(b, sizeof b, "%s %.1f kHz %u bit%s", f.wav.channels == 1 ? "mono" : f.wav.channels == 2 ? "stereo" : "multi",
+                              f.wav.sampleRate / 1000.0, f.wav.bits, f.wav.floatFormat ? " float" : "");
+                fmt = b;
+                dur = sdFormatDuration(f.wav.seconds());
+                if (f.wav.truncated) note = "interrotto";
+            } else {
+                note = f.error;
+            }
+            sdFiles_->add((f.label() + "\t" + f.name + "\t" + fmt + "\t" + dur + "\t" + sdFormatBytes(f.bytes) + "\t" + note).c_str());
+        }
+        sdDetailText_ = p.dir.string();
+        if (p.soundPad) sdDetailText_ += "\nSuoni registrati o importati per i SOUND PAD.";
+        else {
+            sdDetailText_ += "\n" + (p.dateText.empty() ? std::string("Progetto rinominato") : "Registrato il " + p.dateText);
+            if (p.sampleRate) sdDetailText_ += ", " + std::to_string(p.sampleRate) + " Hz " + std::to_string(p.bits) + " bit";
+            if (!p.hasProjectData) sdDetailText_ += ", senza L8PRJDATA.ZDT";
+        }
+    }
+    sdDetail_->label(sdDetailText_.c_str());
+    sdDetail_->redraw();
+    reselectSdFiles();
+    // Pulsanti: attivi solo quando hanno qualcosa da fare.
+    const bool busy = sdCopy_.running();
+    const bool fromCopies = sdRoot_ == sdCopiesRoot();
+    bool hasMaster = false, hasTracks = false;
+    if (have)
+        for (const auto& f : sdContent_.projects[static_cast<size_t>(sdProject_)].files) {
+            hasMaster = hasMaster || (f.role == SdFileRole::Master && f.valid);
+            hasTracks = hasTracks || (f.valid && f.part == 0);
+        }
+    (have && !busy && !fromCopies) ? sdCopyBtn_->activate() : sdCopyBtn_->deactivate();
+    (!sdContent_.projects.empty() && !busy && !fromCopies) ? sdCopyAllBtn_->activate() : sdCopyAllBtn_->deactivate();
+    hasMaster ? sdMasterBtn_->activate() : sdMasterBtn_->deactivate();
+    hasTracks ? sdMultiBtn_->activate() : sdMultiBtn_->deactivate();
+    busy ? sdCancelBtn_->activate() : sdCancelBtn_->deactivate();
+}
+
+void MainWindow::reselectSdFiles() {
+    if (!sdFiles_) return;
+    for (int i = 1; i <= sdFiles_->size(); ++i) sdFiles_->select(i, 0);
+    for (int i : sdSel_)
+        if (i + 1 <= sdFiles_->size()) sdFiles_->select(i + 1, 1);
+}
+
+void MainWindow::sdCopy(bool all) {
+    if (sdCopy_.running()) return;
+    std::vector<SdCopyJob::Item> items;
+    std::string what;
+    if (all) {
+        for (const auto& p : sdContent_.projects) {
+            auto v = sdCopyPlan(p, sdCopiesRoot());
+            items.insert(items.end(), v.begin(), v.end());
+        }
+        what = "tutta la scheda";
+    } else if (sdProject_ >= 0 && static_cast<size_t>(sdProject_) < sdContent_.projects.size()) {
+        const auto& p = sdContent_.projects[static_cast<size_t>(sdProject_)];
+        items = sdCopyPlan(p, sdCopiesRoot());
+        what = p.name;
+    }
+    if (items.empty()) {
+        setStatus("Niente da copiare");
+        return;
+    }
+    // Spazio libero sul disco del PC.
+    uint64_t need = 0;
+    for (const auto& i : items) need += i.bytes;
+    std::error_code ec;
+    std::filesystem::create_directories(sdCopiesRoot(), ec);
+    const auto sp = std::filesystem::space(sdCopiesRoot(), ec);
+    if (!ec && sp.available < need) {
+        fl_message_title("Copia dalla scheda SD");
+        fl_alert("Spazio insufficiente sul PC: servono %s, liberi %s.", sdFormatBytes(need).c_str(),
+                 sdFormatBytes(sp.available).c_str());
+        return;
+    }
+    sdCopy_.start(std::move(items));
+    sdCopyWasRunning_ = true;
+    sdProgressText_ = "Copia di " + what + "...";
+    setStatus("Copia dalla scheda SD: " + what + " -> " + sdCopiesRoot().string());
+    refreshSdFiles();
+}
+
+void MainWindow::sdLoad(bool master) {
+    if (sdProject_ < 0 || static_cast<size_t>(sdProject_) >= sdContent_.projects.size()) return;
+    const auto& p = sdContent_.projects[static_cast<size_t>(sdProject_)];
+    std::vector<std::filesystem::path> files;
+    std::string note;
+    if (master) {
+        for (const auto& f : p.files)
+            if (f.role == SdFileRole::Master && f.part == 0 && f.valid) files.push_back(f.path);
+    } else {
+        std::vector<int> pick = sdSel_;
+        if (pick.empty())  // nessuna scelta: le tracce nell'ordine, fino a 8 canali
+            for (size_t i = 0; i < p.files.size(); ++i)
+                if (p.files[i].role == SdFileRole::Track || p.soundPad) pick.push_back(static_cast<int>(i));
+        unsigned channels = 0;
+        size_t skippedParts = 0, dropped = 0;
+        for (int i : pick) {
+            if (i < 0 || static_cast<size_t>(i) >= p.files.size()) continue;
+            const auto& f = p.files[static_cast<size_t>(i)];
+            if (!f.valid) continue;
+            if (f.part > 0) {
+                ++skippedParts;  // il lettore apre un file per traccia: la continuazione resta fuori
+                continue;
+            }
+            const unsigned ch = std::min(2u, f.wav.channels);
+            if (channels + ch > kMultiMaxChannels) {
+                ++dropped;
+                continue;
+            }
+            channels += ch;
+            files.push_back(f.path);
+        }
+        if (dropped) note += "  | " + std::to_string(dropped) + " tracce oltre gli 8 canali della multitraccia lasciate fuori";
+        if (skippedParts) note += "  | le parti oltre 2 GB (_01...) non sono caricate";
+    }
+    if (files.empty()) {
+        setStatus("Nessuna traccia valida da caricare");
+        return;
+    }
+    const unsigned k = master ? 0u : 1u;
+    if (!loadPlayerFiles(k, files)) return;
+    if (sdRoot_ != sdCopiesRoot() && std::find(sdCards_.begin(), sdCards_.end(), sdRoot_) != sdCards_.end())
+        note += "  | letti dalla scheda: se lo L-8 è in CARD READER copia prima sul PC";
+    showScreen(Screen::BackingTrack);
+    setStatus(std::string(master ? "MASTER di " : "Tracce di ") + p.name + (master ? " nella BASE" : " nella MULTITRACCIA") + note);
+}
+
+void MainWindow::updateSdCard() {
+    if (!sdProgress_) return;
+    const auto pg = sdCopy_.progress();
+    if (pg.running || sdCopyWasRunning_) {
+        const float frac = pg.total ? static_cast<float>(static_cast<double>(pg.done) / static_cast<double>(pg.total)) : 0.0f;
+        char b[200];
+        if (pg.running)
+            std::snprintf(b, sizeof b, "File %zu di %zu: %s   %s di %s", pg.file, pg.files, pg.current.c_str(),
+                          sdFormatBytes(pg.done).c_str(), sdFormatBytes(pg.total).c_str());
+        else if (pg.finished)
+            std::snprintf(b, sizeof b, "Copia finita: %zu file, %s%s", pg.files, sdFormatBytes(pg.total).c_str(),
+                          pg.skipped ? (", " + std::to_string(pg.skipped) + " già presenti").c_str() : "");
+        else if (pg.cancelled)
+            std::snprintf(b, sizeof b, "Copia annullata (%s copiati)", sdFormatBytes(pg.done).c_str());
+        else
+            std::snprintf(b, sizeof b, "Copia non riuscita: %s", pg.error.c_str());
+        if (sdProgressText_ != b) {
+            sdProgressText_ = b;
+            sdProgress_->value(pg.finished ? 1.0f : frac);
+            sdProgress_->label(sdProgressText_.c_str());
+            sdProgress_->redraw();
+        }
+        if (!pg.running) {
+            sdCopyWasRunning_ = false;
+            setStatus(sdProgressText_ + (pg.finished ? "  -> " + sdCopiesRoot().string() : std::string()));
+            refreshSdFiles();
+        }
+    }
+    // Schede inserite o tolte: controllo ogni 3 s, solo con la schermata visibile.
+    if (tabs_->value() != screens_[static_cast<size_t>(Screen::SdCard)]) return;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now - sdLastCardCheck_ < 3.0) return;
+    sdLastCardCheck_ = now;
+    auto cards = findL8Cards();
+    if (cards == sdCards_) return;
+    std::vector<std::filesystem::path> added;
+    for (const auto& c : cards)
+        if (std::find(sdCards_.begin(), sdCards_.end(), c) == sdCards_.end()) added.push_back(c);
+    const bool lost = std::find(sdCards_.begin(), sdCards_.end(), sdRoot_) != sdCards_.end() &&
+                      std::find(cards.begin(), cards.end(), sdRoot_) == cards.end();
+    sdCards_ = std::move(cards);
+    if (!added.empty()) {
+        setStatus("Scheda SD dello L-8 trovata: " + added.front().string());
+        sdScan(added.front());
+    } else if (lost) {
+        setStatus("Scheda SD dello L-8 scollegata");
+        sdScan(sdCopiesRoot());
+    } else {
+        refreshSdSources();
     }
 }
 

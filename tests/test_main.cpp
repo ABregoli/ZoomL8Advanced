@@ -2932,6 +2932,7 @@ void testRebuildProgram();
 
 void testScore();
 void testTuner();
+void testSdCard();
 
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
@@ -2993,6 +2994,7 @@ int main(int argc, char** argv) {
     testEffects();
     testScore();
     testTuner();
+    testSdCard();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;

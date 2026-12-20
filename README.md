@@ -27,7 +27,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 | ![EQUALIZER](docs/img/equalizer.png) **EQUALIZER** e anti-Larsen | ![RECORDING](docs/img/recording.png) **RECORDING** multitraccia |
 | ![SETLIST](docs/img/setlist.png) **SETLIST** con precarico | ![LIVE](docs/img/live.png) **LIVE** per il concerto |
 | ![EFFECTS](docs/img/effects.png) **EFFECTS**: cassa armonica, drive e riverbero per il violino elettrico | ![SPARTITO](docs/img/spartito.png) **SPARTITO**: lo spartito MusicXML segue i musicisti, con il direttore per tablet e secondo schermo |
-| ![ACCORDATORE](docs/img/accordatore.png) **ACCORDATORE**: accordatore cromatico e per corde (violino, viola, violoncello, chitarra, basso...), La regolabile | |
+| ![ACCORDATORE](docs/img/accordatore.png) **ACCORDATORE**: accordatore cromatico e per corde (violino, viola, violoncello, chitarra, basso...), La regolabile | ![SCHEDA SD](docs/img/scheda-sd.png) **SCHEDA SD**: progetti registrati dallo L-8 sulla scheda, copia sul PC e ascolto nelle basi |
 
 ## Requisiti
 
@@ -494,6 +494,7 @@ ZoomL8Advanced/
 │   ├── EffectsProcessor.cpp effetti d'insert (corpo acustico, drive, riverbero...)
 │   ├── ScoreFollower.cpp   spartito MusicXML che segue l'esecuzione
 │   ├── Tuner.cpp           accordatore (altezza con il metodo di McLeod)
+│   ├── SdCard.cpp          scheda SD dello L-8: progetti, intestazioni WAV, copia
 │   ├── RecordingEngine.cpp (Fase 7-8) registrazione, lettura basi
 │   ├── ZoomL8Device.cpp    dispositivi audio, riconoscimento L-8, nomi canali
 │   ├── DiagTool.cpp        strumento diagnostico zl8_diag

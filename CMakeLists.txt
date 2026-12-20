@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 0.21.1
+    VERSION 0.22.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -287,6 +287,7 @@ add_library(zl8_core STATIC
     src/RemoteServer.cpp
     src/ScoreFollower.cpp
     src/Tuner.cpp
+    src/SdCard.cpp
     web/remote.html
     web/direttore.html
     ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp
@@ -364,7 +365,7 @@ target_link_libraries(zl8_diag PRIVATE zl8_core)
 # --- Test ---------------------------------------------------------------------
 if(ZL8_BUILD_TESTS)
     enable_testing()
-    add_executable(zl8_tests tests/test_main.cpp tests/test_remote.cpp tests/test_update.cpp tests/test_effects.cpp tests/test_score.cpp tests/test_tuner.cpp)
+    add_executable(zl8_tests tests/test_main.cpp tests/test_remote.cpp tests/test_update.cpp tests/test_effects.cpp tests/test_score.cpp tests/test_tuner.cpp tests/test_sdcard.cpp)
     target_link_libraries(zl8_tests PRIVATE zl8_core zl8_audiofile Threads::Threads)
     # Il test del controllo remoto usa il client HTTP di cpp-httplib.
     target_include_directories(zl8_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
