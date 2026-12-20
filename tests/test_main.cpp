@@ -2930,6 +2930,8 @@ void testEffects();
 void testRemoteServerHttp();
 void testRebuildProgram();
 
+void testScore();
+
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
         zl8::AppConfig cfg;
@@ -2988,6 +2990,7 @@ int main(int argc, char** argv) {
     testUpdatesAndNotes();
     testRecordingCrashSafety();
     testEffects();
+    testScore();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;

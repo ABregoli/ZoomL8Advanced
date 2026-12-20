@@ -130,10 +130,24 @@ FetchContent_Declare(qrcodegen
     GIT_SHALLOW    TRUE
     SOURCE_SUBDIR  zl8-no-cmake)
 
+# --- pugixml (spartiti MusicXML; licenza MIT) --------------------------------
+FetchContent_Declare(pugixml
+    GIT_REPOSITORY https://github.com/zeux/pugixml.git
+    GIT_TAG        v1.15
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  zl8-no-cmake)
+
+# --- miniz (spartiti compressi .mxl = zip; licenza MIT) ----------------------
+# Archivio della release: miniz.c/miniz.h già uniti in un solo file.
+FetchContent_Declare(miniz
+    URL https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip
+    URL_HASH SHA256=ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5
+    SOURCE_SUBDIR  zl8-no-cmake)
+
 if(NOT ZL8_FLTK_DIR)
     FetchContent_MakeAvailable(fltk)
 endif()
-FetchContent_MakeAvailable(nlohmann_json rtaudio kissfft dr_libs stb httplib qrcodegen)
+FetchContent_MakeAvailable(nlohmann_json rtaudio kissfft dr_libs stb httplib qrcodegen pugixml miniz)
 
 find_package(Threads REQUIRED)
 
@@ -213,6 +227,17 @@ add_library(zl8_qrcodegen STATIC ${qrcodegen_SOURCE_DIR}/cpp/qrcodegen.cpp ${qrc
 target_include_directories(zl8_qrcodegen SYSTEM PUBLIC ${qrcodegen_SOURCE_DIR}/cpp)
 target_compile_features(zl8_qrcodegen PUBLIC cxx_std_11)
 
+# Lettura degli spartiti: pugixml (XML) e miniz (.mxl compressi).
+add_library(zl8_scorexml STATIC ${pugixml_SOURCE_DIR}/src/pugixml.cpp ${miniz_SOURCE_DIR}/miniz.c)
+target_include_directories(zl8_scorexml SYSTEM PUBLIC ${pugixml_SOURCE_DIR}/src ${miniz_SOURCE_DIR})
+target_compile_definitions(zl8_scorexml PUBLIC MINIZ_NO_ARCHIVE_WRITING_APIS MINIZ_NO_TIME MINIZ_NO_STDIO)
+if(MSVC)
+    target_compile_definitions(zl8_scorexml PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(zl8_scorexml PRIVATE /W0)
+else()
+    target_compile_options(zl8_scorexml PRIVATE -w)
+endif()
+
 # Pagina web del controllo remoto: web/remote.html diventa un array di byte in
 # un file generato (nessun limite di lunghezza delle stringhe di MSVC).
 # Modificare la pagina riconfigura CMake da solo.
@@ -255,11 +280,12 @@ add_library(zl8_core STATIC
     src/RecordingEngine.cpp
     src/ZoomL8Device.cpp
     src/RemoteServer.cpp
+    src/ScoreFollower.cpp
     web/remote.html
     ${CMAKE_CURRENT_BINARY_DIR}/zl8_remote_page.cpp)
 target_include_directories(zl8_core SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 target_link_libraries(zl8_core PUBLIC zl8_options nlohmann_json::nlohmann_json
-                               PRIVATE zl8_rtaudio zl8_kissfft zl8_audiofile Threads::Threads)
+                               PRIVATE zl8_rtaudio zl8_kissfft zl8_audiofile zl8_scorexml Threads::Threads)
 if(WIN32)
     target_link_libraries(zl8_core PRIVATE ws2_32 iphlpapi)
 endif()
@@ -330,7 +356,7 @@ target_link_libraries(zl8_diag PRIVATE zl8_core)
 # --- Test ---------------------------------------------------------------------
 if(ZL8_BUILD_TESTS)
     enable_testing()
-    add_executable(zl8_tests tests/test_main.cpp tests/test_remote.cpp tests/test_update.cpp tests/test_effects.cpp)
+    add_executable(zl8_tests tests/test_main.cpp tests/test_remote.cpp tests/test_update.cpp tests/test_effects.cpp tests/test_score.cpp)
     target_link_libraries(zl8_tests PRIVATE zl8_core zl8_audiofile Threads::Threads)
     # Il test del controllo remoto usa il client HTTP di cpp-httplib.
     target_include_directories(zl8_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
@@ -361,7 +387,7 @@ endif()
 # cartelle separate (ALL_BUILD, ZERO_CHECK, RUN_TESTS vanno in CMakePredefinedTargets).
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ZoomL8Advanced)
-foreach(t zl8_rtaudio zl8_kissfft zl8_audiofile zl8_qrcodegen fltk fltk_forms fltk_images fltk_jpeg fltk_png fltk_z uninstall)
+foreach(t zl8_rtaudio zl8_kissfft zl8_audiofile zl8_scorexml zl8_qrcodegen fltk fltk_forms fltk_images fltk_jpeg fltk_png fltk_z uninstall)
     if(TARGET ${t})
         get_target_property(_aliased ${t} ALIASED_TARGET)
         get_target_property(_imported ${t} IMPORTED)

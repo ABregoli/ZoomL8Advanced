@@ -7,6 +7,7 @@
 //   DSP                       -> DSPProcessor.cpp    (Fase 4, 5, 6)
 //   Effetti d'insert          -> EffectsProcessor.cpp
 //   Registrazione             -> RecordingEngine.cpp (Fase 7)
+//   Spartito che segue        -> ScoreFollower.cpp
 // Le classi delle fasi successive verranno dichiarate qui quando implementate.
 #pragma once
 
@@ -1349,6 +1350,169 @@ private:
 };
 
 // ===========================================================================
+// SPARTITO - Spartito che segue l'esecuzione (ScoreFollower.cpp)
+// ===========================================================================
+// Lo spartito arriva da un file MusicXML (.musicxml, .xml o compresso .mxl,
+// esportato da MuseScore, Finale, Sibelius, Dorico...). Le posizioni sono in
+// semiminime ("quarti") dall'inizio del brano, con ritornelli e volte già
+// srotolati nell'ordine in cui si suona.
+struct ScorePart {
+    std::string id;
+    std::string name;
+};
+
+struct ScoreNote {
+    double onset = 0;   // quarti
+    double dur = 0;     // quarti
+    int midi = 60;      // altezza reale (trasposizione già applicata)
+    int part = 0;       // indice in Score::parts
+    bool tied = false;  // continuazione legata: nessun nuovo attacco
+};
+
+struct ScoreMeasure {
+    std::string number;   // numero stampato ("12", "12a"...)
+    int sourceIndex = 0;  // indice della battuta nel file (prima dei ritornelli)
+    double start = 0;     // quarti
+    double length = 4;    // quarti
+    int beats = 4;        // indicazione di tempo, es. 6/8: beats 6, beatType 8
+    int beatType = 4;
+    // Come la dirige un direttore: 6/8, 9/8 e 12/8 in 2, 3 e 4 movimenti.
+    int conductBeats() const;
+    double beatUnit() const;  // quarti per movimento diretto
+};
+
+struct ScoreTempo {
+    double pos = 0;    // quarti
+    double bpm = 120;  // quarti al minuto
+};
+
+struct ScoreMark {
+    enum class Kind : uint8_t { Rehearsal, Words, Dynamic, Tempo };
+    double pos = 0;
+    Kind kind = Kind::Words;
+    std::string text;
+};
+
+struct Score {
+    std::string title;
+    std::string composer;
+    std::vector<ScorePart> parts;
+    std::vector<ScoreMeasure> measures;  // nell'ordine di esecuzione
+    std::vector<ScoreNote> notes;        // ordinate per attacco
+    std::vector<ScoreTempo> tempos;      // ordinati; almeno uno se ci sono battute
+    std::vector<ScoreMark> marks;        // ordinati
+    int sourceMeasures = 0;              // battute nel file (senza ritornelli)
+
+    double length() const;               // quarti
+    double bpmAt(double pos) const;
+    double secondsAt(double pos) const;  // alle indicazioni di tempo dello spartito
+    double posAtSeconds(double sec) const;
+    int measureAt(double pos) const;     // -1 se non ci sono battute
+    // Prima battuta suonata con quel numero stampato (-1 se non c'è).
+    int findMeasure(const std::string& number) const;
+};
+
+// Ritornelli (barre di ripetizione con times) e volte (1., 2.). D.C., D.S. e
+// Coda non vengono seguiti: segnalati negli avvisi.
+bool parseMusicXml(std::string_view xml, Score& out, std::string& error,
+                   std::vector<std::string>* warnings = nullptr);
+// .mxl: archivio zip con META-INF/container.xml.
+bool loadScore(const std::filesystem::path& file, Score& out, std::string& error,
+               std::vector<std::string>* warnings = nullptr);
+
+// Da dove arriva la posizione:
+//  Audio = ascolto dei musicisti (rallenta con loro, si ferma quando si fermano);
+//  Base  = posizione della base musicale (BACKING TRACK);
+//  Libero = va da solo al tempo dello spartito (prove, verifica del display).
+enum class FollowMode : uint8_t { Audio, Backing, Free };
+enum class FollowStatus : uint8_t { NoScore, Waiting, Following, Stopped, Lost, Ended };
+const char* followStatusName(FollowStatus s);
+
+inline constexpr int kFollowInputMaster = -2;  // somma del Master del software
+inline constexpr int kFollowInputNone = -1;
+
+struct FollowSettings {
+    FollowMode mode = FollowMode::Audio;
+    int input = 0;                 // ingresso fisico 0.., kFollowInputMaster
+    uint64_t partMask = 0;         // parti da seguire (bit i = parte i); 0 = tutte
+    float gateDb = -48.0f;         // sotto questo livello i musicisti "tacciono"
+    float stopSec = 0.6f;          // silenzio dove lo spartito ha note -> fermo
+    double backingOffsetSec = 0;   // Base: secondo della base dove inizia la battuta 1
+    float freeTempo = 1.0f;        // Libero: rapporto sul tempo dello spartito
+};
+
+struct FollowState {
+    FollowStatus status = FollowStatus::NoScore;
+    FollowMode mode = FollowMode::Audio;
+    double pos = 0;            // quarti (già proiettata al momento della lettura)
+    double bpm = 0;            // quarti al minuto, tempo attuale stimato
+    double scoreBpm = 0;       // quarti al minuto scritti nello spartito
+    double tempoRatio = 1;     // attuale / scritto
+    float confidence = 0;      // 0..1
+    float levelDb = -120;      // livello ascoltato
+    int measure = -1;          // indice in Score::measures
+    std::string measureNumber;
+    int beat = 0;              // movimento diretto 1..beatsInMeasure (0 = nessuno)
+    double beatPhase = 0;      // 0..1 dentro il movimento
+    int beatsInMeasure = 0;
+    double beatUnit = 1;       // quarti per movimento
+    double beatSec = 0.5;      // durata attuale di un movimento
+    std::string rehearsal;     // ultimo segno di chiamata (A, B, ...) passato
+    std::string nextMark;      // prossima indicazione (lettera, dinamica, parole)
+    double nextMarkBeats = 0;  // movimenti mancanti alla prossima indicazione
+    uint64_t serial = 0;
+};
+
+// Spartito di un profilo di brano: file e impostazioni dell'inseguitore.
+struct ScoreSetup {
+    std::filesystem::path file;  // vuoto = nessuno spartito
+    FollowSettings follow;
+};
+
+// Il callback audio copia l'ingresso scelto in una coda lock-free; un thread
+// calcola un cromagramma ogni ~20 ms e aggiorna la posizione con un modello
+// probabilistico (posizione + tempo): le note ascoltate vengono confrontate con
+// quelle scritte attorno alla posizione attesa. Silenzio dove lo spartito ha
+// note per più di stopSec = i musicisti si sono fermati: la posizione torna al
+// punto in cui hanno smesso e aspetta. Le pause scritte vengono contate.
+class ScoreFollower {
+public:
+    ScoreFollower();
+    ~ScoreFollower();
+    ScoreFollower(const ScoreFollower&) = delete;
+    ScoreFollower& operator=(const ScoreFollower&) = delete;
+
+    // --- Thread GUI ---------------------------------------------------------
+    void setScore(std::shared_ptr<const Score> score);
+    std::shared_ptr<const Score> score() const;
+    void setSettings(const FollowSettings& s);
+    FollowSettings settings() const;
+    void start();               // Audio: in attesa del primo suono; Libero: parte
+    void stop();                // ferma il cursore dov'è
+    void locate(double pos);    // vai a una posizione (quarti) e riparti da lì
+    bool running() const;
+    // Base: posizione della base in secondi (chiamata dal timer della GUI).
+    void setBackingClock(double seconds, bool playing);
+    FollowState state() const;
+
+    // --- Motore audio -------------------------------------------------------
+    void prepare(unsigned sampleRate);       // motore fermo (alloca)
+    int inputChannel() const noexcept { return input_.load(std::memory_order_relaxed); }
+    void push(const float* data, unsigned frames) noexcept;  // thread audio
+
+    void startThread();
+    void stopThread();
+    // Elabora l'audio in coda (thread di analisi; i test la chiamano
+    // direttamente). Restituisce i passi di analisi eseguiti.
+    unsigned processNow();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    std::atomic<int> input_{kFollowInputNone};
+};
+
+// ===========================================================================
 // FASE 9 - Profili per brano, scene e scalette (MixerModel.cpp)
 // ===========================================================================
 // File JSON versionati. I percorsi delle basi dentro la cartella del profilo
@@ -1384,6 +1548,7 @@ struct SongProfile {
     ClickSettings click;
     PlayerSetup backing;
     PlayerSetup multitrack;
+    ScoreSetup score;               // spartito che segue l'esecuzione
     std::vector<SceneData> scenes;
     int activeScene = -1;
 };
@@ -1518,6 +1683,8 @@ public:
     int activeSlot() const;
     void setActiveSlot(int slot, float fadeSec);
     ClickGenerator& click();        // CLICK
+    // Spartito che segue l'esecuzione (riceve l'ingresso scelto).
+    ScoreFollower& follower();
     MeterReading readVirtualMeter(unsigned v);
 
     // Tono di prova su un'uscita (-1 = spento). Livello in dBFS.
