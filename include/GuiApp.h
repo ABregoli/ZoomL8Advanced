@@ -207,6 +207,11 @@ public:
     LitButton(int x, int y, int w, int h, const char* label = nullptr, Fl_Color litColor = FL_RED);
     void litColor(Fl_Color c) { lit_ = c; redraw(); }  // per i pannelli FLUID
     void adoptState(const LitButton& o) { lit_ = o.lit_; }
+    // Stato mostrato aggiornato dal timer della GUI. Non tocca il pulsante mentre
+    // il mouse lo tiene premuto: Fl_Button::value() riscrive anche il valore di
+    // partenza del clic, e al rilascio FLTK non vedrebbe più il cambio e non
+    // chiamerebbe la callback (clic perso). Restituisce true se è cambiato.
+    bool showState(int v);
     void draw() override;
 
 private:
