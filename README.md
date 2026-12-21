@@ -60,6 +60,27 @@ sudo apt install build-essential cmake ninja-build git \
 `libgl-dev` e `libglu1-mesa-dev` servono alla grafica GPU (OpenGL) del secondo
 monitor; senza, configura con `-DZL8_GPU=OFF`.
 
+## Installazione su Windows (senza compilare)
+
+Avvia `ZoomL8Advanced-<versione>-windows-x64-setup.exe` (Windows 10/11 a 64
+bit) e scegli se installare solo per te o per tutti gli utenti. Non servono
+altri componenti; se manca il driver ZOOM L-8 l'ultima pagina propone di aprire
+il sito Zoom. L'installer non ha una firma digitale: SmartScreen può mostrare
+"PC protetto da Windows" (*Ulteriori informazioni > Esegui comunque*).
+
+Per aggiornare si avvia l'installer nuovo sopra quello vecchio. Impostazioni,
+profili, scalette e registrazioni stanno in `%APPDATA%\ZoomL8Advanced` e
+restano anche dopo la disinstallazione.
+
+Per creare l'installer (Visual Studio 2022, Git e Inno Setup 6.3+):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\crea-pacchetto.ps1
+```
+
+GitHub Actions (*Pacchetto Windows*) fa lo stesso a ogni push e lascia
+l'installer tra gli *Artifacts*; un tag `v1.2.0` lo pubblica nelle Releases.
+
 ## Compilazione
 
 > Usa sempre i preset: i file generati finiscono in `build/` e non si
@@ -471,6 +492,9 @@ qualcosa di nuovo.
 3. alla fine chiede **Riavvia ora / Più tardi**. Con una registrazione in
    corso il riavvio è rimandato.
 
+Il programma installato con l'installer per Windows non ha i sorgenti: al posto
+di **Aggiorna** c'è **Scarica**, che apre la pagina delle Releases.
+
 Con **e installa da solo** (attivo di serie) la verifica all'avvio, se trova
 novità su GitHub, scarica e compila senza chiedere; il riavvio resta sempre
 una scelta tua. L'uscita di git e CMake finisce in `config/aggiornamento.log`.
@@ -543,6 +567,7 @@ ZoomL8Advanced/
 ├── README.md
 ├── CHANGELOG.md            novità di ogni versione
 ├── packaging/linux/        installazione, disinstallazione, pacchetto precompilato
+├── packaging/windows/      installer (Inno Setup), icona, prova automatica
 ├── docs/PIANO_DI_LAVORO.md piano a fasi, ipotesi da verificare sullo L-8
 ├── docs/MANUALE_PROCEDURE.md procedure d'uso passo per passo
 ├── include/

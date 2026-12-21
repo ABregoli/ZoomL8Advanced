@@ -1,0 +1,50 @@
+# Compila con Visual Studio 2022, esegue i test, crea l'installer per Windows e
+# lo prova (installa, avvia, disinstalla). L'installer si scarica dalla pagina
+# dell'esecuzione (Artifacts); con un tag v* viene pubblicato nelle Releases.
+name: Pacchetto Windows
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths-ignore: ["docs/**", "**.md", "packaging/linux/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Compilazione, test e installer
+        shell: pwsh
+        run: ./packaging/windows/crea-pacchetto.ps1 -Out uscita
+      - name: Prova dell'installer
+        shell: pwsh
+        run: ./packaging/windows/prova-pacchetto.ps1 -Setup (Get-Item uscita/*-setup.exe).FullName -Shot "$PWD/uscita/schermata.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ZoomL8Advanced-windows
+          path: uscita/
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ZoomL8Advanced-windows
+      - run: gh release create "$TAG" ./*-setup.exe --repo "$GITHUB_REPOSITORY" --title "ZOOM L-8 Advanced $TAG" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

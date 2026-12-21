@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 1.1.1
+    VERSION 1.2.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -20,6 +20,17 @@ option(ZL8_BUILD_TESTS "Compila i test funzionali" ON)
 # fltk_gl). Se la FLTK usata non ha OpenGL il programma si compila lo stesso e
 # il secondo monitor usa il disegno normale (CPU).
 option(ZL8_GPU "Grafica accelerata dalla GPU (OpenGL) per il secondo monitor" ON)
+
+# Pacchetto da distribuire (packaging/windows/crea-pacchetto.ps1): il programma
+# non dipende dai sorgenti né dalla cartella di compilazione. SETTINGS >
+# AGGIORNAMENTI rimanda alle release di GitHub invece di ricompilare; su
+# Windows niente finestra di console e runtime C++ incluso nell'eseguibile
+# (nessun "Visual C++ Redistributable" da installare).
+option(ZL8_PACKAGE "Compila il programma per il pacchetto installabile" OFF)
+if(ZL8_PACKAGE AND MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    set(FLTK_MSVC_RUNTIME_DLL OFF CACHE BOOL "" FORCE)
+endif()
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     message(WARNING "Build nella cartella dei sorgenti: usa i preset (cartella build/) "
@@ -360,6 +371,13 @@ if(ZL8_FLUID_REGENERATE)
         COMMENT "FLUID: rigenerazione di ui/ZoomL8Panels.cxx/.h")
 endif()
 
+# Windows: icona e versione nelle proprietà dell'eseguibile.
+if(WIN32)
+    set(ZL8_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/zoom-l8-advanced.ico)
+    configure_file(packaging/windows/risorse.rc.in ${CMAKE_CURRENT_BINARY_DIR}/zl8_risorse.rc @ONLY)
+    target_sources(ZoomL8Advanced PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/zl8_risorse.rc)
+endif()
+
 # Commit e branch compilati (verifica degli aggiornamenti da GitHub).
 set(ZL8_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # Subito alla configurazione (il file esiste prima della prima compilazione),
@@ -373,11 +391,19 @@ add_custom_target(zl8_gitinfo
     COMMENT "Commit dei sorgenti per la verifica degli aggiornamenti")
 add_dependencies(ZoomL8Advanced zl8_gitinfo)
 target_include_directories(ZoomL8Advanced PRIVATE ${ZL8_GENERATED_DIR})
-target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-    # Per ricompilarsi dopo un aggiornamento (SETTINGS > AGGIORNAMENTI).
-    ZL8_BINARY_DIR="${CMAKE_BINARY_DIR}"
-    ZL8_BUILD_CONFIG="$<CONFIG>"
-    ZL8_CMAKE_COMMAND="${CMAKE_COMMAND}")
+if(ZL8_PACKAGE)
+    target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_PACKAGED=1 ZL8_SOURCE_DIR="" ZL8_BINARY_DIR=""
+        ZL8_BUILD_CONFIG="" ZL8_CMAKE_COMMAND="")
+    if(MSVC)  # programma a finestre con la normale main()
+        target_link_options(ZoomL8Advanced PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+    endif()
+else()
+    target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        # Per ricompilarsi dopo un aggiornamento (SETTINGS > AGGIORNAMENTI).
+        ZL8_BINARY_DIR="${CMAKE_BINARY_DIR}"
+        ZL8_BUILD_CONFIG="$<CONFIG>"
+        ZL8_CMAKE_COMMAND="${CMAKE_COMMAND}")
+endif()
 
 # Copia config/ e le cartelle dati accanto all'eseguibile.
 add_custom_command(TARGET ZoomL8Advanced POST_BUILD
@@ -468,4 +494,12 @@ if(UNIX AND NOT APPLE)
             COMPONENT ZoomL8Advanced)
     install(FILES packaging/linux/zoom-l8-advanced.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
             COMPONENT ZoomL8Advanced)
+endif()
+
+# --- Installazione (Windows) -------------------------------------------------
+# cmake --install <build> --config Release --component ZoomL8Advanced --prefix <cartella>
+# Contenuto dell'installer (packaging/windows/ZoomL8Advanced.iss).
+if(WIN32)
+    install(TARGETS ZoomL8Advanced zl8_diag RUNTIME DESTINATION . COMPONENT ZoomL8Advanced)
+    install(FILES config/default.json DESTINATION config COMPONENT ZoomL8Advanced)
 endif()

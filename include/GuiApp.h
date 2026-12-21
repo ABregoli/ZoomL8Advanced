@@ -696,6 +696,7 @@ private:
     int secondScreenTarget();    // schermo su cui aprirla (-1 = nessun secondo schermo)
     // Aggiornamenti da GitHub (in SETTINGS).
     void buildUpdatePanel(int x, int y, int w, int h);
+    void openWebPage(const std::string& url);
     void startUpdateCheck(bool quiet);
     void startInstall(bool automatic);   // git pull + ricompilazione (+ reinstallazione)
     void offerRestart();
