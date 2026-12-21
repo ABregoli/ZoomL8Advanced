@@ -627,6 +627,22 @@ static void testMixerModels() {
     bad["otherModels"] = {{"zoom-l20", {{"channels", 3}, {"sends", {1, 2}}}}, {"inventato", 5}};
     CHECK(r.fromJson(bad.dump(), err));
 
+    // I monitor sui ritorni seguono i nomi del mixer collegato; quelli scelti no.
+    {
+        zl8::MixerModel w;
+        w.setChannels(inputNames(kL8), kL8);
+        w.applyReturnRouting(4);
+        w.monitor(1).name = "Batterista";
+        const std::string saved = w.toJson();
+        w.setChannels(inputNames(l6), l6);
+        CHECK(w.monitor(0).name == "RITORNO CH5" && w.monitor(1).name == "Batterista");
+        w.setChannels(inputNames(kL8), kL8);
+        CHECK(w.monitor(0).name == "RITORNO CH7");
+        zl8::MixerModel f;
+        f.setChannels(inputNames(l6), l6);
+        CHECK(f.fromJson(saved, err) && f.monitor(0).name == "RITORNO CH5");
+    }
+
     // DEMO con lo L-20: tutti i 22 ingressi, nomi giusti e nessun anello.
     zl8::AudioEngine e;
     zl8::AudioSettings s;

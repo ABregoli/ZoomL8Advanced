@@ -856,6 +856,10 @@ void MixerModel::setChannels(const std::vector<std::string>& names, const MixerP
             if (it != otherModels_.end()) otherModels_.erase(it);
             otherModels_[modelKey(oldMixer)] = old;
             useState(next, n);
+            // I monitor sui ritorni prendono il nome dei canali del nuovo mixer.
+            for (size_t r = 0; mixer && mixer->layout && r < 2; ++r)
+                if (mixer->layout->returns[r].firstInput >= 0 && monitors_[r].name.rfind("RITORNO CH", 0) == 0)
+                    monitors_[r].name = std::string("RITORNO ") + mixer->layout->returns[r].channel;
             return;
         }
     }
