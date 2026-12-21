@@ -16,8 +16,9 @@ Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
   AGGIORNAMENTI il pulsante **Scarica** apre la pagina con gli installer al
   posto della ricompilazione.
 - Windows: icona e versione nell'eseguibile e nelle finestre.
-- Windows: corretto un errore di compilazione con Visual Studio in
-  `SdCard.cpp` (presente dalla 0.22.0) che bloccava anche l'aggiornamento
+- Windows: corretti due errori di compilazione con Visual Studio in
+  `SdCard.cpp` (dalla 0.22.0) e `SecondScreen.cpp` (dalla 1.1.0), che
+  bloccavano anche l'aggiornamento
   automatico.
 
 ## 1.1.1 – 21/12/2026
