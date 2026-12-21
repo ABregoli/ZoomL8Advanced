@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <chrono>
 #include <cmath>
 
@@ -977,6 +978,55 @@ void ClickGenerator::render(float* out, unsigned frames, const int64_t* position
     }
     if (cur_.followPlayer && positions && frames && positions[frames - 1] < 0 && positions[0] < 0)
         beat_.store(-1, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// Spettrogramma del secondo monitor
+// ---------------------------------------------------------------------------
+void spectrogramRow(const std::vector<float>& db, unsigned sampleRate, unsigned fftSize, unsigned columns,
+                    float minDb, float maxDb, std::vector<float>& out) {
+    out.assign(columns, 0.0f);
+    if (columns == 0 || db.size() < 2 || sampleRate == 0 || fftSize == 0 || !(maxDb > minDb)) return;
+    const float binHz = static_cast<float>(sampleRate) / static_cast<float>(fftSize);
+    const float span = std::log10(kSpectrumMaxHz / kSpectrumMinHz);
+    const int last = static_cast<int>(db.size()) - 1;
+    const float range = maxDb - minDb;
+    for (unsigned c = 0; c < columns; ++c) {
+        const float f0 = kSpectrumMinHz * std::pow(10.0f, span * static_cast<float>(c) / static_cast<float>(columns));
+        const float f1 = kSpectrumMinHz * std::pow(10.0f, span * static_cast<float>(c + 1) / static_cast<float>(columns));
+        const float b0 = f0 / binHz, b1 = f1 / binHz;
+        float v;
+        if (b1 - b0 < 1.0f) {
+            const float b = 0.5f * (b0 + b1);
+            const int k = std::clamp(static_cast<int>(b), 0, last - 1);
+            const float t = std::clamp(b - static_cast<float>(k), 0.0f, 1.0f);
+            v = db[static_cast<size_t>(k)] + (db[static_cast<size_t>(k + 1)] - db[static_cast<size_t>(k)]) * t;
+        } else {
+            const int k0 = std::clamp(static_cast<int>(std::ceil(b0)), 0, last);
+            const int k1 = std::clamp(static_cast<int>(b1), k0, last);
+            v = db[static_cast<size_t>(k0)];
+            for (int k = k0 + 1; k <= k1; ++k) v = std::max(v, db[static_cast<size_t>(k)]);
+        }
+        out[c] = std::isfinite(v) ? std::clamp((v - minDb) / range, 0.0f, 1.0f) : 0.0f;
+    }
+}
+
+void heatColor(float v, unsigned char& r, unsigned char& g, unsigned char& b) {
+    struct Stop { float t, r, g, b; };
+    static constexpr Stop stops[] = {
+        {0.00f, 0, 0, 0},      {0.18f, 10, 20, 90},   {0.38f, 110, 30, 140}, {0.58f, 210, 40, 50},
+        {0.76f, 245, 130, 20}, {0.90f, 250, 220, 60}, {1.00f, 255, 255, 255},
+    };
+    if (!std::isfinite(v)) v = 0.0f;
+    v = std::clamp(v, 0.0f, 1.0f);
+    size_t i = 1;
+    while (i + 1 < std::size(stops) && v > stops[i].t) ++i;
+    const Stop& a = stops[i - 1];
+    const Stop& z = stops[i];
+    const float t = (v - a.t) / (z.t - a.t);
+    r = static_cast<unsigned char>(std::lround(a.r + (z.r - a.r) * t));
+    g = static_cast<unsigned char>(std::lround(a.g + (z.g - a.g) * t));
+    b = static_cast<unsigned char>(std::lround(a.b + (z.b - a.b) * t));
 }
 
 } // namespace zl8

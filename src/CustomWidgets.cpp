@@ -98,7 +98,7 @@ void LevelMeterBank::drawBars() {
     // con al massimo 32 canali bastano 32 px, quindi nessun canale resta nascosto.
     const int colW = std::max(1, (w() - scaleW - pad) / n);
     const int barW = compact_ ? std::max(1, colW - (colW > 4 ? 2 : 0))
-                              : std::max(1, std::min(28, colW - (colW > 10 ? 6 : 1)));
+                              : std::max(1, std::min(maxBarW_, colW - (colW > 10 ? 6 : 1)));
     const int top = y() + pad + clipH + 4;
     // Widget molto basso: barra di almeno 10 px, con bottom sempre sotto top
     // (scala e LED usano gli stessi riferimenti; l'eccedenza viene ritagliata).

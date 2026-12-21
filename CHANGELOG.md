@@ -2,6 +2,27 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## 1.1.0 – 21/12/2026
+- **Secondo monitor** (nuova schermata **SCHERMO 2**): finestra fissa sul
+  secondo schermo, parallela alla finestra principale, che mostra sempre lo
+  stato del concerto (orologio, brano, scena, base, click, registrazione), i
+  meter di MASTER, MONITOR 1-4 e ingressi, lo spettro e lo spettrogramma del
+  Master del software. Si sceglie lo schermo (o automatico), il tutto schermo
+  e i pannelli; si riapre da sola all'avvio. Doppio clic = schermo intero
+  sì/no. Con un solo schermo si apre in una finestra.
+- **Elaborazione GPU**: spettro e spettrogramma del secondo monitor disegnati
+  dalla scheda video con OpenGL 1.1 (texture ad anello: si carica solo la riga
+  nuova, scala e filtro sulla GPU). Se OpenGL manca o è spento si usa il
+  disegno normale. La schermata indica la scheda video in uso e avvisa se il
+  driver OpenGL è solo software. L'audio resta sul processore (la GPU
+  aggiungerebbe latenza).
+- Nuova sorgente dell'analizzatore: il Master del software (attiva solo quando
+  il secondo monitor la mostra).
+- CMake: opzione `ZL8_GPU` (predefinita ON), FLTK scaricata con OpenGL; una
+  FLTK esterna senza `fltk::gl` compila lo stesso, senza GPU. Su Linux servono
+  `libgl-dev` e `libglu1-mesa-dev`.
+- Configurazione: sezione `secondScreen` in `user.json`.
+
 ## 1.0.0 – 20/12/2026
 
 Prima versione completa. Nessuna funzione nuova rispetto alla 0.24.0:

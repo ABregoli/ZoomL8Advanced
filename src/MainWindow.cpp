@@ -99,6 +99,7 @@ constexpr ScreenInfo kScreens[] = {
     {"SETLIST", 9, "Scalette, navigazione NEXT/PREVIOUS e precaricamento."},
     {"LIVE", 10, "Schermata semplificata per il concerto con pulsanti grandi."},
     {"REMOTE", 12, "Controllo da telefono o tablet: pagina web servita dal PC (Wi-Fi o hotspot)."},
+    {"SCHERMO 2", 17, "Secondo monitor fisso accanto al Master: meter, spettro, spettrogramma e stato; grafica sulla GPU."},
     {"SETTINGS", 2, "Dispositivi audio, frequenza di campionamento, buffer."},
 };
 static_assert(std::size(kScreens) == static_cast<size_t>(Screen::Count));
@@ -399,6 +400,8 @@ MainWindow::~MainWindow() {
     if (updThread_.joinable()) updThread_.join();  // verifica o git pull in corso
     setShutdownStage("finestra: salvataggio profilo e stato");
     delete lostWin_;
+    delete ssWin_;
+    ssWin_ = nullptr;
     // Profilo modificato: salvato in chiusura se l'autosalvataggio è attivo.
     if (haveProfile_ && dirty_ && cfg_.live.autosave && !cur_.locked) saveProfile(true);
     setShutdownStage("finestra: attesa del calcolo delle forme d'onda");
@@ -448,6 +451,7 @@ void MainWindow::buildScreens(int W, int ch) {
                       : sc == Screen::Setlist   ? buildSetlist(0, cy, W, ch)
                       : sc == Screen::Live      ? buildLive(0, cy, W, ch)
                       : sc == Screen::Remote    ? buildRemote(0, cy, W, ch)
+                      : sc == Screen::SecondScreen ? buildSecondScreen(0, cy, W, ch)
                                                 : buildScreen(sc, 0, cy, W, ch);
         // Il contenuto non si deforma in proporzione mentre si trascina il
         // bordo: resta com'è finché la schermata non viene ricostruita.
@@ -1208,6 +1212,7 @@ void MainWindow::onTimer() {
     for (unsigned c = 0; c < meterIn_; ++c) {
         auto m = engine_.readInputMeter(c); // una sola lettura per entrambe le schermate
         stageLevel(c, m.peak, m.rms, m.clip);
+        if (ssWin_) ssWin_->meterInput(c, m.peak, m.rms, m.clip, dt);
         inMeters_->update(c, m.peak, m.rms, m.clip, dt);
         if (c < strips_.size() && strips_[c].global == c) strips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
         if (c < monStrips_.size() && monStrips_[c].global == c) monStrips_[c].meter->update(0, m.peak, m.rms, m.clip, dt);
@@ -1232,6 +1237,7 @@ void MainWindow::onTimer() {
     for (unsigned side = 0; side < 2 && masterMeter_; ++side) {
         auto m = engine_.readMasterMeter(side);
         masterMeter_->update(side, m.peak, m.rms, m.clip, dt);
+        if (ssWin_) ssWin_->meterMaster(side, m.peak, m.rms, m.clip, dt);
         remMaster_[side] = std::max(m.peak > 1e-6f ? 20.0f * std::log10(m.peak) : -90.0f, remMaster_[side] - 26.0f * dt);
         if (lvMeters_) lvMeters_->update(side, m.peak, m.rms, m.clip, dt);
         if (recMeters_ && recMeterIn_ + side < recMeters_->channels())
@@ -1253,8 +1259,9 @@ void MainWindow::onTimer() {
     // Una lettura per bus (la lettura azzera il picco): MONITOR e LIVE insieme.
     for (unsigned b = 0; b < kMonitorBuses && monMeter_; ++b)
         for (unsigned side = 0; side < 2; ++side) {
-            if (b != monSel_ && !lvMeters_) continue;
+            if (b != monSel_ && !lvMeters_ && !ssWin_) continue;
             auto m = engine_.readMonitorMeter(b, side);
+            if (ssWin_) ssWin_->meterMonitor(b, side, m.peak, m.rms, m.clip, dt);
             remMon_[b][side] = std::max(m.peak > 1e-6f ? 20.0f * std::log10(m.peak) : -90.0f, remMon_[b][side] - 26.0f * dt);
             if (b == monSel_) monMeter_->update(side, m.peak, m.rms, m.clip, dt);
             if (lvMeters_) lvMeters_->update(2 + b * 2 + side, m.peak, m.rms, m.clip, dt);
@@ -1272,6 +1279,7 @@ void MainWindow::onTimer() {
     updateUpdates();
     updateRemote();
     updateDevicePopup();
+    updateSecondScreen();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Live)]) updateLiveScreen();
     if (tabs_->value() == screens_[static_cast<size_t>(Screen::Equalizer)]) {
         eqGraph_->setBadge(engine_.isActive() ? "" : "MOTORE FERMO");
@@ -2160,6 +2168,7 @@ void MainWindow::syncAnalyzerSources() {
         const bool spec = c < specState_.size() && specState_[c].on;
         engine_.analyzer().setEnabled(c, c < n && (spec || al));
     }
+    engine_.analyzer().setEnabled(kMasterAnalyzerSource, ssWin_ && ssWin_->wantsSpectrum());
 }
 
 // Thread GUI, a ogni tick: analizza lo spettro delle 4 uscite monitor e degli
@@ -6978,6 +6987,286 @@ void MainWindow::updateSdCard() {
     } else {
         refreshSdSources();
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// SCHERMO 2: secondo monitor fisso accanto alla finestra principale
+// ---------------------------------------------------------------------------
+Fl_Group* MainWindow::buildSecondScreen(int x, int y, int w, int h) {
+    auto* g = new Fl_Group(x, y, w, h, kScreens[static_cast<size_t>(Screen::SecondScreen)].name);
+    g->labelsize(14);
+    g->labelfont(FL_HELVETICA_BOLD);
+    const auto& ss = cfg_.secondScreen;
+    const int lx = x + 30, lw = std::min(620, w / 2 - 40);
+    int yy = y + 20;
+    sectionTitle(lx, yy, lw, "SECONDO MONITOR");
+    yy += 34;
+    ssOpen_ = new Fl_Light_Button(lx, yy, 300, 34, "Mostra il secondo monitor");
+    ssOpen_->labelfont(FL_HELVETICA_BOLD);
+    ssOpen_->selection_color(fl_rgb_color(90, 210, 110));
+    ssOpen_->value(ss.enabled);
+    ssOpen_->tooltip("Apre la finestra fissa sul secondo schermo (riaperta da sola all'avvio)");
+    ssOpen_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readSecondScreenControls(); }, this);
+    auto* refresh = new Fl_Button(lx + 320, yy + 2, 150, 30, "Aggiorna schermi");
+    refresh->tooltip("Rilegge gli schermi collegati (dopo aver collegato o staccato un monitor)");
+    refresh->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->refreshSecondScreenPanel();
+        if (self->ssWin_) self->applySecondScreen();
+    }, this);
+    yy += 48;
+    ssScreen_ = new Fl_Choice(lx + 90, yy, lw - 90, 28, "Schermo");
+    ssScreen_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readSecondScreenControls(); }, this);
+    yy += 38;
+    ssFull_ = new Fl_Check_Button(lx + 90, yy, lw - 90, 26, "A tutto schermo (doppio clic sulla finestra = sì/no)");
+    ssFull_->value(ss.fullscreen);
+    ssFull_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readSecondScreenControls(); }, this);
+    yy += 44;
+
+    sectionTitle(lx, yy, lw, "COSA MOSTRA (sempre, qualunque scheda sia aperta qui)");
+    yy += 32;
+    auto check = [&](Fl_Check_Button*& b, const char* label, bool v, const char* tip) {
+        b = new Fl_Check_Button(lx + 20, yy, lw - 20, 26, label);
+        b->value(v);
+        b->tooltip(tip);
+        b->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readSecondScreenControls(); }, this);
+        yy += 30;
+    };
+    check(ssStatus_, "Stato: orologio, brano, scena, base, click, registrazione", ss.status,
+          "Riga in alto con le informazioni della schermata LIVE e l'ora");
+    check(ssMeters_, "Meter: MASTER, MONITOR 1-4 e ingressi", ss.meters,
+          "Livelli del Master del software, dei 4 monitor e di tutti gli ingressi");
+    check(ssSpectrum_, "Spettro del MASTER", ss.spectrum, "Analizzatore FFT del Master del software, 20 Hz - 20 kHz");
+    check(ssSpectrogram_, "Spettrogramma del MASTER (ultimi secondi a cascata)", ss.spectrogram,
+          "Frequenze nel tempo: si vedono subito risonanze e Larsen che restano fermi");
+    yy += 14;
+
+    sectionTitle(lx, yy, lw, "ELABORAZIONE GPU");
+    yy += 32;
+    ssGpu_ = new Fl_Check_Button(lx + 20, yy, lw - 20, 26, "Disegna spettro e spettrogramma con la scheda video (OpenGL)");
+    ssGpu_->value(ss.gpu);
+    ssGpu_->tooltip("La GPU scala, filtra e disegna i grafici: meno lavoro per il processore. "
+                    "Se OpenGL non è disponibile si usa il disegno normale.");
+    ssGpu_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readSecondScreenControls(); }, this);
+    if (!SecondScreenWindow::gpuCompiled()) ssGpu_->deactivate();
+    yy += 36;
+
+    const int rx = x + w / 2, rw = w / 2 - 30;
+    int ry = y + 20;
+    sectionTitle(rx, ry, rw, "STATO");
+    ry += 32;
+    ssInfo_ = new Fl_Box(rx, ry, rw, 210);
+    ssInfo_->box(FL_FLAT_BOX);
+    ssInfo_->color(fl_rgb_color(30, 30, 33));
+    ssInfo_->labelsize(13);
+    ssInfo_->labelfont(FL_COURIER);
+    ssInfo_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+    sizeLabels_.push_back(ssInfo_);
+    ry += 224;
+    auto* help = new Fl_Box(rx, ry, rw, std::max(60, y + h - ry - 10),
+                            "Come si usa\n"
+                            "1. Collega il secondo monitor (o il televisore/proiettore) e impostalo come schermo esteso "
+                            "(Windows: Win+P > Estendi).\n"
+                            "2. Premi \"Mostra il secondo monitor\": la finestra si apre sull'altro schermo e ci resta, "
+                            "mentre qui puoi cambiare scheda liberamente. Si riapre da sola all'avvio.\n"
+                            "3. Con un solo schermo si apre come finestra normale, da spostare dove vuoi.\n\n"
+                            "Elaborazione GPU: i grafici del secondo monitor sono disegnati dalla scheda video. "
+                            "L'audio (mixer, EQ, effetti, analisi FFT) resta sul processore: passare i campioni alla "
+                            "GPU e ritorno aggiungerebbe latenza a ogni buffer, cosa da evitare dal vivo.");
+    help->labelsize(13);
+    help->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+    g->end();
+    ssInfoText_.clear();  // riquadro nuovo (anche dopo una ricostruzione): testo da riscrivere
+    refreshSecondScreenPanel();
+    // Apertura all'avvio, a finestra principale già visibile (serve il suo schermo).
+    if (!rebuilding_ && ss.enabled)
+        Fl::add_timeout(0.6, [](void* d) { static_cast<MainWindow*>(d)->applySecondScreen(); }, this);
+    return g;
+}
+
+void MainWindow::readSecondScreenControls() {
+    auto& ss = cfg_.secondScreen;
+    ss.enabled = ssOpen_->value() != 0;
+    const int v = ssScreen_->value();
+    ss.screen = v <= 0 ? -1 : v - 1;
+    ss.fullscreen = ssFull_->value() != 0;
+    ss.status = ssStatus_->value() != 0;
+    ss.meters = ssMeters_->value() != 0;
+    ss.spectrum = ssSpectrum_->value() != 0;
+    ss.spectrogram = ssSpectrogram_->value() != 0;
+    ss.gpu = ssGpu_->value() != 0;
+    std::string err;
+    if (!saveConfig(paths_.userConfig, cfg_, err)) setStatus("Impostazioni del secondo monitor non salvate: " + err);
+    applySecondScreen();
+}
+
+int MainWindow::secondScreenTarget() {
+    const int n = Fl::screen_count();
+    const int want = cfg_.secondScreen.screen;
+    if (want >= 0 && want < n) return want;
+    if (n < 2) return -1;
+    // Automatico: il primo schermo diverso da quello della finestra principale.
+    const int mainScreen = shown() ? Fl::screen_num(x() + w() / 2, y() + h() / 2) : 0;
+    for (int i = 0; i < n; ++i)
+        if (i != mainScreen) return i;
+    return -1;
+}
+
+void MainWindow::refreshSecondScreenPanel() {
+    if (!ssScreen_) return;
+    const int n = std::min(Fl::screen_count(), kMaxScreens);
+    const int mainScreen = shown() ? Fl::screen_num(x() + w() / 2, y() + h() / 2) : 0;
+    ssScreen_->clear();
+    ssScreen_->add("Automatico (uno diverso da quello di questa finestra)");
+    for (int i = 0; i < n; ++i) {
+        int sx = 0, sy = 0, sw = 0, sh = 0;
+        Fl::screen_xywh(sx, sy, sw, sh, i);
+        char b[128];
+        std::snprintf(b, sizeof b, "Schermo %d: %d x %d (in %d, %d)%s", i + 1, sw, sh, sx, sy,
+                      i == mainScreen ? " - finestra principale" : "");
+        ssScreen_->add(menuText(b).c_str());
+    }
+    const int want = cfg_.secondScreen.screen;
+    if (want >= n) {
+        char b[96];
+        std::snprintf(b, sizeof b, "Schermo %d (non collegato: si usa l'automatico)", want + 1);
+        for (int i = n; i < want; ++i) ssScreen_->add(("Schermo " + std::to_string(i + 1) + " (non collegato)").c_str());
+        ssScreen_->add(menuText(b).c_str());
+    }
+    ssScreen_->value(want < 0 ? 0 : want + 1);
+    ssOpen_->value(cfg_.secondScreen.enabled);
+
+    std::string t;
+    char b[256];
+    std::snprintf(b, sizeof b, "Schermi collegati : %d\n", Fl::screen_count());
+    t += b;
+    const int target = secondScreenTarget();
+    if (!cfg_.secondScreen.enabled) t += "Secondo monitor   : chiuso\n";
+    else if (target < 0) t += "Secondo monitor   : finestra (un solo schermo)\n";
+    else {
+        std::snprintf(b, sizeof b, "Secondo monitor   : schermo %d%s\n", target + 1,
+                      cfg_.secondScreen.fullscreen ? ", tutto schermo" : "");
+        t += b;
+    }
+    t += "\nGrafica GPU\n";
+    if (!SecondScreenWindow::gpuCompiled()) {
+        t += "  Non compilata: la FLTK usata non ha OpenGL.\n  Ricompila FLTK con FLTK_BUILD_GL=ON.\n";
+    } else if (!SecondScreenWindow::gpuAvailable()) {
+        t += "  OpenGL non disponibile su questo PC:\n  si usa il disegno CPU.\n";
+    } else if (!cfg_.secondScreen.gpu) {
+        t += "  Spenta: spettro e spettrogramma con la CPU.\n";
+    } else if (ssWin_ && ssWin_->gpuActive()) {
+        const std::string info = ssWin_->gpuInfo();
+        t += "  Attiva" + (info.empty() ? std::string(" (in avvio)") : ": " + info) + "\n";
+        // Driver software (nessuna scheda video): funziona ma non alleggerisce la CPU.
+        std::string low = info;
+        std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (low.find("llvmpipe") != std::string::npos || low.find("softpipe") != std::string::npos ||
+            low.find("gdi generic") != std::string::npos || low.find("software") != std::string::npos)
+            t += "  Attenzione: driver OpenGL software, nessuna\n  scheda video in uso. Installa il driver della GPU.\n";
+    } else if (ssWin_ && !ssWin_->wantsSpectrum()) {
+        t += "  Pronta (nessun grafico scelto da disegnare).\n";
+    } else {
+        t += "  Pronta: si attiva con il secondo monitor aperto.\n";
+    }
+    if (t != ssInfoText_) {
+        ssInfoText_ = t;
+        ssInfo_->label(ssInfoText_.c_str());
+        ssInfo_->redraw();
+    }
+}
+
+void MainWindow::applySecondScreen() {
+    if (ssWin_) {
+        ssWin_->hide();
+        delete ssWin_;
+        ssWin_ = nullptr;
+    }
+    ssChannelsKey_.clear();
+    ssSerial_ = 0;
+    const auto& ss = cfg_.secondScreen;
+    if (ss.enabled) {
+        const int target = secondScreenTarget();
+        int sx = 0, sy = 0, sw = 0, sh = 0;
+        if (target >= 0) {
+            Fl::screen_work_area(sx, sy, sw, sh, target);
+        } else {
+            // Un solo schermo: finestra normale, spostabile a mano.
+            Fl::screen_work_area(sx, sy, sw, sh);
+            const int ww = std::min(1280, sw - 80), wh = std::min(720, sh - 80);
+            sx += (sw - ww) / 2;
+            sy += (sh - wh) / 2;
+            sw = ww;
+            sh = wh;
+        }
+        Fl_Group::current(nullptr);  // finestra indipendente, mai figlia di un gruppo aperto
+        ssWin_ = new SecondScreenWindow(sx, sy, std::max(480, sw), std::max(320, sh), ss);
+        ssWin_->callback([](Fl_Widget* w, void* d) {
+            // X della finestra: chiusa anche per i prossimi avvii.
+            auto* self = static_cast<MainWindow*>(d);
+            if (Fl::event() == FL_SHORTCUT && Fl::event_key() == FL_Escape) return;
+            w->hide();
+            self->cfg_.secondScreen.enabled = false;
+            std::string err;
+            saveConfig(self->paths_.userConfig, self->cfg_, err);
+            // La finestra si elimina fuori dalla sua callback.
+            Fl::add_timeout(0.0, [](void* p) { static_cast<MainWindow*>(p)->applySecondScreen(); }, self);
+        }, this);
+        ssWin_->show();
+        if (target >= 0 && ss.fullscreen) {
+            ssWin_->fullscreen_screens(target, target, target, target);
+            ssWin_->fullscreen();
+        }
+        if (target < 0 && Fl::screen_count() < 2)
+            setStatus("Un solo schermo collegato: il secondo monitor si apre in una finestra");
+    }
+    engine_.analyzer().setEnabled(kMasterAnalyzerSource, ssWin_ && ssWin_->wantsSpectrum());
+    refreshSecondScreenPanel();
+}
+
+void MainWindow::updateSecondScreen() {
+    if (!ssWin_ || !ssWin_->shown()) {
+        if (ssInfo_ && tabs_->value() == screens_[static_cast<size_t>(Screen::SecondScreen)]) refreshSecondScreenPanel();
+        return;
+    }
+    // Nomi dei canali (con la descrizione data nella schermata STAGE).
+    std::vector<std::string> in;
+    for (unsigned c = 0; c < meterIn_; ++c) {
+        std::string n = engine_.inputChannelName(c);
+        if (c < mixer_.size() && !mixer_.strip(c).label.empty()) n = mixer_.strip(c).label;
+        in.push_back(n);
+    }
+    std::array<std::string, kMonitorBuses> mons;
+    std::string key;
+    for (const auto& n : in) key += n + '\n';
+    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        mons[b] = mixer_.monitor(b).name;
+        key += mons[b] + '\n';
+    }
+    if (key != ssChannelsKey_) {
+        ssChannelsKey_ = key;
+        ssWin_->setChannels(in, mons);
+    }
+    if (ssWin_->wantsSpectrum() && engine_.analyzer().read(kMasterAnalyzerSource, specFrame_) &&
+        specFrame_.serial != ssSerial_) {
+        ssSerial_ = specFrame_.serial;
+        ssWin_->setSpectrum(specFrame_);
+    }
+    const auto t = liveTexts();
+    SecondScreenStatus st;
+    auto trim = [](const std::string& s) { return s.substr(std::min(s.find_first_not_of(' '), s.size())); };
+    st.song = trim(t[0]);
+    st.next = trim(t[1]);
+    st.scene = trim(t[2]);
+    st.player = trim(t[3]);
+    st.click = trim(t[4]);
+    st.rec = trim(t[5]);
+    st.recording = recording_;
+    st.engineRunning = engine_.isActive();
+    ssWin_->setStatus(st);
+    ssWin_->refresh();
+    if (tabs_->value() == screens_[static_cast<size_t>(Screen::SecondScreen)]) refreshSecondScreenPanel();
 }
 
 } // namespace zl8::gui

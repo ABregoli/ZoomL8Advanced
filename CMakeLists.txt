@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -16,6 +16,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(ZL8_BUILD_TESTS "Compila i test funzionali" ON)
+# Grafica del secondo monitor disegnata dalla scheda video (OpenGL tramite
+# fltk_gl). Se la FLTK usata non ha OpenGL il programma si compila lo stesso e
+# il secondo monitor usa il disegno normale (CPU).
+option(ZL8_GPU "Grafica accelerata dalla GPU (OpenGL) per il secondo monitor" ON)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     message(WARNING "Build nella cartella dei sorgenti: usa i preset (cartella build/) "
@@ -58,7 +62,8 @@ else()
     set(FLTK_BUILD_EXAMPLES      OFF CACHE BOOL "" FORCE)
     set(FLTK_BUILD_FLUID         OFF CACHE BOOL "" FORCE)
     set(FLTK_BUILD_FLTK_OPTIONS  OFF CACHE BOOL "" FORCE)
-    set(FLTK_BUILD_GL            OFF CACHE BOOL "" FORCE)
+    # OpenGL solo se serve per la grafica GPU (su Linux richiede libgl-dev e libglu1-mesa-dev).
+    set(FLTK_BUILD_GL            ${ZL8_GPU} CACHE BOOL "" FORCE)
     set(FLTK_BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
     # Linux: solo X11 (funziona anche nelle sessioni Wayland tramite XWayland),
     # meno dipendenze e lo stesso comportamento su tutte le distribuzioni.
@@ -306,10 +311,21 @@ add_executable(ZoomL8Advanced
     src/main.cpp
     src/MainWindow.cpp
     src/CustomWidgets.cpp
+    src/SecondScreen.cpp
     ui/ZoomL8Panels.fl
     ui/ZoomL8Panels.cxx
     ui/ZoomL8Panels.h)
 target_link_libraries(ZoomL8Advanced PRIVATE zl8_core zl8_qrcodegen fltk::fltk)
+# Grafica GPU: serve la libreria OpenGL di FLTK (fltk::gl). Le FLTK esterne
+# compilate senza OpenGL non l'hanno: in quel caso solo grafica CPU.
+if(ZL8_GPU AND TARGET fltk::gl)
+    target_link_libraries(ZoomL8Advanced PRIVATE fltk::gl)
+    target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_HAVE_GPU=1)
+    message(STATUS "Grafica GPU (OpenGL) attiva per il secondo monitor")
+elseif(ZL8_GPU)
+    message(WARNING "La FLTK usata non ha OpenGL (fltk::gl): il secondo monitor userà solo la grafica CPU. "
+                    "Ricompila FLTK con FLTK_BUILD_GL=ON per avere l'elaborazione grafica sulla GPU.")
+endif()
 target_include_directories(ZoomL8Advanced PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ui)
 source_group("Interfaccia FLUID" FILES ui/ZoomL8Panels.fl ui/ZoomL8Panels.cxx ui/ZoomL8Panels.h)
 # Parti statiche dell'interfaccia disegnate con FLUID: ZoomL8Panels.cxx/.h sono

@@ -24,6 +24,7 @@ per i limiti hardware dello L-8 vedi [PIANO_DI_LAVORO.md](PIANO_DI_LAVORO.md).
 12. [Far seguire lo spartito e dare il direttore ai musicisti (SPARTITO)](#12-far-seguire-lo-spartito-e-dare-il-direttore-ai-musicisti-spartito)
 13. [Accordare uno strumento (ACCORDATORE)](#13-accordare-uno-strumento-accordatore)
 14. [Leggere la scheda SD dello L-8 (SCHEDA SD)](#14-leggere-la-scheda-sd-dello-l-8-scheda-sd)
+15. [Usare un secondo monitor (SCHERMO 2)](#15-usare-un-secondo-monitor-schermo-2)
 
 ## Come viaggia l'audio
 
@@ -436,3 +437,26 @@ La schermata **SCHEDA SD** li elenca, li copia sul PC e li carica nelle basi.
 >
 > Provato con una scheda simulata (stessa struttura e file WAV): alla prima
 > prova con lo L-8 vero controlla che la scheda venga trovata da sola.
+
+## 15. Usare un secondo monitor (SCHERMO 2)
+
+1. Collega il secondo monitor (o un televisore) e impostalo come schermo
+   **esteso** (Windows: Win+P > *Estendi*).
+2. Apri **SCHERMO 2** e premi **Mostra il secondo monitor**. Con *Schermo*:
+   *Automatico* la finestra va sullo schermo dove non c'è la finestra
+   principale; se l'elenco non mostra il monitor appena collegato premi
+   **Aggiorna schermi**.
+3. Scegli cosa mostrare: stato e orologio, meter, spettro e spettrogramma del
+   Master. La finestra resta fissa mentre nella finestra principale cambi
+   scheda, e si riapre da sola al prossimo avvio.
+4. **Elaborazione GPU**: lascia attiva la casella; in STATO compare il nome
+   della scheda video. Se compare *driver OpenGL software* installa il driver
+   della scheda video (funziona lo stesso, ma lo disegna il processore).
+5. Doppio clic sul secondo monitor = schermo intero sì/no; per chiuderlo
+   spegni il pulsante o usa la X della finestra.
+
+![Secondo monitor: stato, meter, spettro e spettrogramma del Master](img/secondo-monitor.png)
+
+> Lo spettrogramma mostra gli ultimi ~17 secondi: una riga verticale chiara
+> che non se ne va è una risonanza o l'inizio di un Larsen.
+
