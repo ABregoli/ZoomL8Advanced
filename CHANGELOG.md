@@ -2,6 +2,14 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## 1.1.1 – 21/12/2026
+- Linux: la compilazione (e quindi l'aggiornamento automatico) falliva se
+  mancavano le intestazioni OpenGL (`libgl-dev`): FLTK si fermava con
+  `OPENGL_INCLUDE_DIR-NOTFOUND`. Ora OpenGL si cerca prima: se manca il
+  programma si compila lo stesso, con un avviso, e il secondo monitor usa la
+  grafica CPU. Per la grafica GPU: `sudo apt install libgl-dev libglu1-mesa-dev`
+  e ricompila.
+
 ## 1.1.0 – 21/12/2026
 - **Secondo monitor** (nuova schermata **SCHERMO 2**): finestra fissa sul
   secondo schermo, parallela alla finestra principale, che mostra sempre lo

@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 1.1.0
+    VERSION 1.1.1
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -62,8 +62,21 @@ else()
     set(FLTK_BUILD_EXAMPLES      OFF CACHE BOOL "" FORCE)
     set(FLTK_BUILD_FLUID         OFF CACHE BOOL "" FORCE)
     set(FLTK_BUILD_FLTK_OPTIONS  OFF CACHE BOOL "" FORCE)
-    # OpenGL solo se serve per la grafica GPU (su Linux richiede libgl-dev e libglu1-mesa-dev).
-    set(FLTK_BUILD_GL            ${ZL8_GPU} CACHE BOOL "" FORCE)
+    # OpenGL solo se serve per la grafica GPU e se le intestazioni ci sono (su
+    # Linux libgl-dev): senza, FLTK fallirebbe la configurazione (OPENGL_INCLUDE_DIR
+    # NOTFOUND) e con lei la compilazione e l'aggiornamento automatico.
+    set(ZL8_FLTK_GL OFF)
+    if(ZL8_GPU)
+        find_package(OpenGL QUIET)
+        if(OPENGL_FOUND AND (WIN32 OR APPLE OR OPENGL_INCLUDE_DIR))
+            set(ZL8_FLTK_GL ON)
+        else()
+            message(WARNING "OpenGL non trovato: il secondo monitor userà solo la grafica CPU. "
+                            "Per la grafica GPU su Linux installa libgl-dev e libglu1-mesa-dev "
+                            "(sudo apt install libgl-dev libglu1-mesa-dev) e ricompila.")
+        endif()
+    endif()
+    set(FLTK_BUILD_GL            ${ZL8_FLTK_GL} CACHE BOOL "" FORCE)
     set(FLTK_BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
     # Linux: solo X11 (funziona anche nelle sessioni Wayland tramite XWayland),
     # meno dipendenze e lo stesso comportamento su tutte le distribuzioni.
@@ -322,7 +335,7 @@ if(ZL8_GPU AND TARGET fltk::gl)
     target_link_libraries(ZoomL8Advanced PRIVATE fltk::gl)
     target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_HAVE_GPU=1)
     message(STATUS "Grafica GPU (OpenGL) attiva per il secondo monitor")
-elseif(ZL8_GPU)
+elseif(ZL8_GPU AND ZL8_FLTK_DIR)
     message(WARNING "La FLTK usata non ha OpenGL (fltk::gl): il secondo monitor userà solo la grafica CPU. "
                     "Ricompila FLTK con FLTK_BUILD_GL=ON per avere l'elaborazione grafica sulla GPU.")
 endif()
