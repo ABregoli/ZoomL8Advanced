@@ -615,6 +615,10 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
         if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
     }
+    if (m.analyzer.wants(kMasterAnalyzerSource)) {
+        for (unsigned i = 0; i < frames; ++i) m.monSum[i] = 0.5f * (mL[i] + mR[i]);
+        m.analyzer.push(kMasterAnalyzerSource, m.monSum.data(), frames);
+    }
 
     // 2b. Bus monitor: indipendenti dal Master e dai fader del MIXER.
     {

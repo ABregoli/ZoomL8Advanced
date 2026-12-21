@@ -142,6 +142,10 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg) {
             rm.enabled = false;  // mai un server aperto a tutti per un PIN scritto male
         }
     }
+    if (cfg.secondScreen.screen < -1 || cfg.secondScreen.screen >= kMaxScreens) {
+        fixes.push_back("secondScreen.screen fuori range (-1..15), uso -1 (automatico)");
+        cfg.secondScreen.screen = -1;
+    }
     auto& lv = cfg.live;
     if (lv.transitionMs != 50 && lv.transitionMs != 100 && lv.transitionMs != 250 && lv.transitionMs != 500) {
         fixes.push_back("live.transitionMs deve essere 50, 100, 250 o 500: uso 100");
@@ -256,6 +260,17 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
         readField(*it, "port", cfg.remote.port, r.warnings, "remote");
         readField(*it, "pin", cfg.remote.pin, r.warnings, "remote");
     }
+    if (auto it = j.find("secondScreen"); it != j.end() && it->is_object()) {
+        auto& ss = cfg.secondScreen;
+        readField(*it, "enabled", ss.enabled, r.warnings, "secondScreen");
+        readField(*it, "screen", ss.screen, r.warnings, "secondScreen");
+        readField(*it, "fullscreen", ss.fullscreen, r.warnings, "secondScreen");
+        readField(*it, "status", ss.status, r.warnings, "secondScreen");
+        readField(*it, "meters", ss.meters, r.warnings, "secondScreen");
+        readField(*it, "spectrum", ss.spectrum, r.warnings, "secondScreen");
+        readField(*it, "spectrogram", ss.spectrogram, r.warnings, "secondScreen");
+        readField(*it, "gpu", ss.gpu, r.warnings, "secondScreen");
+    }
     if (auto it = j.find("live"); it != j.end() && it->is_object()) {
         readField(*it, "transitionMs", cfg.live.transitionMs, r.warnings, "live");
         readField(*it, "autosave", cfg.live.autosave, r.warnings, "live");
@@ -328,6 +343,15 @@ std::string configToJson(const AppConfig& cfg) {
           {"autoInstall", cfg.updates.autoInstall},
           {"repository", cfg.updates.repository}}},
         {"remote", {{"enabled", cfg.remote.enabled}, {"port", cfg.remote.port}, {"pin", cfg.remote.pin}}},
+        {"secondScreen",
+         {{"enabled", cfg.secondScreen.enabled},
+          {"screen", cfg.secondScreen.screen},
+          {"fullscreen", cfg.secondScreen.fullscreen},
+          {"status", cfg.secondScreen.status},
+          {"meters", cfg.secondScreen.meters},
+          {"spectrum", cfg.secondScreen.spectrum},
+          {"spectrogram", cfg.secondScreen.spectrogram},
+          {"gpu", cfg.secondScreen.gpu}}},
         {"live",
          {{"transitionMs", cfg.live.transitionMs},
           {"autosave", cfg.live.autosave},

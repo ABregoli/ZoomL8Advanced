@@ -132,6 +132,20 @@ struct RemoteSettings {
     std::string pin;                // 0 o 4..8 cifre; vuoto = nessun codice
 };
 
+// Secondo monitor: finestra fissa sul secondo schermo, accanto alla finestra
+// principale, con meter, spettro e spettrogramma del Master e stato del concerto.
+inline constexpr int kMaxScreens = 16;
+struct SecondScreenSettings {
+    bool enabled = false;      // finestra aperta (anche all'avvio)
+    int screen = -1;           // schermo 0..kMaxScreens-1; -1 = automatico (uno diverso da quello principale)
+    bool fullscreen = true;    // a tutto schermo sullo schermo scelto
+    bool status = true;        // orologio, brano, scena, registrazione, base
+    bool meters = true;        // meter di Master, monitor e ingressi
+    bool spectrum = true;      // spettro del Master
+    bool spectrogram = true;   // spettrogramma (cascata) del Master
+    bool gpu = true;           // grafica disegnata dalla scheda video (OpenGL), se disponibile
+};
+
 struct AppConfig {
     int version = kConfigVersion;
     AudioSettings audio;
@@ -144,6 +158,7 @@ struct AppConfig {
     LiveSettings live;
     UpdateSettings updates;
     RemoteSettings remote;
+    SecondScreenSettings secondScreen;
 };
 
 // Esito di un'operazione di caricamento/validazione: gli avvisi non bloccano,
@@ -1022,7 +1037,9 @@ private:
 // Sorgenti analizzabili: gli ingressi (0..31) e, dalla Fase 5, i quattro bus
 // monitor (kMonitorSourceBase + n, somma mono L+R).
 inline constexpr unsigned kMonitorSourceBase = kMixerMaxChannels;
-inline constexpr unsigned kAnalyzerSources = kMixerMaxChannels + kMonitorBuses;
+// Ultima sorgente: il Master del software (L+R), per il secondo monitor.
+inline constexpr unsigned kMasterAnalyzerSource = kMixerMaxChannels + kMonitorBuses;
+inline constexpr unsigned kAnalyzerSources = kMasterAnalyzerSource + 1;
 inline constexpr float kSpectrumFloorDb = -140.0f;
 inline constexpr float kSpectrumMinHz = 20.0f;
 inline constexpr float kSpectrumMaxHz = 20000.0f;
@@ -1081,6 +1098,16 @@ struct SpectrumFrame {
     std::vector<float> rawDb;         // ultimo spettro senza media (anti-Larsen: stabilità della frequenza)
     std::vector<SpectrumPeak> peaks;  // frequenze dominanti
 };
+
+// Secondo monitor: una riga dello spettrogramma. Asse logaritmico
+// kSpectrumMinHz..kSpectrumMaxHz diviso in 'columns' colonne; per ogni colonna
+// il massimo dei bin che vi cadono (o l'interpolazione alle basse frequenze),
+// normalizzato 0..1 fra minDb e maxDb.
+void spectrogramRow(const std::vector<float>& db, unsigned sampleRate, unsigned fftSize, unsigned columns,
+                    float minDb, float maxDb, std::vector<float>& out);
+// Scala di colori dello spettrogramma: 0 = nero, poi blu, viola, rosso,
+// arancio, giallo, 1 = bianco.
+void heatColor(float v, unsigned char& r, unsigned char& g, unsigned char& b);
 
 // Analizzatore multi-sorgente. Il callback audio copia i campioni in code
 // lock-free (push); un thread dedicato calcola le FFT e pubblica i risultati.

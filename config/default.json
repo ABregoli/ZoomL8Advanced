@@ -57,6 +57,16 @@
     "port": 8080,
     "pin": ""
   },
+  "secondScreen": {
+    "enabled": false,
+    "screen": -1,
+    "fullscreen": true,
+    "status": true,
+    "meters": true,
+    "spectrum": true,
+    "spectrogram": true,
+    "gpu": true
+  },
   "live": {
     "transitionMs": 100,
     "autosave": true,

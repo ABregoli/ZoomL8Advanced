@@ -1145,6 +1145,68 @@ static void testEngineAnalyzer() {
     CHECK(!e.analyzer().threadRunning());
 }
 
+
+// --- Secondo monitor: spettro del Master, spettrogramma, impostazioni -------
+static void testSecondScreen() {
+    // Impostazioni: predefinite, andata e ritorno, valori fuori range.
+    zl8::AppConfig cfg;
+    CHECK(!cfg.secondScreen.enabled && cfg.secondScreen.screen == -1 && cfg.secondScreen.gpu);
+    cfg.secondScreen.enabled = true;
+    cfg.secondScreen.screen = 1;
+    cfg.secondScreen.fullscreen = false;
+    cfg.secondScreen.meters = false;
+    cfg.secondScreen.spectrogram = false;
+    cfg.secondScreen.gpu = false;
+    zl8::AppConfig back;
+    auto r = zl8::parseConfig(zl8::configToJson(cfg), back);
+    CHECK(r.ok && r.warnings.empty());
+    CHECK(back.secondScreen.enabled && back.secondScreen.screen == 1 && !back.secondScreen.fullscreen);
+    CHECK(!back.secondScreen.meters && back.secondScreen.spectrum && !back.secondScreen.spectrogram && !back.secondScreen.gpu);
+    r = zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,"secondScreen":{"screen":99}})", back);
+    CHECK(r.ok && back.secondScreen.screen == -1 && !r.warnings.empty());
+    // File senza la sezione (versioni precedenti): valori predefiniti.
+    r = zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1})", back);
+    CHECK(r.ok && !back.secondScreen.enabled && back.secondScreen.status && back.secondScreen.spectrum);
+
+    // Riga dello spettrogramma: un picco a 1 kHz cade nella colonna giusta.
+    const unsigned sr = 48000, n = 4096;
+    std::vector<float> db(n / 2 + 1, -120.0f);
+    db[static_cast<size_t>(std::lround(1000.0 * n / sr))] = -10.0f;
+    std::vector<float> row;
+    zl8::spectrogramRow(db, sr, n, 300, -100.0f, 0.0f, row);
+    CHECK(row.size() == 300);
+    const auto best = static_cast<unsigned>(std::max_element(row.begin(), row.end()) - row.begin());
+    const unsigned expect = static_cast<unsigned>(300.0 * std::log10(1000.0 / 20.0) / std::log10(1000.0));
+    CHECK(best + 2 >= expect && best <= expect + 2);
+    CHECK(std::fabs(row[best] - 0.9f) < 0.02f);
+    CHECK(row[0] == 0.0f && row[299] == 0.0f);   // sotto minDb = 0
+    zl8::spectrogramRow({}, sr, n, 10, -100.0f, 0.0f, row);
+    CHECK(row.size() == 10 && row[5] == 0.0f);   // nessun dato: riga vuota
+    unsigned char cr = 1, cg = 1, cb = 1;
+    zl8::heatColor(0.0f, cr, cg, cb);
+    CHECK(cr == 0 && cg == 0 && cb == 0);
+    zl8::heatColor(1.0f, cr, cg, cb);
+    CHECK(cr == 255 && cg == 255 && cb == 255);
+    zl8::heatColor(std::nanf(""), cr, cg, cb);
+    CHECK(cr == 0 && cg == 0 && cb == 0);
+
+    // Spettro del Master: segue il mixer (canale 2 a 440 Hz nel Master).
+    zl8::MixerModel m;
+    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
+    OfflineRig rig(0);
+    rig.e.setMixer(m.snapshot());
+    zl8::SpectrumFrame f;
+    rig.run(40, [](unsigned c, size_t k) { return c == 2 ? 0.25f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 440.0 * k / 48000.0)) : 0.0f; });
+    rig.e.analyzer().analyzeNow();
+    CHECK(!rig.e.analyzer().read(zl8::kMasterAnalyzerSource, f));   // spento finché il secondo monitor non lo chiede
+    rig.e.analyzer().setEnabled(zl8::kMasterAnalyzerSource, true);
+    rig.run(40, [](unsigned c, size_t k) { return c == 2 ? 0.25f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 440.0 * k / 48000.0)) : 0.0f; });
+    rig.e.analyzer().analyzeNow();
+    CHECK(rig.e.analyzer().read(zl8::kMasterAnalyzerSource, f));
+    CHECK(!f.peaks.empty() && std::fabs(f.peaks[0].hz - 440.0f) < 2.0f);
+}
+
 // --- Fase 5: EQ e bus monitor --------------------------------------------------
 static double rmsOf(const float* x, size_t n) {
     double a = 0;
@@ -3111,6 +3173,7 @@ int main(int argc, char** argv) {
     testScore();
     testTuner();
     testSdCard();
+    testSecondScreen();
 
     std::cout << (g_checks - g_failures) << "/" << g_checks << " controlli superati\n";
     return g_failures == 0 ? 0 : 1;

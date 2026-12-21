@@ -133,11 +133,14 @@ public:
     void update(size_t ch, float peak, float rms, bool clip, float dt);
     // Senza scala in dB e senza nomi: per i meter stretti delle strisce.
     void setCompact(bool compact) { compact_ = compact; redraw(); }
+    // Larghezza massima di una barra (px): più larga sul secondo monitor.
+    void setMaxBarWidth(int px) { maxBarW_ = std::max(1, px); redraw(); }
     void draw() override;
 
 private:
     void drawBars();
     bool compact_ = false;
+    int maxBarW_ = 28;
     struct Ch {
         std::string name;
         float peakDb = -90, holdDb = -90, rmsDb = -90;
@@ -366,7 +369,7 @@ private:
 enum class Screen {
     // I 4 monitor stanno nella schermata MIXER (tasti MASTER / MONITOR 1-4).
     Mixer, Stage, Spectrum, Equalizer, Effects, Tuner, BackingTrack, Score, Recording, SdCard,
-    SongProfiles, Scenes, Setlist, Live, Remote, Settings, Count
+    SongProfiles, Scenes, Setlist, Live, Remote, SecondScreen, Settings, Count
 };
 
 // Posizione e misura della finestra all'ultima chiusura (config/finestra.json).
@@ -441,6 +444,76 @@ private:
     double pos_ = 0;
     bool following_ = false;
     int lo_ = 60, hi_ = 84;   // estensione delle note mostrate
+};
+
+// ---------------------------------------------------------------------------
+// Secondo monitor (SecondScreen.cpp)
+// ---------------------------------------------------------------------------
+// Spettrogramma disegnato dalla CPU: la riga più recente in alto, una riga per
+// ogni nuovo spettro. Versione GPU (OpenGL) in SecondScreen.cpp.
+class SpectrogramView : public Fl_Widget {
+public:
+    SpectrogramView(int x, int y, int w, int h);
+    void addFrame(const SpectrumFrame& f);
+    void clear();
+    void draw() override;
+    void resize(int x, int y, int w, int h) override;
+
+private:
+    int plotW() const { return std::max(1, w() - 4); }
+    int plotH() const { return std::max(1, h() - 18); }
+    std::vector<unsigned char> rgb_;   // plotW x plotH, anello di righe
+    int cols_ = 0, rows_ = 0, head_ = 0, filled_ = 0;
+    std::vector<float> row_;
+};
+
+// Stato del concerto mostrato in alto sul secondo monitor.
+struct SecondScreenStatus {
+    std::string song, next, scene, player, click, rec;
+    bool recording = false;
+    bool engineRunning = false;
+};
+
+class AnalyzerPanel;      // spettro + spettrogramma (CPU o GPU)
+class SecondStatusView;
+
+// Finestra fissa sul secondo schermo, parallela alla finestra principale:
+// stato del concerto con orologio, meter di Master, monitor e ingressi,
+// spettro e spettrogramma del Master. Il contenuto non dipende dalla scheda
+// aperta nella finestra principale. Doppio clic = schermo intero sì/no.
+class SecondScreenWindow : public Fl_Double_Window {
+public:
+    SecondScreenWindow(int x, int y, int w, int h, const SecondScreenSettings& s);
+    ~SecondScreenWindow() override;
+
+    void setChannels(const std::vector<std::string>& inputs, const std::array<std::string, kMonitorBuses>& monitors);
+    void meterMaster(unsigned side, float peak, float rms, bool clip, float dt);
+    void meterMonitor(unsigned bus, unsigned side, float peak, float rms, bool clip, float dt);
+    void meterInput(unsigned ch, float peak, float rms, bool clip, float dt);
+    void setSpectrum(const SpectrumFrame& f);   // nuovo spettro del Master
+    void setStatus(const SecondScreenStatus& s);
+    void refresh();                              // ridisegno dei pannelli (timer)
+    bool wantsSpectrum() const { return settings_.spectrum || settings_.spectrogram; }
+    // Pannelli degli analizzatori disegnati dalla GPU (OpenGL).
+    bool gpuActive() const;
+    // Scheda video e versione OpenGL (vuoto finché non c'è stato un disegno).
+    std::string gpuInfo() const;
+    // Il programma è stato compilato con il supporto OpenGL.
+    static bool gpuCompiled();
+    // OpenGL utilizzabile su questo computer (finestra a doppio buffer RGB).
+    static bool gpuAvailable();
+    int handle(int event) override;
+    void resize(int x, int y, int w, int h) override;
+
+private:
+    void layout();
+    SecondScreenSettings settings_;
+    SecondStatusView* status_ = nullptr;
+    LevelMeterBank* busMeters_ = nullptr;    // MASTER L/R + monitor 1-4 L/R
+    LevelMeterBank* inMeters_ = nullptr;
+    AnalyzerPanel* analyzer_ = nullptr;
+    std::vector<std::string> inNames_;
+    std::array<std::string, kMonitorBuses> monNames_{};
 };
 
 class MainWindow : public Fl_Double_Window {
@@ -614,6 +687,13 @@ private:
     void updateRemote();
     void applyRemoteCommand(const RemoteCommand& c);
     std::string remoteStateJson() const;
+    // Secondo monitor (schermata SCHERMO 2).
+    Fl_Group* buildSecondScreen(int x, int y, int w, int h);
+    void readSecondScreenControls();   // controlli -> cfg_.secondScreen (salvato) -> finestra
+    void refreshSecondScreenPanel();   // elenco schermi, stato della GPU
+    void applySecondScreen();          // apre, riapre o chiude la finestra
+    void updateSecondScreen();         // timer: meter, spettro, stato
+    int secondScreenTarget();    // schermo su cui aprirla (-1 = nessun secondo schermo)
     // Aggiornamenti da GitHub (in SETTINGS).
     void buildUpdatePanel(int x, int y, int w, int h);
     void startUpdateCheck(bool quiet);
@@ -1081,6 +1161,21 @@ private:
     Fl_Button* sdMasterBtn_ = nullptr;
     Fl_Button* sdMultiBtn_ = nullptr;
     std::string sdInfoText_, sdDetailText_, sdProgressText_;
+
+    // SCHERMO 2
+    SecondScreenWindow* ssWin_ = nullptr;
+    Fl_Light_Button* ssOpen_ = nullptr;
+    Fl_Choice* ssScreen_ = nullptr;
+    Fl_Check_Button* ssFull_ = nullptr;
+    Fl_Check_Button* ssStatus_ = nullptr;
+    Fl_Check_Button* ssMeters_ = nullptr;
+    Fl_Check_Button* ssSpectrum_ = nullptr;
+    Fl_Check_Button* ssSpectrogram_ = nullptr;
+    Fl_Check_Button* ssGpu_ = nullptr;
+    Fl_Box* ssInfo_ = nullptr;
+    std::string ssInfoText_;
+    std::string ssChannelsKey_;        // nomi dei canali già passati alla finestra
+    uint64_t ssSerial_ = 0;            // ultimo spettro del Master passato
 
     RemoteServer remote_;
     Fl_Check_Button* remEnable_ = nullptr;

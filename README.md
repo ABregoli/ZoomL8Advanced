@@ -5,14 +5,15 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Versione 1.0.0** – Fasi 1-10 del piano completate e provate in DEMO su
+> **Versione 1.1.0** – Fasi 1-10 del piano completate e provate in DEMO su
 > Linux; Fase 11 (test sul sistema reale) svolta in parte. Schermate:
 > **MIXER** (Master, MONITOR 1-4, matrice, EQ di uscita, ritorno CH7/CH8),
 > **STAGE** (mappa del palco), **SPECTRUM**, **EQUALIZER** (20 bande,
 > anti-Larsen), **EFFECTS** (effetti per strumento), **ACCORDATORE**,
 > **BACKING TRACK** (basi e click), **SPARTITO** (con direttore),
 > **RECORDING**, **SCHEDA SD**, **SONG PROFILES**, **SCENES**, **SETLIST**,
-> **LIVE**, **REMOTE** (telefono) e **SETTINGS**.
+> **LIVE**, **REMOTE** (telefono), **SCHERMO 2** (secondo monitor con grafica
+> GPU) e **SETTINGS**.
 >
 > - Procedure d'uso passo per passo: [docs/MANUALE_PROCEDURE.md](docs/MANUALE_PROCEDURE.md)
 > - Novità di ogni versione: [CHANGELOG.md](CHANGELOG.md)
@@ -26,6 +27,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 | ![EQUALIZER](docs/img/equalizer.png) **EQUALIZER** e anti-Larsen | ![RECORDING](docs/img/recording.png) **RECORDING** multitraccia |
 | ![SETLIST](docs/img/setlist.png) **SETLIST** con precarico | ![LIVE](docs/img/live.png) **LIVE** per il concerto |
 | ![EFFECTS](docs/img/effects.png) **EFFECTS**: cassa armonica, drive e riverbero per il violino elettrico | ![SPARTITO](docs/img/spartito.png) **SPARTITO**: lo spartito MusicXML segue i musicisti, con il direttore per tablet e secondo schermo |
+| ![Secondo monitor](docs/img/secondo-monitor.png) **Secondo monitor**: stato, meter, spettro e spettrogramma del Master, disegnati dalla GPU | ![SCHERMO 2](docs/img/schermo-2.png) **SCHERMO 2**: scelta dello schermo, dei pannelli e della grafica GPU |
 | ![ACCORDATORE](docs/img/accordatore.png) **ACCORDATORE**: accordatore cromatico e per corde (violino, viola, violoncello, chitarra, basso...), La regolabile | ![SCHEDA SD](docs/img/scheda-sd.png) **SCHEDA SD**: progetti registrati dallo L-8 sulla scheda, copia sul PC e ascolto nelle basi |
 
 ## Requisiti
@@ -51,8 +53,12 @@ Pacchetti Linux (Debian/Ubuntu):
 sudo apt install build-essential cmake ninja-build git \
   libx11-dev libxext-dev libxft-dev libxinerama-dev libxcursor-dev \
   libxfixes-dev libxrender-dev libfontconfig1-dev \
-  libasound2-dev libpulse-dev libjack-jackd2-dev
+  libasound2-dev libpulse-dev libjack-jackd2-dev \
+  libgl-dev libglu1-mesa-dev
 ```
+
+`libgl-dev` e `libglu1-mesa-dev` servono alla grafica GPU (OpenGL) del secondo
+monitor; senza, configura con `-DZL8_GPU=OFF`.
 
 ## Compilazione
 
@@ -486,6 +492,24 @@ In alto si scelgono la dimensione della FFT (1024–8192 campioni), la media
 temporale e il tempo di tenuta dei picchi; **Vista** mostra tutti gli ingressi
 o uno solo a tutto schermo. Le FFT vengono calcolate su un thread separato:
 il callback audio copia soltanto i campioni.
+
+### Secondo monitor (SCHERMO 2)
+
+Una finestra fissa sul secondo schermo, accanto alla finestra principale:
+mostra sempre stato del concerto e orologio, meter di MASTER, MONITOR 1-4 e
+ingressi, spettro e spettrogramma del Master, qualunque scheda sia aperta
+nella finestra principale. In **SCHERMO 2** si sceglie lo schermo
+(*Automatico* = uno diverso da quello della finestra principale), il tutto
+schermo e i pannelli; la finestra si riapre da sola all'avvio. Doppio clic =
+schermo intero sì/no; la X la chiude (anche per i prossimi avvii).
+
+**Elaborazione GPU**: con la casella attiva spettro e spettrogramma sono
+disegnati dalla scheda video (OpenGL): lo spettrogramma è una texture ad anello
+in cui si carica solo la riga nuova, e scala, filtro e sfumature li fa la GPU.
+Il riquadro STATO mostra la scheda video usata. L'elaborazione audio resta
+sulla CPU: mandare ogni buffer alla GPU e ritorno aggiungerebbe latenza.
+Con una FLTK esterna compilata senza OpenGL (`FLTK_BUILD_GL=OFF`) il programma
+si compila lo stesso e usa il disegno normale.
 
 ## Diagnostica dello Zoom L-8 (`zl8_diag`)
 
