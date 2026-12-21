@@ -17,10 +17,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <deque>
 #include <fstream>
+#ifdef _WIN32
+#include <share.h>
+#endif
 
 namespace zl8 {
 
@@ -50,6 +54,15 @@ unsigned sampleFormatBits(SampleFormat f) {
 }
 
 namespace {
+
+#ifdef _WIN32
+// Scrittura di drwav su un FILE aperto dal programma (vedi Recorder::start).
+size_t writeToFile(void* f, const void* data, size_t bytes) { return std::fwrite(data, 1, bytes, static_cast<FILE*>(f)); }
+drwav_bool32 seekInFile(void* f, int offset, drwav_seek_origin origin) {
+    const int whence = origin == DRWAV_SEEK_CUR ? SEEK_CUR : origin == DRWAV_SEEK_END ? SEEK_END : SEEK_SET;
+    return std::fseek(static_cast<FILE*>(f), offset, whence) == 0;
+}
+#endif
 
 // Nome UTF-8 -> path (C++20: u8path è deprecato).
 fs::path utf8Path(const std::string& s) {
@@ -227,7 +240,14 @@ bool Recorder::start(const fs::path& audioDir, const std::vector<RecordSource>& 
         df.sampleRate = sampleRate;
         df.bitsPerSample = sampleFormatBits(format);
 #ifdef _WIN32
-        const bool ok = drwav_init_file_write_w(&t.wav, t.path.wstring().c_str(), &df, nullptr);
+        // drwav_init_file_write_w usa _wfopen_s, che apre il file in esclusiva:
+        // durante la registrazione nessuno potrebbe leggerlo o copiarlo. Qui si
+        // lascia la lettura agli altri programmi; il file lo chiude closeAll().
+        bool ok = false;
+        if (FILE* f = _wfsopen(t.path.wstring().c_str(), L"wb", _SH_DENYWR)) {
+            ok = drwav_init_write(&t.wav, &df, writeToFile, seekInFile, f, nullptr) != 0;
+            if (!ok) std::fclose(f);
+        }
 #else
         const bool ok = drwav_init_file_write(&t.wav, t.path.string().c_str(), &df, nullptr);
 #endif
@@ -402,7 +422,11 @@ void Recorder::Impl::syncHeaders() {
 void Recorder::Impl::closeAll() {
     for (auto& t : tracks)
         if (t.open) {
+            [[maybe_unused]] auto* f = static_cast<FILE*>(t.wav.pUserData);
             drwav_uninit(&t.wav);  // aggiorna le dimensioni nell'intestazione
+#ifdef _WIN32
+            std::fclose(f);  // aperto da start(), non da drwav
+#endif
             t.open = false;
         }
 }

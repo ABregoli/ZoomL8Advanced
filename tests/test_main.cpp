@@ -1539,7 +1539,18 @@ static void testMonitorModel() {
     m.channel(2).mute = true;
     m.channel(3).solo = true;
     auto snap2 = m.monitorSnapshot();
-    CHECK(std::memcmp(snap.bus, snap2.bus, sizeof snap.bus) == 0);
+    // Campo per campo: memcmp confronterebbe anche i byte di riempimento, indefiniti.
+    for (unsigned b = 0; b < zl8::kMonitorBuses; ++b) {
+        const auto &p = snap.bus[b], &q = snap2.bus[b];
+        CHECK(std::equal(std::begin(p.gainL), std::end(p.gainL), std::begin(q.gainL)));
+        CHECK(std::equal(std::begin(p.gainR), std::end(p.gainR), std::begin(q.gainR)));
+        CHECK(p.outLeft == q.outLeft && p.outRight == q.outRight && p.mono == q.mono);
+        CHECK(p.eq.bypass == q.eq.bypass);
+        for (size_t k = 0; k < p.eq.bands.size(); ++k) {
+            const auto &x = p.eq.bands[k], &y = q.eq.bands[k];
+            CHECK(x.type == y.type && x.enabled == y.enabled && x.freq == y.freq && x.gainDb == y.gainDb && x.q == y.q);
+        }
+    }
 
     // Fader del bus, mute, solo nel bus.
     m.monitor(0).faderDb = -6.0206f;
@@ -3108,7 +3119,13 @@ static void testRecordingCrashSafety() {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     const auto live = rec.files()[0];
     unsigned ch = 0, rate = 0, bits = 0;
-    auto d = readWav(live, ch, rate, bits);  // registrazione ancora in corso
+    // Registrazione ancora in corso: si legge una copia, come farebbe l'utente
+    // (su Windows dr_wav apre in lettura solo i file che nessuno sta scrivendo).
+    const auto copy = tmp.path / "copia.wav";
+    std::error_code copyErr;
+    fs::copy_file(live, copy, copyErr);
+    CHECK(!copyErr);
+    auto d = readWav(copy, ch, rate, bits);
     CHECK(ch == 1 && rate == 48000 && bits == 24);
     CHECK(d.size() >= 20u * 256u);
     float maxErr = 0;

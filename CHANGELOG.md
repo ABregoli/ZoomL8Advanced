@@ -35,9 +35,11 @@ Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
   AGGIORNAMENTI il pulsante **Scarica** apre la pagina con gli installer al
   posto della ricompilazione.
 - Windows: icona e versione nell'eseguibile e nelle finestre.
-- Windows: corretto un errore di compilazione con Visual Studio in
-  `SdCard.cpp` (presente dalla 0.22.0) che bloccava anche l'aggiornamento
-  automatico.
+- Windows: corretti due errori di compilazione con Visual Studio in
+  `SdCard.cpp` (dalla 0.22.0) e `SecondScreen.cpp` (dalla 1.1.0), che
+  bloccavano anche l'aggiornamento automatico.
+- Windows: durante la registrazione i WAV si possono copiare o ascoltare da un
+  altro programma (prima il file era bloccato fino allo STOP).
 
 ## 1.1.1 – 21/12/2026
 - Linux: la compilazione (e quindi l'aggiornamento automatico) falliva se
