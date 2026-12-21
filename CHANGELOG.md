@@ -2,6 +2,13 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## 1.1.2 – 21/12/2026
+- Installazione su Linux: se mancano le librerie OpenGL di sviluppo,
+  `install.sh` chiede se installarle (grafica GPU del secondo monitor);
+  `--gpu` / `--no-gpu` per non chiederlo, senza terminale non le installa.
+  `--deps` non le installa più d'obbligo.
+- Pacchetto precompilato: `installa.sh` chiede di installare `libGL` se manca.
+
 ## 1.1.1 – 21/12/2026
 - Linux: la compilazione (e quindi l'aggiornamento automatico) falliva se
   mancavano le intestazioni OpenGL (`libgl-dev`): FLTK si fermava con
