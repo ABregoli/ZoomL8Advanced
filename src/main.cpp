@@ -11,6 +11,7 @@
 #include "GuiApp.h"
 
 #include <FL/Fl.H>
+#include <FL/Fl_Window.H>
 #include <FL/fl_ask.H>
 #include <FL/platform.H>
 
@@ -28,7 +29,29 @@
 
 namespace fs = std::filesystem;
 
+#ifdef _WIN32
+#include <windows.h>
+
+namespace {
+// Il programma del pacchetto non ha una console propria: se è avviato da un
+// terminale i messaggi (--version, --check, errori) vanno in quel terminale.
+void attachTerminal() {
+    const HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (h != nullptr && h != INVALID_HANDLE_VALUE) return;  // console propria o uscita rediretta
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;
+    std::FILE* f = nullptr;
+    freopen_s(&f, "CONOUT$", "w", stdout);
+    freopen_s(&f, "CONOUT$", "w", stderr);
+    std::cout.clear();
+    std::cerr.clear();
+}
+} // namespace
+#endif
+
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    attachTerminal();
+#endif
     bool checkOnly = false;
     bool forceDemo = false;
     bool forceHardware = false;
@@ -134,6 +157,14 @@ int main(int argc, char** argv) {
     zl8::gui::applyL8Theme();
     fl_close = "OK";  // pulsante dei messaggi informativi (default inglese "Close")
     Fl::visual(FL_DOUBLE | FL_INDEX);
+#ifdef _WIN32
+    // Icona 101 dell'eseguibile (packaging/windows/risorse.rc.in) per tutte le finestre.
+    auto icon = [](int metric) {
+        const int px = GetSystemMetrics(metric);
+        return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101), IMAGE_ICON, px, px, LR_DEFAULTCOLOR));
+    };
+    Fl_Window::default_icons(icon(SM_CXICON), icon(SM_CXSMICON));
+#endif
     // La finestra deve stare nell'area di lavoro dello schermo (esclusa la barra
     // delle applicazioni) con la sua barra del titolo: con 1920x1080 su uno
     // schermo 1920x1080 la barra del titolo finiva fuori dallo schermo e non si

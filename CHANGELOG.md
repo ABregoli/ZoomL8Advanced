@@ -21,6 +21,24 @@ Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 - Provato solo in DEMO e con i test: di questi mixer solo lo L-8 è stato usato
   dal vero (con le versioni precedenti).
 
+## 1.2.0 – 21/12/2026
+- **Installer per Windows** (`ZoomL8Advanced-<versione>-windows-x64-setup.exe`):
+  in italiano, per il solo utente o per tutti, con voci nel menu Start e
+  disinstallazione. Non servono Visual Studio, CMake né il Visual C++
+  Redistributable. Se manca il driver ZOOM L-8 propone di aprire la pagina per
+  scaricarlo. Impostazioni, profili e registrazioni restano in
+  `%APPDATA%\ZoomL8Advanced` anche dopo un aggiornamento o la disinstallazione.
+- `packaging/windows/crea-pacchetto.ps1` crea l'installer; GitHub Actions
+  compila con Visual Studio 2022, esegue i test, prova l'installer e, con un tag
+  `v*`, lo pubblica nelle Releases.
+- Programma installato: niente finestra di console; in SETTINGS >
+  AGGIORNAMENTI il pulsante **Scarica** apre la pagina con gli installer al
+  posto della ricompilazione.
+- Windows: icona e versione nell'eseguibile e nelle finestre.
+- Windows: corretto un errore di compilazione con Visual Studio in
+  `SdCard.cpp` (presente dalla 0.22.0) che bloccava anche l'aggiornamento
+  automatico.
+
 ## 1.1.1 – 21/12/2026
 - Linux: la compilazione (e quindi l'aggiornamento automatico) falliva se
   mancavano le intestazioni OpenGL (`libgl-dev`): FLTK si fermava con

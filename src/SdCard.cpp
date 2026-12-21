@@ -369,7 +369,7 @@ SdCardContent scanSdCard(const fs::path& root) {
 std::vector<fs::path> findL8Cards() {
     std::vector<fs::path> roots;
 #ifdef _WIN32
-    UINT oldMode = 0;
+    DWORD oldMode = 0;
     // Niente finestre "inserire un disco" sulle unità vuote.
     SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
     const DWORD mask = GetLogicalDrives();

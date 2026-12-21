@@ -30,6 +30,9 @@
 #ifndef ZL8_GIT_REPOSITORY  // zl8_gitinfo.h di una versione precedente
 #define ZL8_GIT_REPOSITORY ""
 #endif
+#ifndef ZL8_PACKAGED  // 1 = programma del pacchetto installabile (opzione CMake ZL8_PACKAGE)
+#define ZL8_PACKAGED 0
+#endif
 #ifndef ZL8_SOURCE_DIR
 #define ZL8_SOURCE_DIR ""
 #endif
@@ -70,6 +73,10 @@
 #include <typeinfo>
 
 namespace zl8::gui {
+
+namespace {
+constexpr bool kPackaged = ZL8_PACKAGED != 0;
+}
 
 namespace {
 
@@ -5076,10 +5083,12 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
     updCheck_ = new Fl_Button(x, y + 54, ubw, 32, "Verifica ora");
     updCheck_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startUpdateCheck(false); }, this);
     updPull_ = new Fl_Button(x + ubw + 6, y + 54, ubw, 32, "Aggiorna");
-    updPull_->tooltip("Scarica i nuovi sorgenti (git pull), ricompila il programma e propone il riavvio");
+    updPull_->tooltip(kPackaged ? "Apre la pagina di GitHub da cui scaricare il nuovo installer"
+                                : "Scarica i nuovi sorgenti (git pull), ricompila il programma e propone il riavvio");
     updPull_->callback([](Fl_Widget*, void* d) {
         auto* s = static_cast<MainWindow*>(d);
-        if (s->updBuilt_) s->offerRestart();
+        if (kPackaged) s->openWebPage("https://github.com/" + s->updRepo() + "/releases");
+        else if (s->updBuilt_) s->offerRestart();
         else s->startInstall(false);
     }, this);
     updOpen_ = new Fl_Button(x + 2 * (ubw + 6), y + 54, w - 2 * (ubw + 6), 32, "Apri GitHub");
@@ -5087,8 +5096,7 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
         auto* s = static_cast<MainWindow*>(d);
         const std::string url = s->updHaveInfo_ && !s->updInfo_.pageUrl.empty() ? s->updInfo_.pageUrl
                                                                                 : "https://github.com/" + s->updRepo();
-        char msg[256] = "";
-        if (!fl_open_uri(url.c_str(), msg, sizeof msg)) s->setStatus("Impossibile aprire il browser: " + std::string(msg));
+        s->openWebPage(url);
     }, this);
     updAuto_ = new Fl_Check_Button(x, y + 92, std::min(190, w / 2), 26, "Controlla all'avvio");
     updAuto_->value(cfg_.updates.checkAtStartup);
@@ -5109,12 +5117,18 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
         std::string err;
         if (!saveConfig(s->paths_.userConfig, s->cfg_, err)) s->setStatus("Impostazione non salvata: " + err);
     }, this);
+    if (kPackaged) updAutoInstall_->hide();  // senza sorgenti non si può ricompilare
     updResult_ = new Fl_Box(x, y + 122, w, std::max(40, h - 122));
     updResult_->box(FL_FLAT_BOX);
     updResult_->color(fl_rgb_color(30, 31, 34));
     updResult_->labelsize(13);
     updResult_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
     refreshUpdatePanel();
+}
+
+void MainWindow::openWebPage(const std::string& url) {
+    char msg[256] = "";
+    if (!fl_open_uri(url.c_str(), msg, sizeof msg)) setStatus("Impossibile aprire il browser: " + std::string(msg));
 }
 
 void MainWindow::startUpdateCheck(bool quiet) {
@@ -5277,7 +5291,8 @@ void MainWindow::refreshUpdatePanel() {
             for (size_t i = 0; i < u.commits.size() && i < 8; ++i) t += "\n- " + u.commits[i];
             if (u.commits.size() > 8) t += "\n  (e altre " + std::to_string(u.commits.size() - 8) + ")";
         }
-        if (u.available) t += "\n\n\"Aggiorna\" scarica i sorgenti, ricompila e propone il riavvio.";
+        if (u.available) t += kPackaged ? "\n\n\"Scarica\" apre la pagina con gli installer pubblicati."
+                                         : "\n\n\"Aggiorna\" scarica i sorgenti, ricompila e propone il riavvio.";
     } else {
         t = "Confronta la versione compilata con GitHub (serve Internet e curl,\n"
             "incluso in Windows 10/11).";
@@ -5289,8 +5304,8 @@ void MainWindow::refreshUpdatePanel() {
     else updCheck_->activate();
     // "Aggiorna" anche senza verifica: un git pull senza novità ricompila comunque
     // (sorgenti scaricati in precedenza ma non compilati).
-    updPull_->label(updBuilt_ ? "Riavvia" : "Aggiorna");
-    if (!busy && !build_.sourceDir.empty()) updPull_->activate();
+    updPull_->label(kPackaged ? "Scarica" : updBuilt_ ? "Riavvia" : "Aggiorna");
+    if (!busy && (kPackaged ? !updRepo().empty() : !build_.sourceDir.empty())) updPull_->activate();
     else updPull_->deactivate();
     if (auto* p = updResult_->parent()) p->redraw();
 }
