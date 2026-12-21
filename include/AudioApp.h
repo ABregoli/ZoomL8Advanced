@@ -2,7 +2,8 @@
 //
 // Separazione logica (vedi docs/PIANO_DI_LAVORO.md):
 //   Configurazione e modello  -> MixerModel.cpp      (Fase 1, 3, 9)
-//   Hardware Zoom L-8         -> ZoomL8Device.cpp    (Fase 2)
+//   Dispositivi audio         -> ZoomL8Device.cpp    (Fase 2)
+//   Modelli di mixer          -> MixerCatalog.cpp
 //   Motore audio              -> AudioEngine.cpp     (Fase 2, 3, 5, 8)
 //   DSP                       -> DSPProcessor.cpp    (Fase 4, 5, 6)
 //   Effetti d'insert          -> EffectsProcessor.cpp
@@ -22,9 +23,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -52,6 +55,7 @@ struct AudioSettings {
     unsigned sampleRate = 48000;       // L-8 via USB: solo 44100 o 48000
     unsigned bufferFrames = 256;       // potenza di 2, 32..4096
     bool demoMode = true;              // sorgenti virtuali, nessun hardware
+    std::string mixerModel = "auto";   // auto | generic | id del catalogo (MixerProfile)
 };
 
 struct PathSettings {
@@ -305,6 +309,71 @@ private:
 // ===========================================================================
 // FASE 2 - Dispositivi audio e Zoom L-8 (ZoomL8Device.cpp)
 // ===========================================================================
+// Mixer e interfacce conosciute (MixerCatalog.cpp). Tutto statico: i puntatori
+// a MixerProfile restano validi per tutta la vita del programma e si possono
+// confrontare. nullptr = dispositivo generico (canali "In N" / "Out N").
+enum class DeviceKind { LiveTrak, Interface, Recorder, OtherBrand };
+const char* deviceKindName(DeviceKind k);
+
+// Disposizione dei canali USB di un mixer.
+struct MixerLayout {
+    struct Return {
+        const char* channel;   // canale del mixer su cui rientrano due uscite USB ("CH7", "CH9/10")
+        int firstInput;        // ingresso USB (sinistro) che porta quel canale; -1 = nessuno
+    };
+    std::span<const char* const> inputs;   // nomi, nell'ordine in cui arrivano al PC
+    unsigned masterLeft;                   // ingresso MASTER L (MASTER R è il successivo)
+    unsigned firstStereo;                  // da qui in poi gli ingressi sono coppie L/R
+    std::array<Return, 2> returns;         // USB 1-2 e USB 3-4
+    bool orderConfirmed;                   // false: ordine dedotto, da verificare sul mixer
+
+    bool isMaster(size_t i) const { return i == masterLeft || i == masterLeft + 1u; }
+    // -1 = lato sinistro di una coppia, +1 = destro, 0 = canale mono.
+    int side(size_t i) const {
+        if (i >= inputs.size()) return 0;
+        if (isMaster(i)) return i == masterLeft ? -1 : 1;
+        return i < firstStereo ? 0 : (i - firstStereo) % 2 == 0 ? -1 : 1;
+    }
+    bool isReturn(size_t i) const {
+        for (const auto& r : returns)
+            if (r.firstInput >= 0 && (i == static_cast<size_t>(r.firstInput) || i == static_cast<size_t>(r.firstInput) + 1))
+                return true;
+        return false;
+    }
+};
+
+struct MixerProfile {
+    std::string_view id;       // nei file di configurazione: non cambiarlo
+    std::string_view family;   // modello base (le varianti di canali hanno la stessa famiglia)
+    const char* name;          // per l'utente
+    DeviceKind kind;
+    std::string_view brand;    // parole della marca nel nome del dispositivo ("a|b")
+    std::string_view names;    // nomi del modello ("l-8|l8"); vuoto = variante, solo a mano
+    unsigned inputs;           // canali USB verso il PC (0 = non verificato)
+    unsigned outputs;          // canali USB dal PC (0 = non verificato)
+    const char* rates;         // frequenze via USB (testo; vuoto = non verificate)
+    const MixerLayout* layout; // nullptr = canali generici
+    bool stereoMix;            // ha un modo USB a 2 canali con il solo MASTER
+    const char* note;
+};
+
+inline constexpr std::string_view kGenericMixerId = "generic";
+std::span<const MixerProfile> mixerCatalog();
+const MixerProfile* findMixerProfile(std::string_view id);   // nullptr se sconosciuto
+const MixerProfile& referenceMixer();                        // Zoom L-8 (simulato in DEMO)
+// Riconosce il modello dal nome del dispositivo audio.
+const MixerProfile* detectMixer(const std::string& deviceName);
+// Modello da usare per un dispositivo: 'setting' è audio.mixerModel ("auto",
+// "generic" o un id), 'detected' il modello riconosciuto dal nome.
+const MixerProfile* chooseMixer(const std::string& setting, const MixerProfile* detected, unsigned inputs);
+// Nomi dei canali: quelli del mixer se la disposizione è nota, altrimenti "In N"/"Out N".
+std::string mixerInputName(const MixerProfile* mixer, unsigned index);
+std::string mixerOutputName(const MixerProfile* mixer, unsigned index);
+// Testo del pulsante che manda MONITOR 1 e 2 sui ritorni USB ("RITORNO CH7 / CH8").
+std::string returnRoutingLabel(const MixerProfile* mixer);
+// true se 'word' compare in 'text' come parola a sé ("l-8" non è in "vol-8" né in "l-80").
+bool hasWord(std::string_view text, std::string_view word);
+
 struct AudioDeviceInfo {
     unsigned id = 0;               // id RtAudio (può cambiare dopo una riconnessione)
     std::string name;
@@ -314,35 +383,30 @@ struct AudioDeviceInfo {
     unsigned preferredSampleRate = 0;
     bool defaultInput = false;
     bool defaultOutput = false;
-    bool isZoomL8 = false;
+    const MixerProfile* mixer = nullptr;   // modello riconosciuto dal nome
 };
 
 class ZoomL8Device {
 public:
-    // Dati documentati nel manuale (da confermare con zl8_diag, ipotesi H4).
-    static constexpr unsigned kUsbInputs = 12;
-    static constexpr unsigned kUsbOutputs = 4;
+    // Frequenze provate da zl8_diag (comuni ai mixer LiveTrak via USB).
     static constexpr unsigned kUsbSampleRates[] = {44100, 48000};
 
     // API audio compilate in questa build (nomi brevi RtAudio: "asio", "wasapi",
     // "alsa", "pulse", "jack"...).
     static std::vector<std::string> compiledApis();
-    // API scelta con "auto": ASIO se c'è, altrimenti la predefinita di RtAudio.
+    // API scelta con "auto": quella in cui il mixer mostra più ingressi,
+    // altrimenti la prima con dispositivi.
     static std::string resolveApi(const std::string& api);
     // Elenca i dispositivi di un'API. Non usare dal callback audio.
     static std::vector<AudioDeviceInfo> listDevices(const std::string& api, std::string& error);
 
-    static bool looksLikeZoomL8(const std::string& deviceName);
-    // Primo dispositivo riconosciuto come L-8 con almeno 12 ingressi o, in
-    // mancanza, con almeno 1 ingresso.
-    static std::optional<AudioDeviceInfo> findZoomL8(const std::vector<AudioDeviceInfo>& devices);
+    // Miglior dispositivo del catalogo: prima i mixer Zoom LiveTrak, poi le
+    // interfacce e i registratori Zoom, poi i mixer di altre marche; a parità,
+    // quello con più ingressi.
+    static std::optional<AudioDeviceInfo> findMixer(const std::vector<AudioDeviceInfo>& devices);
     // Cerca per nome esatto, poi per sottostringa. Vuoto = predefinito.
     static std::optional<AudioDeviceInfo> findByName(const std::vector<AudioDeviceInfo>& devices,
                                                      const std::string& name, bool wantInput);
-
-    // Nomi dei canali: per lo L-8 quelli del manuale, altrimenti "In N"/"Out N".
-    static std::string inputChannelName(unsigned index, bool zoomL8);
-    static std::string outputChannelName(unsigned index, bool zoomL8);
 };
 
 // ---------------------------------------------------------------------------
@@ -424,7 +488,7 @@ struct EngineStatus {
     std::string api;
     std::string inputDevice;
     std::string outputDevice;
-    bool zoomL8 = false;
+    const MixerProfile* mixer = nullptr;   // modello in uso (nullptr = generico)
     unsigned sampleRate = 0;
     unsigned bufferFrames = 0;
     unsigned inputs = 0;
@@ -446,20 +510,25 @@ struct MeterReading {
     bool clip = false; // memorizzato finché non viene azzerato
 };
 
+inline constexpr unsigned kMixerMaxChannels = 48;
+
 // Generatore delle sorgenti virtuali della modalità DEMO.
 class DemoSource {
 public:
     void prepare(unsigned sampleRate, unsigned channels);
     // Riempie 'channels' canali non interleaved (canale c a out + c*frames).
     void render(float* out, unsigned channels, unsigned frames) noexcept;
+    // Ingressi MASTER simulati (rumore basso); L-8: 0 e 1.
+    void setMaster(unsigned left) { master_ = left; }
 
 private:
+    unsigned master_ = 0;
     unsigned sampleRate_ = 48000;
     unsigned channels_ = 0;
     uint64_t frame_ = 0;
     uint32_t rng_ = 0x12345678u;
-    std::array<double, 32> phase_{};
-    std::array<std::array<float, 7>, 32> pink_{};
+    std::array<double, kMixerMaxChannels> phase_{};
+    std::array<std::array<float, 7>, kMixerMaxChannels> pink_{};
 };
 
 // Limiter di protezione sull'uscita: attacco istantaneo, rilascio 80 ms,
@@ -512,12 +581,10 @@ private:
     int front_ = 2;             // lettore
 };
 
-inline constexpr unsigned kMixerMaxChannels = 32;
-
 // Fase 8: canali virtuali (basi e click) in coda ai canali del mixer, a
 // indici fissi del motore: i primi kPhysicalMaxChannels sono ingressi fisici.
 inline constexpr unsigned kVirtualChannels = 11;
-inline constexpr unsigned kVirtualBase = kMixerMaxChannels - kVirtualChannels;  // 21
+inline constexpr unsigned kVirtualBase = kMixerMaxChannels - kVirtualChannels;  // 37: L-20 = 22 ingressi, mixer USB fino a 32
 inline constexpr unsigned kPhysicalMaxChannels = kVirtualBase;
 inline constexpr unsigned kVirtBackingL = 0;      // base stereo L
 inline constexpr unsigned kVirtBackingR = 1;      // base stereo R
@@ -843,11 +910,15 @@ public:
     // v2 (Fase 5): aggiunti i bus monitor. I file v1 restano leggibili.
     static constexpr int kFormatVersion = 2;
 
-    // Adatta il numero di canali; mantiene le impostazioni dei canali
-    // esistenti e usa 'names' per quelli nuovi. Per lo L-8 i canali MASTER L/R
-    // nascono in MUTE: rimandarli al Master creerebbe un anello
-    // (uscita USB -> CH7 -> MASTER -> ingresso USB -> uscita USB...).
-    void setChannels(const std::vector<std::string>& names, bool zoomL8);
+    // Adatta i canali al dispositivo. Con lo stesso modello mantiene le
+    // impostazioni dei canali esistenti e usa 'names' per quelli nuovi. Se il
+    // modello cambia, le impostazioni del precedente restano da parte (e nel
+    // file) e tornano quando lo si ricollega; per un modello mai usato i canali
+    // con lo stesso nome (CH1, CH2...) si portano dietro le loro impostazioni.
+    // Gli ingressi MASTER nascono sempre in MUTE: rimandarli al Master creerebbe
+    // un anello (uscita USB -> canale -> MASTER -> ingresso USB -> uscita USB...).
+    void setChannels(const std::vector<std::string>& names, const MixerProfile* mixer);
+    const MixerProfile* mixer() const { return mixer_; }
 
     size_t size() const { return channels_.size(); }
     ChannelStrip& channel(size_t i) { return channels_.at(i); }
@@ -868,15 +939,15 @@ public:
     const MonitorBus& monitor(size_t b) const { return monitors_.at(b); }
     bool monitorAnySolo(size_t b) const;
     MonitorSnapshot monitorSnapshot() const;
-    // Avviso se il bus rimanda allo L-8 un ingresso che già contiene la sua
-    // uscita (USB1-2 -> CH7, USB3-4 -> CH8, MASTER): anello audio. Vuoto = ok.
+    // Avviso se il bus rimanda al mixer un ingresso che già contiene la sua
+    // uscita (canale di ritorno di USB 1-2 o 3-4, MASTER): anello audio. Vuoto = ok.
     std::string monitorLoopWarning(size_t b) const;
-    // Ritorno sui canali 7 e 8 dello L-8: MONITOR 1 -> USB 1-2 (CH7),
-    // MONITOR 2 -> USB 3-4 (CH8). Toglie da quei due bus le mandate che
-    // creerebbero un anello (MASTER, CH7, CH8), apre gli ingressi 1-6 a -6 dB
-    // se il bus non ne mandava ancora nessuno, libera le uscite 1-4 dagli altri
-    // monitor e dal Master. Restituisce il numero di ritorni impostati
-    // (0 = non è uno L-8 o non ci sono uscite, 1 = solo CH7, 2 = CH7 e CH8).
+    // Ritorno sui canali USB del mixer (L-8: CH7 e CH8): MONITOR 1 -> USB 1-2,
+    // MONITOR 2 -> USB 3-4. Toglie da quei due bus le mandate che creerebbero un
+    // anello (MASTER e canali di ritorno), apre gli altri ingressi a -6 dB se il
+    // bus non ne mandava ancora nessuno, libera le uscite 1-4 dagli altri monitor
+    // e dal Master. Restituisce il numero di ritorni impostati (0 = mixer senza
+    // ritorni conosciuti o senza uscite, 1 = solo USB 1-2, 2 = tutti e due).
     unsigned applyReturnRouting(unsigned outputs);
     // Preset di un singolo bus (mandate, fader, EQ, uscite).
     std::string monitorToJson(size_t b) const;
@@ -923,7 +994,19 @@ private:
     std::vector<ChannelStrip> hidden_;
     MasterStrip master_;
     std::array<MonitorBus, kMonitorBuses> monitors_ = defaultMonitors();
-    bool zoomL8_ = false;
+    const MixerProfile* mixer_ = nullptr;
+    // Impostazioni che dipendono dalla disposizione dei canali, per modello.
+    struct ModelState {
+        std::vector<ChannelStrip> channels;                          // nascosti compresi
+        std::array<std::vector<MonitorSend>, kMonitorBuses> sends;
+    };
+    std::map<std::string, ModelState, std::less<>> otherModels_;     // id -> modelli non in uso
+    static std::string modelKey(const MixerProfile* m) { return m ? std::string(m->id) : std::string(kGenericMixerId); }
+    static ChannelStrip defaultStrip(const MixerProfile* m, size_t i, const std::string& name);
+    // Stato iniziale di 'to' a partire da quello di un altro modello.
+    static ModelState convertState(const ModelState& from, const MixerProfile* fromMixer, const MixerProfile* to, size_t n);
+    ModelState currentState() const;
+    void useState(const ModelState& st, size_t n);
     static std::array<MonitorBus, kMonitorBuses> defaultMonitors();
     static nlohmann::json busToJson(const MonitorBus& m);
     static void busFromJson(const nlohmann::json& j, MonitorBus& m);
@@ -1034,7 +1117,7 @@ private:
 // ===========================================================================
 // FASE 4 - Analizzatori di spettro (DSPProcessor.cpp)
 // ===========================================================================
-// Sorgenti analizzabili: gli ingressi (0..31) e, dalla Fase 5, i quattro bus
+// Sorgenti analizzabili: gli ingressi (0..kMixerMaxChannels-1) e, dalla Fase 5, i quattro bus
 // monitor (kMonitorSourceBase + n, somma mono L+R).
 inline constexpr unsigned kMonitorSourceBase = kMixerMaxChannels;
 // Ultima sorgente: il Master del software (L+R), per il secondo monitor.
@@ -1932,7 +2015,8 @@ struct SdAudioFile {
     std::filesystem::path path;
     std::string name;            // nome del file
     SdFileRole role = SdFileRole::Other;
-    int track = 0;               // 1-8 per TRACKnn, 0 altrimenti
+    int track = 0;               // numero di TRACKnn (primo della coppia per TRACK09_10), 0 altrimenti
+    int trackEnd = 0;            // secondo canale della coppia (10 per TRACK09_10), 0 altrimenti
     int part = 0;                // 0 = primo file, 1 = _01 ... (continuazioni oltre 2 GB)
     uint64_t bytes = 0;
     bool valid = false;          // intestazione WAV letta

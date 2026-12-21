@@ -2,6 +2,25 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## 1.3.0 – 21/12/2026
+- **Altri mixer Zoom LiveTrak**: oltre allo L-8 il programma conosce i canali
+  USB di L6, L6max, L-12, L12next, L-20 e L-20R (nomi, MASTER in MUTE,
+  avviso di anello audio, pulsante RITORNO sui canali giusti). Il modello si
+  riconosce dal nome del dispositivo oppure si sceglie in **SETTINGS > Mixer**,
+  dove ci sono anche L-12 e L-20 con il MASTER spostato su USB 1/2 dal driver.
+- Fino a 37 ingressi fisici (prima 21: lo L-20 ne ha 22).
+- **Impostazioni separate per modello**: cambiando mixer i canali con lo stesso
+  nome portano fader, effetti ed etichette; ricollegando il primo si ritrova
+  tutto. Vale anche per profili e scene salvati con un altro mixer.
+- Interfacce e registratori Zoom e alcuni mixer di altre marche riconosciuti
+  per nome (canali In 1, In 2...). Elenco in SETTINGS > **Modelli...**, in
+  `zl8_diag --models` e in [docs/MODELLI_SUPPORTATI.md](docs/MODELLI_SUPPORTATI.md).
+- La DEMO simula il mixer scelto.
+- SCHEDA SD: tracce fino a 20, coppie `TRACK09_10`, cartelle `RECORDER` e
+  `FOLDER01-10`.
+- Provato solo in DEMO e con i test: di questi mixer solo lo L-8 è stato usato
+  dal vero (con le versioni precedenti).
+
 ## 1.1.1 – 21/12/2026
 - Linux: la compilazione (e quindi l'aggiornamento automatico) falliva se
   mancavano le intestazioni OpenGL (`libgl-dev`): FLTK si fermava con

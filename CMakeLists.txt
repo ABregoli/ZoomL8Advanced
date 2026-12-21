@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 1.1.1
+    VERSION 1.3.0
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -298,6 +298,7 @@ endif()
 add_library(zl8_core STATIC
     src/MixerModel.cpp
     src/AudioEngine.cpp
+    src/MixerCatalog.cpp
     src/DSPProcessor.cpp
     src/EffectsProcessor.cpp
     src/RecordingEngine.cpp

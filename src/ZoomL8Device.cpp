@@ -1,10 +1,5 @@
-// ZOOM L-8 ADVANCED - rilevamento dispositivi audio e Zoom LiveTrak L-8.
-//
-// Lo L-8 via USB è un'interfaccia audio 12 in / 4 out (manuale Zoom):
-//   ingressi verso il PC : MASTER L, MASTER R, CH1..CH6, CH7 L, CH7 R, CH8 L, CH8 R
-//   uscite dal PC        : USB 1-2 -> canale 7, USB 3-4 -> canale 8
-// Il riconoscimento per nome e l'ordine dei canali sono ipotesi (H2, H3, H4)
-// da confermare con zl8_diag sul mixer reale.
+// ZOOM L-8 ADVANCED - rilevamento dei dispositivi audio (RtAudio).
+// I modelli di mixer e i loro canali stanno in MixerCatalog.cpp.
 #include <atomic>
 #include "AudioApp.h"
 
@@ -12,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <utility>
 
 namespace zl8 {
 
@@ -26,9 +22,17 @@ std::string lower(std::string s) {
 // (Linux con JACK o PipeWire), ALSA, WASAPI, PulseAudio.
 constexpr const char* kApiPriority[] = {"asio", "jack", "alsa", "wasapi", "pulse", "core", "ds", "oss"};
 
-constexpr const char* kL8Inputs[] = {"MASTER L", "MASTER R", "CH1", "CH2", "CH3", "CH4",
-                                     "CH5", "CH6", "CH7 L", "CH7 R", "CH8 L", "CH8 R"};
-constexpr const char* kL8Outputs[] = {"USB1 > CH7 L", "USB2 > CH7 R", "USB3 > CH8 L", "USB4 > CH8 R"};
+// Preferenza nella scelta automatica (0 = non nel catalogo o senza ingressi).
+int mixerRank(const AudioDeviceInfo& d) {
+    if (!d.mixer || d.inputs == 0) return 0;
+    switch (d.mixer->kind) {
+    case DeviceKind::LiveTrak: return 3;
+    case DeviceKind::Interface:
+    case DeviceKind::Recorder: return 2;
+    case DeviceKind::OtherBrand: return 1;
+    }
+    return 0;
+}
 
 } // namespace
 
@@ -57,21 +61,24 @@ std::string ZoomL8Device::resolveApi(const std::string& api) {
         if (std::find(apis.begin(), apis.end(), api) != apis.end()) return api;
         return {};
     }
-    // API in cui lo L-8 mostra più ingressi (su Windows ASIO ne dà 12, WASAPI
-    // spesso solo il Master stereo); in mancanza, prima API con dispositivi.
-    std::string firstWithDevices, bestL8;
-    unsigned bestInputs = 0;
+    // API in cui il mixer mostra più ingressi (su Windows ASIO dà tutti i
+    // canali, WASAPI spesso solo due); in mancanza, prima API con dispositivi.
+    std::string firstWithDevices, best;
+    std::pair<int, unsigned> bestScore{0, 0};
     for (const auto& a : apis) {
         std::string err;
         auto devs = listDevices(a, err);
         if (devs.empty()) continue;
-        if (auto l8 = findZoomL8(devs); l8 && l8->inputs > bestInputs) {
-            bestInputs = l8->inputs;
-            bestL8 = a;
+        if (auto mx = findMixer(devs)) {
+            const std::pair<int, unsigned> score{mixerRank(*mx), mx->inputs};
+            if (score > bestScore) {
+                bestScore = score;
+                best = a;
+            }
         }
         if (firstWithDevices.empty()) firstWithDevices = a;
     }
-    return bestL8.empty() ? firstWithDevices : bestL8;
+    return best.empty() ? firstWithDevices : best;
 }
 
 std::vector<AudioDeviceInfo> ZoomL8Device::listDevices(const std::string& api, std::string& error) {
@@ -96,43 +103,20 @@ std::vector<AudioDeviceInfo> ZoomL8Device::listDevices(const std::string& api, s
         d.preferredSampleRate = info.preferredSampleRate;
         d.defaultInput = info.isDefaultInput;
         d.defaultOutput = info.isDefaultOutput;
-        d.isZoomL8 = looksLikeZoomL8(info.name);
+        d.mixer = detectMixer(info.name);
         out.push_back(std::move(d));
     }
     if (out.empty() && !lastError.empty()) error = lastError;
     return out;
 }
 
-namespace {
-// true se 'token' compare in 'text' come parola a sé (non preceduto né seguito
-// da lettere o cifre), così "vol-8" o "l-80" non vengono scambiati per "l-8".
-bool hasToken(const std::string& text, const std::string& token) {
-    for (size_t pos = text.find(token); pos != std::string::npos; pos = text.find(token, pos + 1)) {
-        const bool startOk = pos == 0 || !std::isalnum(static_cast<unsigned char>(text[pos - 1]));
-        const size_t end = pos + token.size();
-        const bool endOk = end >= text.size() || !std::isalnum(static_cast<unsigned char>(text[end]));
-        if (startOk && endOk) return true;
-    }
-    return false;
-}
-} // namespace
-
-bool ZoomL8Device::looksLikeZoomL8(const std::string& deviceName) {
-    const std::string n = lower(deviceName);
-    const bool l8 = hasToken(n, "l-8") || hasToken(n, "l8");
-    if (!l8) return false;
-    // "L-8" da solo basta (es. "L-8 Audio"); "L8" solo insieme a Zoom/LiveTrak.
-    return hasToken(n, "l-8") || n.find("zoom") != std::string::npos || n.find("livetrak") != std::string::npos;
-}
-
-std::optional<AudioDeviceInfo> ZoomL8Device::findZoomL8(const std::vector<AudioDeviceInfo>& devices) {
-    std::optional<AudioDeviceInfo> fallback;
+std::optional<AudioDeviceInfo> ZoomL8Device::findMixer(const std::vector<AudioDeviceInfo>& devices) {
+    const AudioDeviceInfo* best = nullptr;
     for (const auto& d : devices) {
-        if (!d.isZoomL8 || d.inputs == 0) continue;
-        if (d.inputs >= kUsbInputs) return d;
-        if (!fallback) fallback = d;
+        const int r = mixerRank(d);
+        if (r > 0 && (!best || std::pair(r, d.inputs) > std::pair(mixerRank(*best), best->inputs))) best = &d;
     }
-    return fallback;
+    return best ? std::optional(*best) : std::nullopt;
 }
 
 std::optional<AudioDeviceInfo> ZoomL8Device::findByName(const std::vector<AudioDeviceInfo>& devices,
@@ -150,18 +134,8 @@ std::optional<AudioDeviceInfo> ZoomL8Device::findByName(const std::vector<AudioD
     // Poi il nome come parola intera ("L-8" non trova "USB L-80 Interface").
     const std::string n = lower(name);
     for (const auto& d : devices)
-        if (usable(d) && hasToken(lower(d.name), n)) return d;
+        if (usable(d) && hasWord(lower(d.name), n)) return d;
     return std::nullopt;
-}
-
-std::string ZoomL8Device::inputChannelName(unsigned index, bool zoomL8) {
-    if (zoomL8 && index < std::size(kL8Inputs)) return kL8Inputs[index];
-    return "In " + std::to_string(index + 1);
-}
-
-std::string ZoomL8Device::outputChannelName(unsigned index, bool zoomL8) {
-    if (zoomL8 && index < std::size(kL8Outputs)) return kL8Outputs[index];
-    return "Out " + std::to_string(index + 1);
 }
 
 } // namespace zl8

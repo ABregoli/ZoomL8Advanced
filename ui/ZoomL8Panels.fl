@@ -18,7 +18,7 @@ comment {SETTINGS, colonna sinistra: dispositivo, tono di prova, latenza, stato.
 }
 
 widget_class SettingsPanelUI {open
-  xywh {0 0 560 720} visible position_relative
+  xywh {0 0 560 756} visible position_relative
 } {
   Fl_Box {} {
     label {DISPOSITIVO AUDIO}
@@ -36,76 +36,84 @@ widget_class SettingsPanelUI {open
     label {Uscita} open
     xywh {150 124 410 28} down_box BORDER_BOX
   } {}
+  Fl_Choice model {
+    label Mixer open
+    tooltip {Modello del mixer: nomi dei canali, ritorno USB e protezione dagli anelli audio. In DEMO sceglie il mixer simulato. Vale dal prossimo Avvia.} xywh {150 160 300 28} down_box BORDER_BOX
+  } {}
+  Fl_Button models {
+    label {Modelli...}
+    tooltip {Elenco dei mixer e delle interfacce conosciute} xywh {460 160 100 28}
+  }
   Fl_Choice rate {
     label {Frequenza} open
-    xywh {150 160 150 28} down_box BORDER_BOX
+    xywh {150 196 150 28} down_box BORDER_BOX
   } {}
   Fl_Choice buffer {
     label {Buffer} open
-    xywh {410 160 150 28} down_box BORDER_BOX
+    xywh {410 196 150 28} down_box BORDER_BOX
   } {}
   Fl_Check_Button demo {
     label {Modalità DEMO (sorgenti virtuali, senza mixer)}
-    xywh {150 196 410 28} down_box DOWN_BOX
+    xywh {150 232 410 28} down_box DOWN_BOX
   }
   Fl_Button refresh {
     label {Aggiorna elenco}
-    xywh {150 236 130 32}
+    xywh {150 272 130 32}
   }
   Fl_Button start {
     label {Avvia}
-    xywh {290 236 80 32}
+    xywh {290 272 80 32}
   }
   Fl_Button stop {
     label {Ferma}
-    xywh {380 236 80 32}
+    xywh {380 272 80 32}
   }
   Fl_Button save {
     label Salva
-    tooltip {Salva le impostazioni in config/user.json} xywh {470 236 90 32}
+    tooltip {Salva le impostazioni in config/user.json} xywh {470 272 90 32}
   }
   Fl_Box {} {
     label {TONO DI PROVA (1 kHz, -20 dBFS)}
-    xywh {0 286 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+    xywh {0 322 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
   Fl_Choice toneOut {
     label {Uscita} open
-    xywh {150 318 280 28} down_box BORDER_BOX
+    xywh {150 354 280 28} down_box BORDER_BOX
   } {}
   Fl_Light_Button toneBtn {
     label {Tono ON/OFF}
-    xywh {440 318 120 28} selection_color 4035059200
+    xywh {440 354 120 28} selection_color 4035059200
   }
   Fl_Box {} {
     label {MISURA DI LATENZA (andata e ritorno)}
-    xywh {0 364 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+    xywh {0 400 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
   Fl_Choice latOut {
     label {Impulso su} open
-    xywh {150 396 410 28} down_box BORDER_BOX
+    xywh {150 432 410 28} down_box BORDER_BOX
   } {}
   Fl_Choice latIn {
     label {Ascolta su} open
-    xywh {150 432 410 28} down_box BORDER_BOX
+    xywh {150 468 410 28} down_box BORDER_BOX
   } {}
   Fl_Button latBtn {
     label {Misura}
-    xywh {150 468 130 32}
+    xywh {150 504 130 32}
   }
   Fl_Box latResult {
-    xywh {290 468 270 32} align 20
+    xywh {290 504 270 32} align 20
   }
   Fl_Box {} {
-    label {Con lo L-8: impulso su USB1 > CH7 L, ascolto su MASTER L.
-Sul mixer: INPUT SEL del canale 7 su USB e fader CH7 e MASTER alzati.}
-    xywh {0 506 560 54} labelsize 12 labelcolor 2863311360 align 149
+    label {Mixer Zoom: impulso su USB1, ascolto su MASTER L (L-8: USB1 > CH7 L).
+Sul mixer: ingresso USB attivo sul canale di ritorno, il suo fader e MASTER alzati.}
+    xywh {0 542 560 54} labelsize 12 labelcolor 2863311360 align 149
   }
   Fl_Box {} {
     label {STATO DEL MOTORE}
-    xywh {0 566 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
+    xywh {0 602 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
   Fl_Box engineInfo {
-    xywh {0 594 560 120} labelfont 4 labelsize 13 align 21
+    xywh {0 630 560 120} labelfont 4 labelsize 13 align 21
   }
 }
 

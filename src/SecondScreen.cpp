@@ -538,8 +538,8 @@ void SecondScreenWindow::setChannels(const std::vector<std::string>& inputs,
     busMeters_->setChannels(bus);
     std::vector<std::string> in;
     for (const auto& n : inputs) {
-        // Ingressi MASTER L/R dello L-8 (non il Master del software).
-        if (n.rfind("MASTER ", 0) == 0) in.push_back("L-8 " + n.substr(7));
+        // Ingressi MASTER L/R del mixer (non il Master del software).
+        if (n.rfind("MASTER ", 0) == 0) in.push_back("MST " + n.substr(7));
         else in.push_back(shortName(n, 7));
     }
     inMeters_->setChannels(in.empty() ? std::vector<std::string>{"-"} : in);

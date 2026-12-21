@@ -5,7 +5,7 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Versione 1.1.1** – Fasi 1-10 del piano completate e provate in DEMO su
+> **Versione 1.3.0** – Fasi 1-10 del piano completate e provate in DEMO su
 > Linux; Fase 11 (test sul sistema reale) svolta in parte. Schermate:
 > **MIXER** (Master, MONITOR 1-4, matrice, EQ di uscita, ritorno CH7/CH8),
 > **STAGE** (mappa del palco), **SPECTRUM**, **EQUALIZER** (20 bande,
@@ -16,6 +16,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 > GPU) e **SETTINGS**.
 >
 > - Procedure d'uso passo per passo: [docs/MANUALE_PROCEDURE.md](docs/MANUALE_PROCEDURE.md)
+> - Altri mixer Zoom (L6, L6max, L-12, L12next, L-20) e interfacce: [docs/MODELLI_SUPPORTATI.md](docs/MODELLI_SUPPORTATI.md)
 > - Novità di ogni versione: [CHANGELOG.md](CHANGELOG.md)
 > - Piano, limiti hardware e prove ancora da fare: [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md)
 

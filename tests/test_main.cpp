@@ -423,25 +423,40 @@ static void testSpscRing() {
     CHECK(ordered);
 }
 
+static const zl8::MixerProfile* const kL8 = &zl8::referenceMixer();
+
 static void testDeviceRecognition() {
     using D = zl8::ZoomL8Device;
-    CHECK(D::looksLikeZoomL8("ZOOM L-8"));
-    CHECK(D::looksLikeZoomL8("ZOOM L-8 ASIO Driver"));
-    CHECK(D::looksLikeZoomL8("LiveTrak L-8: USB Audio (hw:2,0)"));
-    CHECK(D::looksLikeZoomL8("Zoom L8"));
-    CHECK(!D::looksLikeZoomL8("Focusrite USB ASIO"));
-    CHECK(!D::looksLikeZoomL8("ZOOM H6"));
-    CHECK(!D::looksLikeZoomL8("Realtek High Definition Audio"));
-    CHECK(!D::looksLikeZoomL8("Vol-8 Mixer"));            // "l-8" dentro un'altra parola
-    CHECK(!D::looksLikeZoomL8("ZOOM L-80"));
-    CHECK(!D::looksLikeZoomL8("Model L8"));               // "L8" senza Zoom/LiveTrak
-    CHECK(D::looksLikeZoomL8("Ingresso (L-8)"));
+    auto id = [](const char* name) {
+        const auto* p = zl8::detectMixer(name);
+        return p ? std::string(p->id) : std::string();
+    };
+    CHECK(id("ZOOM L-8") == "zoom-l8");
+    CHECK(id("ZOOM L-8 ASIO Driver") == "zoom-l8");
+    CHECK(id("LiveTrak L-8: USB Audio (hw:2,0)") == "zoom-l8");
+    CHECK(id("Zoom L8") == "zoom-l8");
+    CHECK(id("Ingresso (L-8)") == "zoom-l8");
+    CHECK(id("Focusrite USB ASIO").empty());
+    CHECK(id("Realtek High Definition Audio").empty());
+    CHECK(id("Vol-8 Mixer").empty());            // "l-8" dentro un'altra parola
+    CHECK(id("ZOOM L-80").empty());
+    CHECK(id("Model L8").empty());               // "L8" senza Zoom/LiveTrak
+    CHECK(id("ZoomAudioDevice").empty());        // l'app di videoconferenza
+    // Altri modelli: i nomi simili non si confondono.
+    CHECK(id("ZOOM L6 Driver") == "zoom-l6" && id("ZOOM L6max Driver") == "zoom-l6max");
+    CHECK(id("ZOOM L-12 ASIO") == "zoom-l12" && id("ZOOM L12next Driver") == "zoom-l12next");
+    CHECK(id("ZOOM L-20") == "zoom-l20" && id("ZOOM L-20R") == "zoom-l20r");
+    CHECK(id("ZOOM UAC-2") == "zoom-uac2" && id("ZOOM UAC-232") == "zoom-uac232" && id("ZOOM UAC-8") == "zoom-uac8");
+    CHECK(id("ZOOM H6 Audio") == "zoom-h6" && id("ZOOM H6essential") == "zoom-h6essential");
+    CHECK(id("ZOOM F8n Pro") == "zoom-f8npro" && id("ZOOM F8n") == "zoom-f8n");
+    CHECK(id("H6 headset").empty());
+    CHECK(id("Soundcraft Signature 12 MTK") == "soundcraft-12mtk" && id("Model 12") == "tascam-model12");
 
     std::vector<zl8::AudioDeviceInfo> devs(3);
     devs[0].name = "Realtek"; devs[0].inputs = 2; devs[0].outputs = 2; devs[0].defaultInput = true; devs[0].defaultOutput = true;
-    devs[1].name = "ZOOM L-8"; devs[1].inputs = 12; devs[1].outputs = 4; devs[1].isZoomL8 = true;
+    devs[1].name = "ZOOM L-8"; devs[1].inputs = 12; devs[1].outputs = 4; devs[1].mixer = kL8;
     devs[2].name = "Solo uscita"; devs[2].outputs = 8;
-    auto l8 = D::findZoomL8(devs);
+    auto l8 = D::findMixer(devs);
     CHECK(l8 && l8->name == "ZOOM L-8");
     auto def = D::findByName(devs, "", true);
     CHECK(def && def->name == "Realtek");
@@ -458,17 +473,175 @@ static void testDeviceRecognition() {
         CHECK(f && f->name == "ZOOM L-8 ASIO");
         CHECK(!D::findByName(d2, "L-", true));
     }
-    devs[1].isZoomL8 = false;
-    CHECK(!D::findZoomL8(devs));
+    {
+        // Un mixer LiveTrak viene prima di un'interfaccia Zoom con più ingressi.
+        auto d3 = devs;
+        d3[0].mixer = zl8::findMixerProfile("zoom-uac8");
+        d3[0].inputs = 18;
+        CHECK(D::findMixer(d3)->name == "ZOOM L-8");
+        d3[1].mixer = nullptr;
+        CHECK(D::findMixer(d3)->name == "Realtek");
+    }
+    devs[1].mixer = nullptr;
+    CHECK(!D::findMixer(devs));
 
-    CHECK(D::inputChannelName(0, true) == "MASTER L");
-    CHECK(D::inputChannelName(2, true) == "CH1");
-    CHECK(D::inputChannelName(11, true) == "CH8 R");
-    CHECK(D::inputChannelName(12, true) == "In 13");
-    CHECK(D::inputChannelName(0, false) == "In 1");
-    CHECK(D::outputChannelName(0, true) == "USB1 > CH7 L");
-    CHECK(D::outputChannelName(3, false) == "Out 4");
-    CHECK(!D::compiledApis().empty());
+    CHECK(zl8::mixerInputName(kL8, 0) == "MASTER L");
+    CHECK(zl8::mixerInputName(kL8, 2) == "CH1");
+    CHECK(zl8::mixerInputName(kL8, 11) == "CH8 R");
+    CHECK(zl8::mixerInputName(kL8, 12) == "In 13");
+    CHECK(zl8::mixerInputName(nullptr, 0) == "In 1");
+    CHECK(zl8::mixerOutputName(kL8, 0) == "USB1 > CH7 L");
+    CHECK(zl8::mixerOutputName(nullptr, 3) == "Out 4");
+    CHECK(zl8::mixerOutputName(zl8::findMixerProfile("zoom-l12"), 3) == "USB4 > CH12");
+    CHECK(zl8::returnRoutingLabel(kL8) == "RITORNO CH7 / CH8");
+}
+
+static std::vector<std::string> inputNames(const zl8::MixerProfile* p) {
+    std::vector<std::string> v;
+    for (unsigned i = 0; i < p->inputs; ++i) v.push_back(zl8::mixerInputName(p, i));
+    return v;
+}
+
+// Catalogo dei modelli e mixer con disposizioni di canali diverse.
+static void testMixerModels() {
+    using zl8::findMixerProfile;
+    std::vector<std::string_view> ids;
+    for (const auto& p : zl8::mixerCatalog()) {
+        CHECK(std::find(ids.begin(), ids.end(), p.id) == ids.end());
+        ids.push_back(p.id);
+        CHECK(findMixerProfile(p.id) == &p);
+        CHECK(p.inputs <= zl8::kPhysicalMaxChannels);
+        CHECK((p.kind == zl8::DeviceKind::LiveTrak) == (p.layout != nullptr));
+        if (!p.layout) continue;
+        const auto& l = *p.layout;
+        CHECK(l.inputs.size() == p.inputs);
+        CHECK(std::string(l.inputs[l.masterLeft]) == "MASTER L" && std::string(l.inputs[l.masterLeft + 1]) == "MASTER R");
+        // Nessun nome doppio; i ritorni sono coppie L/R con il nome del loro canale.
+        for (size_t i = 0; i < l.inputs.size(); ++i)
+            for (size_t k = 0; k < i; ++k) CHECK(std::string(l.inputs[i]) != l.inputs[k]);
+        for (const auto& r : l.returns) {
+            const auto first = static_cast<size_t>(r.firstInput);
+            CHECK(l.side(first) == -1 && l.side(first + 1) == 1);
+            const std::string ch(r.channel);
+            CHECK(std::string(l.inputs[first]).rfind(ch.substr(0, ch.find('/')), 0) == 0);
+        }
+        // Protezione dagli anelli e ritorno, per ogni mixer.
+        zl8::MixerModel m;
+        m.setChannels(inputNames(&p), &p);
+        CHECK(m.size() == p.inputs);
+        for (size_t i = 0; i < m.size(); ++i) CHECK(m.channel(i).mute == l.isMaster(i));
+        CHECK(m.applyReturnRouting(p.outputs) == 2);
+        for (unsigned b = 0; b < 2; ++b) {
+            CHECK(m.monitorLoopWarning(b).empty());
+            unsigned open = 0;
+            for (size_t i = 0; i < m.size(); ++i) {
+                const bool on = m.monitor(b).sends[i].levelDb > zl8::kFaderMinDb;
+                CHECK(on == !(l.isMaster(i) || l.isReturn(i)));
+                open += on;
+            }
+            CHECK(open == p.inputs - 6);
+            m.monitor(b).sends[l.masterLeft].levelDb = 0.0f;
+            CHECK(!m.monitorLoopWarning(b).empty());
+            m.monitor(b).sends[l.masterLeft].levelDb = zl8::kFaderMinDb;
+            m.monitor(b).sends[static_cast<size_t>(l.returns[b].firstInput)].levelDb = 0.0f;
+            CHECK(!m.monitorLoopWarning(b).empty());
+        }
+    }
+
+    // Scelta del modello.
+    const auto* l12 = findMixerProfile("zoom-l12");
+    const auto* l12mf = findMixerProfile("zoom-l12-master12");
+    const auto* l6 = findMixerProfile("zoom-l6");
+    CHECK(zl8::chooseMixer("auto", l12, 14) == l12);
+    CHECK(zl8::chooseMixer("zoom-l12-master12", l12, 14) == l12mf);
+    CHECK(zl8::chooseMixer("zoom-l12", kL8, 12) == kL8);            // collegato un altro mixer
+    CHECK(zl8::chooseMixer("zoom-l12", nullptr, 14) == l12);        // nome sconosciuto, canali giusti
+    CHECK(zl8::chooseMixer("zoom-l12", nullptr, 2) == nullptr);     // scheda del PC
+    CHECK(zl8::chooseMixer("generic", kL8, 12) == nullptr);
+    CHECK(zl8::chooseMixer("auto", l6, 2)->id == "zoom-stereo-mix");
+    CHECK(zl8::chooseMixer("auto", l12, 2) == l12);                 // L-12 su WASAPI: CH1 e CH2
+    {
+        zl8::MixerModel m;
+        const auto* st = zl8::chooseMixer("auto", l6, 2);
+        m.setChannels({"MASTER L", "MASTER R"}, st);
+        CHECK(m.channel(0).mute && m.channel(1).mute && m.applyReturnRouting(2) == 0);
+        CHECK(zl8::mixerOutputName(st, 0) == "Out 1" && zl8::returnRoutingLabel(st) == "RITORNO USB");
+    }
+
+    // Cambio di mixer: i canali con lo stesso nome portano le impostazioni, i
+    // MASTER restano in MUTE; tornando indietro si ritrova tutto.
+    zl8::MixerModel m;
+    m.setChannels(inputNames(kL8), kL8);
+    m.channel(2).faderDb = -7.0f;              // CH1
+    m.channel(2).label = "Voce";
+    m.channel(9).faderDb = -9.0f;              // CH7 R: non esiste sullo L-12
+    m.channel(0).mute = false;                 // scelta dell'utente sullo L-8
+    m.monitor(1).sends[3].levelDb = -4.0f;     // CH2
+    const std::string l8File = m.toJson();
+    m.setChannels(inputNames(l12), l12);
+    CHECK(m.size() == 14 && m.channel(0).name == "CH1" && m.channel(0).faderDb == -7.0f && m.channel(0).label == "Voce");
+    CHECK(!m.channel(0).mute && !m.channel(1).mute && m.channel(12).mute && m.channel(13).mute);
+    CHECK(m.monitor(1).sends[1].levelDb == -4.0f && m.monitor(1).sends[3].levelDb == zl8::kFaderMinDb);
+    m.channel(4).faderDb = -11.0f;
+    const std::string both = m.toJson();
+    m.setChannels({}, nullptr);                // motore fermo: nessun cambio di modello
+    CHECK(m.mixer() == l12);
+    m.setChannels(inputNames(kL8), kL8);
+    CHECK(m.size() == 12 && m.channel(9).faderDb == -9.0f && !m.channel(0).mute && m.channel(6).faderDb == 0.0f);
+    m.setChannels(inputNames(l12), l12);
+    CHECK(m.channel(4).faderDb == -11.0f);
+
+    // File salvato con un altro mixer: mai i MASTER aperti al posto sbagliato.
+    std::string err;
+    zl8::MixerModel n;
+    n.setChannels(inputNames(l6), l6);         // 12 ingressi come lo L-8, ma MASTER in fondo
+    CHECK(n.fromJson(l8File, err));
+    CHECK(n.mixer() == l6 && n.size() == 12);
+    CHECK(n.channel(0).name == "CH1" && n.channel(0).faderDb == -7.0f && !n.channel(0).mute);
+    CHECK(n.channel(10).name == "MASTER L" && n.channel(10).mute && n.channel(11).mute);
+    n.setChannels(inputNames(kL8), kL8);       // le impostazioni dello L-8 non sono andate perse
+    CHECK(n.channel(9).faderDb == -9.0f);
+    // Lo stesso per un file precedente ai modelli (senza "mixerModel").
+    auto old = nlohmann::json::parse(l8File);
+    old.erase("mixerModel");
+    old.erase("otherModels");
+    zl8::MixerModel q;
+    q.setChannels(inputNames(l6), l6);
+    CHECK(q.fromJson(old.dump(), err) && q.channel(0).faderDb == -7.0f && q.channel(10).mute);
+    zl8::MixerModel same;
+    same.setChannels(inputNames(kL8), kL8);
+    CHECK(same.fromJson(old.dump(), err) && same.channel(2).faderDb == -7.0f && same.toJson() == l8File);
+    // File con due modelli: ognuno ritrova le sue impostazioni.
+    zl8::MixerModel r;
+    r.setChannels(inputNames(kL8), kL8);
+    CHECK(r.fromJson(both, err));
+    CHECK(r.channel(9).faderDb == -9.0f);
+    r.setChannels(inputNames(l12), l12);
+    CHECK(r.channel(4).faderDb == -11.0f && r.toJson() == both);
+    // File rovinato: errore e modello invariato.
+    auto bad = nlohmann::json::parse(l8File);
+    bad["channels"][0]["faderDb"] = "forte";
+    const std::string before = r.toJson();
+    CHECK(!r.fromJson(bad.dump(), err) && r.toJson() == before);
+    bad = nlohmann::json::parse(l8File);
+    bad["otherModels"] = {{"zoom-l20", {{"channels", 3}, {"sends", {1, 2}}}}, {"inventato", 5}};
+    CHECK(r.fromJson(bad.dump(), err));
+
+    // DEMO con lo L-20: tutti i 22 ingressi, nomi giusti e nessun anello.
+    zl8::AudioEngine e;
+    zl8::AudioSettings s;
+    s.mixerModel = "zoom-l20";
+    CHECK(e.start(s, err));
+    CHECK(e.inputChannels() == 22 && e.inputChannelName(19) == "CH20" && e.inputChannelName(20) == "MASTER L");
+    CHECK(e.status().mixer == findMixerProfile("zoom-l20"));
+    e.stop();
+
+    zl8::AppConfig cfg;
+    CHECK(zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,"audio":{"mixerModel":"zoom-l12"}})", cfg).ok);
+    CHECK(cfg.audio.mixerModel == "zoom-l12");
+    CHECK(zl8::configToJson(cfg).find("zoom-l12") != std::string::npos);
+    cfg.audio.mixerModel = "inventato";
+    CHECK(!zl8::sanitizeConfig(cfg).empty() && cfg.audio.mixerModel == "auto");
 }
 
 static void testLimiter() {
@@ -749,9 +922,9 @@ static void testGainsAndPan() {
 
 static void testMixerModel() {
     std::vector<std::string> names;
-    for (unsigned i = 0; i < 12; ++i) names.push_back(zl8::ZoomL8Device::inputChannelName(i, true));
+    for (unsigned i = 0; i < 12; ++i) names.push_back(zl8::mixerInputName(kL8, i));
     zl8::MixerModel m;
-    m.setChannels(names, true);
+    m.setChannels(names, kL8);
     CHECK(m.size() == 12);
     CHECK(m.channel(0).mute && m.channel(1).mute);      // MASTER L/R: protezione dall'anello
     CHECK(!m.channel(2).mute);
@@ -787,10 +960,11 @@ static void testMixerModel() {
     CHECK(m.snapshot().masterGain == 0.0f);
     m.master().mute = false;
 
-    // Cambio dispositivo: le impostazioni dei canali esistenti restano.
-    m.setChannels(std::vector<std::string>(16, "x"), false);
+    // Stesso mixer con più canali: le impostazioni di quelli esistenti restano
+    // (il cambio di modello è in testMixerModels).
+    m.setChannels(std::vector<std::string>(16, "x"), kL8);
     CHECK(m.size() == 16 && m.channel(3).faderDb < -6.0f && m.channel(15).name == "x");
-    m.setChannels(names, true);
+    m.setChannels(names, kL8);
     CHECK(m.size() == 12);
 
     // JSON andata e ritorno.
@@ -799,7 +973,7 @@ static void testMixerModel() {
     m.master().outLeft = 2;
     m.master().outRight = -1;
     zl8::MixerModel back;
-    back.setChannels(names, false);
+    back.setChannels(names, kL8);
     std::string err;
     CHECK(back.fromJson(m.toJson(), err));
     CHECK(back.channel(5).name == "Voce" && back.channel(5).solo);
@@ -828,23 +1002,23 @@ static void testMixerModel() {
     // Canali in più nel file (altro dispositivo): non usati, ma conservati nel
     // file e ripristinati con un dispositivo più grande.
     zl8::MixerModel small;
-    small.setChannels({"a", "b"}, false);
+    small.setChannels({"a", "b"}, nullptr);
     zl8::MixerModel big;
-    big.setChannels(std::vector<std::string>(8, "z"), false);
+    big.setChannels(std::vector<std::string>(8, "z"), nullptr);
     big.channel(6).faderDb = -17.0f;
     big.channel(6).name = "Tastiera";
     CHECK(small.fromJson(big.toJson(), err));
     CHECK(small.size() == 2 && small.channel(0).name == "z");
     {
         zl8::MixerModel again;
-        again.setChannels(std::vector<std::string>(8, "n"), false);
+        again.setChannels(std::vector<std::string>(8, "n"), nullptr);
         CHECK(again.fromJson(small.toJson(), err)); // il file riscritto ha ancora 8 canali
         CHECK(again.channel(6).faderDb == -17.0f && again.channel(6).name == "Tastiera");
         zl8::MixerModel grow = small;
-        grow.setChannels(std::vector<std::string>(8, "n"), false);
+        grow.setChannels(std::vector<std::string>(8, "n"), nullptr);
         CHECK(grow.channel(6).faderDb == -17.0f && grow.channel(7).name == "z");
-        grow.setChannels({"a"}, false);               // ridotto e poi di nuovo grande
-        grow.setChannels(std::vector<std::string>(8, "n"), false);
+        grow.setChannels({"a"}, nullptr);               // ridotto e poi di nuovo grande
+        grow.setChannels(std::vector<std::string>(8, "n"), nullptr);
         CHECK(grow.channel(6).name == "Tastiera" && grow.channel(1).name == "z");
     }
 
@@ -909,7 +1083,7 @@ static void testTripleBuffer() {
 
 static void testEngineMixing() {
     zl8::MixerModel m;
-    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
     OfflineRig rig(0);
     rig.e.setMixer(m.snapshot());
@@ -1192,7 +1366,7 @@ static void testSecondScreen() {
 
     // Spettro del Master: segue il mixer (canale 2 a 440 Hz nel Master).
     zl8::MixerModel m;
-    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
     OfflineRig rig(0);
     rig.e.setMixer(m.snapshot());
@@ -1328,7 +1502,7 @@ static void testMonitorModel() {
     zl8::MixerModel m;
     std::vector<std::string> names = {"MASTER L", "MASTER R", "CH1", "CH2", "CH3", "CH4", "CH5", "CH6",
                                       "CH7 L", "CH7 R", "CH8 L", "CH8 R"};
-    m.setChannels(names, true);
+    m.setChannels(names, kL8);
     CHECK(m.monitor(0).name == "MONITOR 1" && m.monitor(3).name == "MONITOR 4");
     CHECK(m.monitor(2).sends.size() == 12 && m.monitor(2).sends[5].levelDb == zl8::kFaderMinDb);
     CHECK(m.monitor(0).outLeft == -1 && m.monitor(0).outRight == -1);
@@ -1369,7 +1543,7 @@ static void testMonitorModel() {
 
     // Avviso di anello (solo con lo L-8).
     zl8::MixerModel w;
-    w.setChannels(names, true);
+    w.setChannels(names, kL8);
     w.monitor(0).outLeft = 0;
     w.monitor(0).outRight = 1;
     w.monitor(0).sends[2].levelDb = 0.0f;
@@ -1384,7 +1558,7 @@ static void testMonitorModel() {
     w.monitor(0).sends[0].mute = true;
     CHECK(w.monitorLoopWarning(0).empty());
     zl8::MixerModel generic;
-    generic.setChannels(names, false);
+    generic.setChannels(names, nullptr);
     generic.monitor(0).outLeft = 0;
     generic.monitor(0).sends[8].levelDb = 0.0f;
     CHECK(generic.monitorLoopWarning(0).empty());
@@ -1393,7 +1567,7 @@ static void testMonitorModel() {
     // Ritorno su CH7/CH8: MONITOR 1 -> USB 1-2, MONITOR 2 -> USB 3-4.
     {
         zl8::MixerModel r;
-        r.setChannels(names, true);
+        r.setChannels(names, kL8);
         r.master().outLeft = 0;
         r.master().outRight = 1;
         r.monitor(1).sends[4].levelDb = -6.0f;       // mix già impostato: si conserva
@@ -1415,14 +1589,14 @@ static void testMonitorModel() {
         const auto snap = r.monitorSnapshot();
         CHECK(snap.bus[0].gainL[2] > 0.3f && snap.bus[0].gainL[8] == 0.0f);
         zl8::MixerModel two;
-        two.setChannels(names, true);
+        two.setChannels(names, kL8);
         CHECK(two.applyReturnRouting(2) == 1);
         CHECK(two.monitor(0).outRight == 1 && two.monitor(1).outLeft == -1);
     }
 
     // JSON: monitor ed EQ fanno il giro completo.
     zl8::MixerModel a;
-    a.setChannels(names, true);
+    a.setChannels(names, kL8);
     a.monitor(2).name = "Batteria";
     a.monitor(2).faderDb = -3.0f;
     a.monitor(2).outLeft = 2;
@@ -1435,7 +1609,7 @@ static void testMonitorModel() {
     a.monitor(2).eq.bands[zl8::kEqBandFirstNotch + 1].freq = 2480.0f;
     a.monitor(2).eq.bypass = true;
     zl8::MixerModel b;
-    b.setChannels(names, true);
+    b.setChannels(names, kL8);
     std::string err;
     CHECK(b.fromJson(a.toJson(), err));
     CHECK(b.monitor(2).name == "Batteria" && b.monitor(2).faderDb == -3.0f && b.monitor(2).outRight == 3);
@@ -1446,7 +1620,7 @@ static void testMonitorModel() {
 
     // File della Fase 3 (v1, senza monitor): accettato, monitor invariati.
     zl8::MixerModel c;
-    c.setChannels(names, true);
+    c.setChannels(names, kL8);
     CHECK(c.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,"channels":[{"faderDb":-5}]})", err));
     CHECK(c.channel(0).faderDb == -5.0f && c.monitor(1).name == "MONITOR 2");
     // Tipo errato nei monitor: rifiutato, modello invariato.
@@ -1456,7 +1630,7 @@ static void testMonitorModel() {
     // Preset di un singolo bus.
     const std::string preset = a.monitorToJson(2);
     zl8::MixerModel d;
-    d.setChannels(names, true);
+    d.setChannels(names, kL8);
     CHECK(d.monitorFromJson(0, preset, err));
     CHECK(d.monitor(0).name == "Batteria" && d.monitor(0).sends[6].levelDb == -12.0f);
     CHECK(d.monitor(2).name == "MONITOR 3");
@@ -1467,19 +1641,19 @@ static void testMonitorModel() {
     // Mandate di canali che il dispositivo non ha: conservate e ripristinate.
     {
         zl8::MixerModel big;
-        big.setChannels(std::vector<std::string>(14, "x"), false);
+        big.setChannels(std::vector<std::string>(14, "x"), nullptr);
         big.monitor(3).sends[13].levelDb = -7.0f;
         zl8::MixerModel smallM;
-        smallM.setChannels(names, false);
+        smallM.setChannels(names, nullptr);
         CHECK(smallM.fromJson(big.toJson(), err) && smallM.monitor(3).sends.size() == 12);
         zl8::MixerModel again;
-        again.setChannels(std::vector<std::string>(14, "y"), false);
+        again.setChannels(std::vector<std::string>(14, "y"), nullptr);
         CHECK(again.fromJson(smallM.toJson(), err) && again.monitor(3).sends[13].levelDb == -7.0f);
         // Un preset salvato con 13 canali non cancella la mandata nascosta del 14°.
         zl8::MixerModel p13;
-        p13.setChannels(std::vector<std::string>(13, "z"), false);
+        p13.setChannels(std::vector<std::string>(13, "z"), nullptr);
         CHECK(smallM.monitorFromJson(3, p13.monitorToJson(3), err));
-        smallM.setChannels(std::vector<std::string>(14, "y"), false);
+        smallM.setChannels(std::vector<std::string>(14, "y"), nullptr);
         CHECK(smallM.monitor(3).sends[13].levelDb == -7.0f);
     }
 
@@ -1493,7 +1667,7 @@ static void testMonitorModel() {
 
 static void testEngineMonitors() {
     zl8::MixerModel m;
-    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     for (size_t i = 0; i < 12; ++i) m.channel(i).mute = true; // Master muto
     m.monitor(0).sends[2].levelDb = 0.0f;   // ch 2 -> monitor 1 su uscite 3-4
     m.monitor(0).outLeft = 2;
@@ -1558,7 +1732,7 @@ static void testNoAllocationInProcess() {
     for (unsigned c = 0; c < 12; ++c) rig.e.analyzer().setEnabled(c, true); // push nel callback
     {
         zl8::MixerModel mm;
-        mm.setChannels(std::vector<std::string>(12, "ch"), false);
+        mm.setChannels(std::vector<std::string>(12, "ch"), nullptr);
         mm.channel(3).faderDb = -6.0f;
         rig.e.setMixer(mm.snapshot());
         for (size_t b = 0; b < zl8::kMonitorBuses; ++b) {
@@ -1881,7 +2055,7 @@ std::vector<zl8::RecordSource> recSources() {
 
 void setupRecMixer(OfflineRig& rig) {
     zl8::MixerModel m;
-    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
     m.monitor(0).sends[0].levelDb = 0.0f;  // monitor 1: solo l'ingresso 1, pan centro
     for (size_t i = 1; i < 12; ++i) m.monitor(0).sends[i].mute = true;
@@ -2487,9 +2661,9 @@ static void testClick() {
 
 static void testVirtualChannels() {
     zl8::MixerModel m;
-    m.setChannels(std::vector<std::string>(30, "ch"), false);
+    m.setChannels(std::vector<std::string>(60, "ch"), nullptr);
     CHECK(m.size() == zl8::kPhysicalMaxChannels);
-    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     CHECK(m.stripCount() == 12 + zl8::kVirtualChannels);
     CHECK(m.strip(12).name == "BASE L" && m.strip(13).name == "BASE R" && m.strip(14).name == "TRACCIA 1");
     CHECK(m.strip(12 + zl8::kVirtClick).name == "CLICK" && m.virtualChannel(zl8::kVirtClick).mute);
@@ -2512,7 +2686,7 @@ static void testVirtualChannels() {
     m.virtualChannel(zl8::kVirtBackingL).faderDb = -6.0f;
     m.virtualChannel(4).name = "Cori";
     zl8::MixerModel back;
-    back.setChannels(std::vector<std::string>(12, "ch"), false);
+    back.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     std::string err;
     CHECK(back.fromJson(m.toJson(), err));
     CHECK(back.virtualChannel(zl8::kVirtBackingL).faderDb == -6.0f && back.virtualChannel(4).name == "Cori");
@@ -2520,7 +2694,7 @@ static void testVirtualChannels() {
     CHECK(back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":2,"channels":[]})", err));
     // Preset monitor con le mandate virtuali.
     zl8::MixerModel pre;
-    pre.setChannels(std::vector<std::string>(12, "ch"), false);
+    pre.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     CHECK(pre.monitorFromJson(0, m.monitorToJson(1), err));
     CHECK(pre.monitor(0).virtualSends[zl8::kVirtClick].levelDb == 0.0f);
 
@@ -2543,7 +2717,7 @@ static void testEngineBacking() {
     CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 48000)));
     OfflineRig rig(0);
     zl8::MixerModel m;
-    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     for (size_t i = 0; i < 12; ++i) m.channel(i).mute = true;
     m.monitorSend(0, 12 + zl8::kVirtBackingR).levelDb = 0.0f;  // BASE R nel monitor 1
     m.monitor(0).outLeft = 2;
@@ -2609,7 +2783,7 @@ static zl8::SongProfile sampleProfile(const fs::path& audio) {
     p.name = "Brano Uno";
     p.autoPlay = true;
     zl8::MixerModel m;
-    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     m.channel(3).faderDb = -7.5f;
     m.master().faderDb = -2.0f;
     p.mixerJson = m.toJson();
@@ -2660,7 +2834,7 @@ static void testProfiles() {
     CHECK(b.scenes.size() == 2 && b.scenes[0].name == "STROFA" && b.scenes[1].click.bpm == 90.0f);
     CHECK(b.scenes[0].backing.startSec == 0.5 && b.activeScene == 1);
     zl8::MixerModel mm;
-    mm.setChannels(std::vector<std::string>(12, "ch"), false);
+    mm.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     CHECK(mm.fromJson(b.mixerJson, err) && mm.channel(3).faderDb == -7.5f && mm.master().faderDb == -2.0f);
     CHECK(mm.fromJson(b.scenes[0].mixerJson, err) && mm.channel(3).faderDb == -20.0f);
 
@@ -2797,7 +2971,7 @@ static void testSetlists() {
 static void testSceneTransitions() {
     for (float ms : {50.0f, 100.0f, 250.0f, 500.0f}) {
         zl8::MixerModel m;
-        m.setChannels(std::vector<std::string>(12, "ch"), false);
+        m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
         for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
         m.monitorSend(0, 2).levelDb = 0.0f;
         m.monitor(0).outLeft = 2;
@@ -2851,7 +3025,7 @@ static void testSongSwitch() {
     CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 96000)));
     OfflineRig rig(0);
     zl8::MixerModel m;
-    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     for (size_t i = 0; i < 12; ++i) m.channel(i).mute = true;
     rig.e.setMixer(m.snapshot());
     rig.e.setMonitors(m.monitorSnapshot());
@@ -3057,9 +3231,9 @@ static void testChannelLabelsAndStage() {
     }
 
     std::vector<std::string> names;
-    for (unsigned i = 0; i < 12; ++i) names.push_back(zl8::ZoomL8Device::inputChannelName(i, true));
+    for (unsigned i = 0; i < 12; ++i) names.push_back(zl8::mixerInputName(kL8, i));
     zl8::MixerModel m;
-    m.setChannels(names, true);
+    m.setChannels(names, kL8);
     m.channel(2).label = "Voce Marco - SM58";
     m.channel(2).source = "vox";
     m.channel(2).stageX = 0.5f;
@@ -3073,7 +3247,7 @@ static void testChannelLabelsAndStage() {
 
     const std::string js = m.toJson();
     zl8::MixerModel back;
-    back.setChannels(names, false);
+    back.setChannels(names, kL8);
     std::string err;
     CHECK(back.fromJson(js, err));
     CHECK(back.channel(2).label == "Voce Marco - SM58" && back.channel(2).source == "vox");
@@ -3097,7 +3271,7 @@ static void testChannelLabelsAndStage() {
 
     // Un mixer.json precedente (senza i nuovi campi) resta valido.
     zl8::MixerModel old;
-    old.setChannels(names, true);
+    old.setChannels(names, kL8);
     CHECK(old.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,"channels":[{"name":"CH1","faderDb":-3}]})", err));
     CHECK(old.channel(0).label.empty() && old.channel(0).source.empty() && old.channel(0).stageX < 0.0f);
 }
@@ -3130,6 +3304,7 @@ int main(int argc, char** argv) {
     testSettingsSession();
     testSpscRing();
     testDeviceRecognition();
+    testMixerModels();
     testLimiter();
     testMetersAndTone();
     testLatencyMeasurement();
