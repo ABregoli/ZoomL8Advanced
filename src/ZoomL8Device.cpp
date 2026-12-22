@@ -191,6 +191,32 @@ std::wstring quoteArg(const std::wstring& a) {
     out += L'"';
     return out;
 }
+// Percorso completo di un programma. CreateProcess da solo cercherebbe "git" e
+// "curl" prima nella cartella del programma e in quella corrente, dove un file
+// con quel nome verrebbe eseguito: qui valgono solo la cartella di sistema e le
+// cartelle assolute del PATH.
+std::wstring programOnPath(const std::wstring& name) {
+    if (name.find_first_of(L"\\/:") != std::wstring::npos) return name;
+    std::wstring dirs(32768, L'\0');
+    dirs.resize(GetSystemDirectoryW(dirs.data(), static_cast<UINT>(dirs.size())));
+    std::wstring path(32768, L'\0');
+    const DWORD n = GetEnvironmentVariableW(L"PATH", path.data(), static_cast<DWORD>(path.size()));
+    path.resize(n < path.size() ? n : 0);
+    dirs += L";" + path;
+    for (size_t at = 0; at <= dirs.size();) {
+        const size_t end = std::min(dirs.find(L';', at), dirs.size());
+        std::wstring dir = dirs.substr(at, end - at);
+        at = end + 1;
+        std::erase(dir, L'"');
+        const std::filesystem::path d(dir);
+        if (!d.is_absolute()) continue;
+        auto file = d / name;
+        if (!file.has_extension()) file += L".exe";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(file, ec)) return file.wstring();
+    }
+    return {};
+}
 } // namespace
 
 bool runProgram(const std::vector<std::string>& args, std::string& output, int& exitCode, std::string& error,
@@ -219,8 +245,15 @@ bool runProgram(const std::vector<std::string>& args, std::string& output, int& 
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> buf(cmd.begin(), cmd.end());
     buf.push_back(L'\0');
+    const std::wstring exe = programOnPath(widen(args[0]));
+    if (exe.empty()) {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        error = "impossibile avviare " + args[0] + " (non installato o non nel PATH)";
+        return false;
+    }
     const DWORD flags = CREATE_NO_WINDOW | (lowPriority ? BELOW_NORMAL_PRIORITY_CLASS : 0);
-    const BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &si, &pi);
+    const BOOL ok = CreateProcessW(exe.c_str(), buf.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &si, &pi);
     CloseHandle(wr);
     if (!ok) {
         CloseHandle(rd);
@@ -303,7 +336,8 @@ bool httpGet(const std::string& url, std::string& body, int& httpStatus, std::st
     std::string out;
     int code = -1;
     // L'API di GitHub richiede uno User-Agent; il codice HTTP arriva in coda.
-    const std::vector<std::string> args = {"curl", "-sS", "-L", "--max-time", "20",
+    const std::vector<std::string> args = {"curl", "-sS", "-L", "--proto", "=https", "--max-time", "20",
+                                           "--max-filesize", "20000000",
                                            "-H", "Accept: application/vnd.github+json",
                                            "-H", "User-Agent: ZoomL8Advanced-update-check",
                                            "-w", "\n%{http_code}", url};
@@ -330,7 +364,7 @@ int compareVersions(const std::string& a, const std::string& b) {
         size_t i = (!s.empty() && (s[0] == 'v' || s[0] == 'V')) ? 1 : 0;
         while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
             long n = 0;
-            while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) n = n * 10 + (s[i++] - '0');
+            while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) n = std::min(99'999'999L, n * 10 + (s[i++] - '0'));
             v.push_back(n);
             if (i < s.size() && s[i] == '.') ++i;
             else break;
@@ -346,24 +380,33 @@ int compareVersions(const std::string& a, const std::string& b) {
     return 0;
 }
 
+namespace {
+std::string textField(const nlohmann::json& j, const char* key) {
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+} // namespace
+
 bool parseCompareResponse(std::string_view text, UpdateInfo& out, std::string& error) {
     const auto j = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
     if (j.is_discarded() || !j.is_object() || !j.contains("status")) {
         error = "risposta di GitHub non riconosciuta";
         return false;
     }
-    const std::string status = j.value("status", std::string());
-    out.aheadBy = j.value("ahead_by", 0);
+    // Campi del tipo sbagliato = assenti (json::value lancerebbe un'eccezione nel thread di verifica).
+    const std::string status = textField(j, "status");
+    const auto ahead = j.find("ahead_by");
+    out.aheadBy = ahead != j.end() && ahead->is_number_integer() ? ahead->get<int>() : 0;
     out.commits.clear();
     if (auto it = j.find("commits"); it != j.end() && it->is_array()) {
         for (const auto& c : *it) {
-            if (!c.is_object() || !c.contains("commit")) continue;
-            std::string msg = c["commit"].value("message", std::string());
+            if (!c.is_object() || !c.contains("commit") || !c["commit"].is_object()) continue;
+            std::string msg = textField(c["commit"], "message");
             msg = msg.substr(0, msg.find('\n'));
             out.commits.insert(out.commits.begin(), msg);  // GitHub: dal più vecchio
         }
     }
-    out.pageUrl = j.value("html_url", out.pageUrl);
+    if (const auto page = textField(j, "html_url"); !page.empty()) out.pageUrl = page;
     // "ahead": il branch ha commit nuovi; "diverged": nuovi commit e anche
     // commit locali non pubblicati; "identical"/"behind": niente di nuovo.
     out.available = (status == "ahead" || status == "diverged") && out.aheadBy > 0;
@@ -376,8 +419,8 @@ bool parseReleaseResponse(std::string_view text, std::string& tag, std::string& 
         error = "risposta di GitHub non riconosciuta";
         return false;
     }
-    tag = j.value("tag_name", std::string());
-    url = j.value("html_url", std::string());
+    tag = textField(j, "tag_name");
+    url = textField(j, "html_url");
     return true;
 }
 

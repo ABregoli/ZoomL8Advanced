@@ -204,7 +204,7 @@ Se chiudi il programma durante una registrazione, scegli **Salva e chiudi**.
 ## 8. Far regolare la spia ai musicisti dal telefono
 
 1. Metti PC e telefoni sulla stessa rete (hotspot del PC o stesso Wi-Fi).
-2. Schermata **REMOTE**: scegli un **PIN** e premi **Avvia** (su Windows
+2. Schermata **REMOTE**: tieni il **PIN** proposto (o scegline uno) e premi **Avvia** (su Windows
    consenti il firewall per le reti private).
 3. Ogni musicista inquadra il **QR code**, inserisce il PIN e regola le
    mandate del proprio monitor (MONITOR 1 = spia su CH7, MONITOR 2 = spia

@@ -2,6 +2,20 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## 1.3.1 – 22/12/2026
+Controllo di sicurezza del programma.
+- **Controllo da telefono**: le richieste che partono da altri siti aperti nel
+  browser sono rifiutate; PIN casuale proposto al primo uso; limite ai codici
+  errati anche se arrivano da più dispositivi; più posto per le connessioni; la
+  pagina non si può inserire in altri siti.
+- **File rovinati o costruiti apposta** (spartiti, profili, scalette, preset,
+  sessioni, schede SD con nomi in altri alfabeti): non chiudono più il programma
+  e non ne esauriscono la memoria.
+- **Aggiornamenti e compilazione**: solo connessioni HTTPS; su Windows `git` e
+  `curl` si cercano solo nel PATH e nella cartella di sistema; ogni libreria
+  scaricata deve essere al commit verificato, altrimenti la build si ferma.
+- Linux: le impostazioni (con il PIN) sono leggibili solo dal proprietario.
+
 ## 1.3.0 – 21/12/2026
 - **Altri mixer Zoom LiveTrak**: oltre allo L-8 il programma conosce i canali
   USB di L6, L6max, L-12, L12next, L-20 e L-20R (nomi, MASTER in MUTE,

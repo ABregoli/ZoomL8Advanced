@@ -1984,6 +1984,9 @@ private:
     friend struct EngineCallbacks;
 };
 
+// Percorso in UTF-8 da mostrare (path::string() su Windows può lanciare eccezioni).
+std::string pathText(const std::filesystem::path& p);
+
 // ---------------------------------------------------------------------------
 // SCHEDA SD dello L-8 (lettura)
 // ---------------------------------------------------------------------------
@@ -2137,6 +2140,12 @@ std::string_view remotePageHtml();
 // Pagina del direttore per i musicisti (web/direttore.html).
 std::string_view conductorPageHtml();
 
+// Controlli sulle richieste dei browser (vedi RemoteServer.cpp).
+bool sameOriginRequest(const std::string& origin, const std::string& host);
+bool isLocalHostName(const std::string& hostHeader);
+// PIN casuale di 6 cifre, proposto a chi non ne ha ancora scelto uno.
+std::string randomRemotePin();
+
 class RemoteServer {
 public:
     RemoteServer();
@@ -2165,6 +2174,7 @@ public:
 
     static constexpr size_t kMaxQueue = 1024;
     static constexpr int kMaxPinFailures = 5;    // poi 30 s di blocco per quell'indirizzo
+    static constexpr int kMaxTotalPinFailures = 30;  // in un minuto, da tutti: 1 minuto di blocco per i nuovi
 
 private:
     struct Impl;

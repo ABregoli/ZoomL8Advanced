@@ -30,6 +30,7 @@
 #include <cmath>
 #include <deque>
 #include <map>
+#include <random>
 
 namespace zl8 {
 
@@ -162,6 +163,12 @@ bool parseRemoteCommand(const json& j, RemoteCommand& out, std::string& error) {
 // Indirizzi di rete locali
 // ---------------------------------------------------------------------------
 namespace {
+std::string lowerAscii(std::string s) {
+    for (auto& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
 bool looksLikeHotspot(const std::string& a) {
     // Hotspot mobile di Windows: 192.168.137.1; NetworkManager (Linux): 10.42.0.1.
     return a == "192.168.137.1" || a == "10.42.0.1";
@@ -223,6 +230,39 @@ std::vector<LocalAddress> localIPv4Addresses() {
 // ---------------------------------------------------------------------------
 // Server
 // ---------------------------------------------------------------------------
+// Una pagina di un altro sito aperta nel browser del telefono o del PC può
+// mandare richieste a questo server: il browser dichiara da dove arrivano
+// nell'intestazione Origin, che deve coincidere con l'indirizzo del programma.
+bool sameOriginRequest(const std::string& origin, const std::string& host) {
+    if (origin.empty()) return true;  // non è un browser, o è una lettura della pagina stessa
+    return !host.empty() && lowerAscii(origin) == "http://" + lowerAscii(host);
+}
+
+// Senza PIN si risponde solo se il PC è stato chiamato con un indirizzo locale:
+// il nome di un sito esterno puntato su questo PC (DNS rebinding) è rifiutato.
+bool isLocalHostName(const std::string& hostHeader) {
+    std::string h = lowerAscii(hostHeader);
+    if (!h.empty() && h.front() == '[') return true;  // indirizzo IPv6
+    h = h.substr(0, h.find(':'));
+    if (!h.empty() && h.back() == '.') h.pop_back();
+    if (h.empty()) return false;
+    in_addr v4{};
+    if (inet_pton(AF_INET, h.c_str(), &v4) == 1) return true;
+    if (h.find('.') == std::string::npos) return true;  // "localhost", nome del PC
+    for (const char* suffix : {".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box"})
+        if (h.ends_with(suffix)) return true;
+    return false;
+}
+
+// Codice casuale di 6 cifre dal generatore del sistema operativo.
+std::string randomRemotePin() {
+    std::random_device rd;
+    std::uniform_int_distribution<int> digit(0, 9);
+    std::string pin;
+    for (int i = 0; i < 6; ++i) pin += static_cast<char>('0' + digit(rd));
+    return pin;
+}
+
 struct RemoteServer::Impl {
     std::unique_ptr<httplib::Server> svr;
     std::thread thread;
@@ -242,6 +282,11 @@ struct RemoteServer::Impl {
         std::string agent;
     };
     std::map<std::string, Peer> peers;
+    // Errori di PIN di tutti gli indirizzi insieme: chi prova i codici cambiando
+    // indirizzo di rete viene fermato lo stesso.
+    int totalFailures = 0;
+    Clock::time_point failuresSince{};
+    Clock::time_point allBlockedUntil{};
 
     static void sendJson(httplib::Response& res, int status, const std::string& body) {
         res.status = status;
@@ -254,6 +299,11 @@ struct RemoteServer::Impl {
     bool authorize(const httplib::Request& req, httplib::Response& res) {
         const auto now = Clock::now();
         std::lock_guard lk(mutex);
+        const auto host = req.get_header_value("Host");
+        if (!sameOriginRequest(req.get_header_value("Origin"), host) || (pin.empty() && !isLocalHostName(host))) {
+            sendJson(res, 403, R"({"error":"Richiesta da un altro sito: rifiutata"})");
+            return false;
+        }
         if (peers.size() > 256) {  // tetto alla memoria: si dimenticano i più vecchi
             auto oldest = std::min_element(peers.begin(), peers.end(), [](const auto& a, const auto& b) {
                 return a.second.lastSeen < b.second.lastSeen;
@@ -266,7 +316,26 @@ struct RemoteServer::Impl {
             sendJson(res, 429, R"({"error":"Troppi codici errati: riprova tra 30 secondi"})");
             return false;
         }
-        if (!pin.empty() && req.get_header_value("X-ZL8-PIN") != pin) {
+        const auto given = req.get_header_value("X-ZL8-PIN");
+        if (!pin.empty() && given.empty()) {  // non è un tentativo: la pagina chiede il codice
+            p.authorized = false;
+            sendJson(res, 401, R"({"error":"Serve il codice PIN"})");
+            return false;
+        }
+        // Chi è già entrato con il PIN giusto continua a lavorare.
+        if (!pin.empty() && !p.authorized && now < allBlockedUntil) {
+            sendJson(res, 429, R"({"error":"Troppi codici errati: riprova tra un minuto"})");
+            return false;
+        }
+        if (!pin.empty() && given != pin) {
+            if (now - failuresSince > std::chrono::minutes(1)) {
+                failuresSince = now;
+                totalFailures = 0;
+            }
+            if (++totalFailures >= kMaxTotalPinFailures) {
+                totalFailures = 0;
+                allBlockedUntil = now + std::chrono::minutes(1);
+            }
             if (++p.failures >= kMaxPinFailures) {
                 p.failures = 0;
                 p.blockedUntil = now + std::chrono::seconds(30);
@@ -293,12 +362,26 @@ bool RemoteServer::start(const std::string& host, unsigned port, const std::stri
         d.pin = pin;
         d.peers.clear();
         d.queue.clear();
+        d.totalFailures = 0;
+        d.allBlockedUntil = {};
     }
     d.svr = std::make_unique<httplib::Server>();
     auto& svr = *d.svr;
     svr.set_payload_max_length(64 * 1024);
-    svr.set_read_timeout(5, 0);
-    svr.set_write_timeout(5, 0);
+    svr.set_read_timeout(3, 0);
+    svr.set_write_timeout(3, 0);
+    svr.set_keep_alive_timeout(3);
+    // Connessioni lasciate aperte da altri apparecchi non devono togliere il
+    // posto ai telefoni che comandano il mixer.
+    svr.new_task_queue = [] { return new httplib::ThreadPool(8, 128); };
+    // La pagina non si può inserire in un altro sito e non carica niente da fuori.
+    svr.set_default_headers({{"X-Content-Type-Options", "nosniff"},
+                             {"X-Frame-Options", "DENY"},
+                             {"Referrer-Policy", "no-referrer"},
+                             {"Content-Security-Policy",
+                              "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                              "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+                              "form-action 'none'"}});
     Impl* self = &d;
 
     svr.Get("/", [](const httplib::Request&, httplib::Response& res) {

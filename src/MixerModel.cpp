@@ -365,8 +365,19 @@ std::string configToJson(const AppConfig& cfg) {
           {"lastProfile", cfg.live.lastProfile},
           {"lastSetlist", cfg.live.lastSetlist}}},
     };
-    return j.dump(2) + "\n";
+    return j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
+
+namespace {
+// Le impostazioni contengono il PIN del telefono: su Linux le legge solo il
+// proprietario (su Windows %APPDATA% è già riservata all'utente).
+void ownerOnly([[maybe_unused]] const fs::path& file) {
+#ifndef _WIN32
+    std::error_code ec;
+    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write, ec);
+#endif
+}
+} // namespace
 
 bool saveConfig(const fs::path& file, const AppConfig& cfg, std::string& error) {
     std::error_code ec;
@@ -385,6 +396,7 @@ bool saveConfig(const fs::path& file, const AppConfig& cfg, std::string& error) 
             return false;
         }
     }
+    ownerOnly(tmp);
     // std::filesystem::rename sostituisce il file esistente sia su Windows sia
     // su Linux. Se fallisce, il file precedente resta intatto.
     fs::rename(tmp, file, ec);
@@ -571,6 +583,7 @@ bool writeText(const fs::path& p, const std::string& text) {
         out.flush();
         if (!out) { fs::remove(tmp, ec); return false; }
     }
+    ownerOnly(tmp);
     fs::rename(tmp, p, ec);
     if (ec && fs::exists(p)) {
         std::error_code rmEc;
@@ -1143,7 +1156,7 @@ unsigned MixerModel::applyReturnRouting(unsigned outputs) {
 
 std::string MixerModel::monitorToJson(size_t b) const {
     json j = {{"format", "ZoomL8Advanced.MonitorPreset"}, {"version", 1}, {"bus", busToJson(monitors_.at(b))}};
-    return j.dump(2) + "\n";
+    return j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
 
 bool MixerModel::monitorFromJson(size_t b, std::string_view text, std::string& error) {
@@ -1282,7 +1295,7 @@ std::string MixerModel::toJson() const {
                 {"mute", master_.mute},
                 {"outLeft", master_.outLeft},
                 {"outRight", master_.outRight}}}};
-    return j.dump(2) + "\n";
+    return j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
 
 bool MixerModel::fromJson(std::string_view text, std::string& error) {
@@ -1517,6 +1530,17 @@ void scoreFrom(const json& j, const fs::path& baseDir, ScoreSetup& sc) {
     sc.follow.freeTempo = std::clamp(j.value("freeTempo", sc.follow.freeTempo), 0.25f, 3.0f);
 }
 
+// Testo di un campo JSON; vuoto se manca o non è un testo (json::value lancerebbe
+// un'eccezione: un file rovinato non deve chiudere il programma).
+std::string textField(const nlohmann::json& j, const char* key) {
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+int intField(const nlohmann::json& j, const char* key) {
+    const auto it = j.find(key);
+    return it != j.end() && it->is_number_integer() ? it->get<int>() : 0;
+}
+
 json parseMixer(const std::string& text) {
     if (text.empty()) return nullptr;
     return json::parse(text, nullptr, false);
@@ -1597,7 +1621,7 @@ bool copyPlayerFiles(PlayerSetup& ps, const fs::path& audioDir, std::vector<std:
 } // namespace
 
 std::string scoreSetupToJson(const ScoreSetup& sc, const fs::path& baseDir) {
-    return scoreJson(sc, baseDir).dump(2) + "\n";
+    return scoreJson(sc, baseDir).dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
 
 bool scoreSetupFromJson(std::string_view text, const fs::path& baseDir, ScoreSetup& out) {
@@ -1661,11 +1685,11 @@ bool profileFromJson(std::string_view text, const fs::path& baseDir, SongProfile
         error = "JSON non valido";
         return false;
     }
-    if (j.value("format", std::string()) != "ZoomL8Advanced.SongProfile") {
+    if (textField(j, "format") != "ZoomL8Advanced.SongProfile") {
         error = "non è un profilo di brano";
         return false;
     }
-    const int v = j.value("version", 0);
+    const int v = intField(j, "version");
     if (v < 1 || v > SongProfile::kVersion) {
         error = "versione del profilo non supportata: " + std::to_string(v);
         return false;
@@ -1980,17 +2004,17 @@ std::string setlistToJson(const Setlist& s) {
 
 bool setlistFromJson(std::string_view text, Setlist& out, std::string& error) {
     json j = json::parse(text.begin(), text.end(), nullptr, false);
-    if (j.is_discarded() || !j.is_object() || j.value("format", std::string()) != "ZoomL8Advanced.Setlist") {
+    if (j.is_discarded() || !j.is_object() || textField(j, "format") != "ZoomL8Advanced.Setlist") {
         error = "non è una scaletta";
         return false;
     }
-    const int v = j.value("version", 0);
+    const int v = intField(j, "version");
     if (v < 1 || v > Setlist::kVersion) {
         error = "versione della scaletta non supportata: " + std::to_string(v);
         return false;
     }
     Setlist s;
-    s.name = j.value("name", std::string());
+    s.name = textField(j, "name");
     if (auto it = j.find("songs"); it != j.end() && it->is_array())
         for (const auto& x : *it) {
             if (x.is_object() && x.contains("profile") && x["profile"].is_string()) s.songs.push_back(x["profile"].get<std::string>());

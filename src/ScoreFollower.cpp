@@ -112,11 +112,49 @@ const char* followStatusName(FollowStatus s) {
 // ===========================================================================
 namespace {
 
+// Limiti contro i file rovinati o costruiti apposta: ben oltre qualsiasi
+// partitura vera, ma tali da non esaurire la memoria del PC.
+constexpr size_t kMaxScoreBytes = 64u * 1024 * 1024;   // anche dopo la decompressione
+constexpr size_t kMaxScoreNotes = 2'000'000;           // con i ritornelli srotolati
+constexpr double kMaxMeasureQuarters = 1024;
+constexpr double kMaxScoreQuarters = 200'000;          // ~28 ore a 120
+
+// Testo del file in UTF-8 valido: i byte sbagliati diventano "?" (la pagina del
+// direttore è JSON, che non accetta altro).
+std::string validUtf8(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        const size_t n = c < 0x80 ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+        bool ok = n > 0 && i + n <= s.size();
+        for (size_t k = 1; ok && k < n; ++k) ok = (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80;
+        if (ok && n > 2) {
+            const auto d = static_cast<unsigned char>(s[i + 1]);
+            ok = !(c == 0xE0 && d < 0xA0) && !(c == 0xED && d > 0x9F) && !(c == 0xF0 && d < 0x90) && !(c == 0xF4 && d > 0x8F);
+        }
+        if (ok) {
+            out.append(s, i, n);
+            i += n;
+        } else {
+            out += '?';
+            ++i;
+        }
+    }
+    return out;
+}
+
+// Durata scritta nel file, in divisioni: mai negativa, infinita o NaN.
+double durationOf(const pugi::xml_node& el, double divisions) {
+    const double d = el.child("duration").text().as_double(0) / divisions;
+    return std::isfinite(d) ? std::clamp(d, 0.0, kMaxMeasureQuarters) : 0.0;
+}
+
 std::string trimmed(std::string s) {
     const auto a = s.find_first_not_of(" \t\r\n");
     if (a == std::string::npos) return {};
     const auto b = s.find_last_not_of(" \t\r\n");
-    return s.substr(a, b - a + 1);
+    return validUtf8(s.substr(a, b - a + 1));
 }
 
 // Eventi di una battuta del file, in quarti dall'inizio della battuta.
@@ -166,7 +204,7 @@ std::vector<int> parseEndingNumbers(const std::string& text) {
     std::vector<int> out;
     int cur = -1;
     for (char c : text + ",") {
-        if (c >= '0' && c <= '9') cur = (cur < 0 ? 0 : cur * 10) + (c - '0');
+        if (c >= '0' && c <= '9') cur = std::min(9999, (cur < 0 ? 0 : cur * 10) + (c - '0'));
         else {
             if (cur > 0) out.push_back(cur);
             cur = -1;
@@ -252,7 +290,7 @@ bool parseMusicXml(std::string_view xml, Score& out, std::string& error, std::ve
             if (raw.size() <= mi) {
                 raw.emplace_back();
                 raw[mi].notes.resize(out.parts.size());
-                raw[mi].number = meas.attribute("number").as_string();
+                raw[mi].number = validUtf8(meas.attribute("number").as_string());
                 raw[mi].implicit = std::string(meas.attribute("implicit").as_string()) == "yes";
             }
             auto& rm = raw[mi];
@@ -261,24 +299,28 @@ bool parseMusicXml(std::string_view xml, Score& out, std::string& error, std::ve
             for (auto el : meas.children()) {
                 const std::string name = el.name();
                 if (name == "attributes") {
-                    if (auto d = el.child("divisions")) divisions = std::max(1e-9, d.text().as_double(1));
+                    if (auto d = el.child("divisions")) {
+                        const double v = d.text().as_double(1);
+                        divisions = std::isfinite(v) && v > 0 ? std::max(1e-3, v) : 1.0;
+                    }
                     if (auto t = el.child("time")) {
                         const std::string b = t.child_value("beats");
                         // "3+2" (tempi additivi): somma delle parti.
                         int sum = 0, curv = 0;
                         for (char c : b + "+") {
-                            if (c >= '0' && c <= '9') curv = curv * 10 + (c - '0');
+                            if (c >= '0' && c <= '9') curv = std::min(999, curv * 10 + (c - '0'));
                             else { sum += curv; curv = 0; }
                         }
-                        if (sum > 0) beats = sum;
+                        if (sum > 0) beats = std::min(sum, 256);
                         const int bt = t.child("beat-type").text().as_int(0);
-                        if (bt > 0) beatType = bt;
+                        if (bt > 0) beatType = std::min(bt, 1024);
                     }
                     if (auto tr = el.child("transpose"))
-                        transpose = tr.child("chromatic").text().as_int(0) + 12 * tr.child("octave-change").text().as_int(0);
+                        transpose = std::clamp(tr.child("chromatic").text().as_int(0), -60, 60) +
+                                    12 * std::clamp(tr.child("octave-change").text().as_int(0), -9, 9);
                 } else if (name == "note") {
                     if (el.child("grace") || el.child("cue")) continue;  // nessuna durata
-                    const double dur = el.child("duration").text().as_double(0) / divisions;
+                    const double dur = durationOf(el, divisions);
                     const bool chord = static_cast<bool>(el.child("chord"));
                     const double onset = chord ? lastOnset : cursor;
                     if (!chord) lastOnset = cursor;
@@ -289,8 +331,10 @@ bool parseMusicXml(std::string_view xml, Score& out, std::string& error, std::ve
                             RawNote n;
                             n.onset = onset;
                             n.dur = dur;
-                            n.midi = (pitch.child("octave").text().as_int(4) + 1) * 12 + semi +
-                                     static_cast<int>(std::lround(pitch.child("alter").text().as_double(0))) + transpose;
+                            const double alter = pitch.child("alter").text().as_double(0);
+                            n.midi = (std::clamp(pitch.child("octave").text().as_int(4), -1, 12) + 1) * 12 + semi +
+                                     (std::isfinite(alter) ? static_cast<int>(std::lround(std::clamp(alter, -12.0, 12.0))) : 0) +
+                                     transpose;
                             for (auto tie : el.children("tie"))
                                 if (std::string(tie.attribute("type").as_string()) == "stop") n.tied = true;
                             if (dur > 0) rm.notes[part].push_back(n);
@@ -298,11 +342,11 @@ bool parseMusicXml(std::string_view xml, Score& out, std::string& error, std::ve
                     } else if (el.child("unpitched")) {
                         // Percussioni: nessuna altezza da riconoscere.
                     }
-                    if (!chord) cursor += dur;
+                    if (!chord) cursor = std::min(kMaxMeasureQuarters, cursor + dur);
                 } else if (name == "backup") {
-                    cursor = std::max(0.0, cursor - el.child("duration").text().as_double(0) / divisions);
+                    cursor = std::max(0.0, cursor - durationOf(el, divisions));
                 } else if (name == "forward") {
-                    cursor += el.child("duration").text().as_double(0) / divisions;
+                    cursor = std::min(kMaxMeasureQuarters, cursor + durationOf(el, divisions));
                 } else if (name == "direction" && first) {
                     for (auto dt : el.children("direction-type")) {
                         if (auto r = dt.child("rehearsal"))
@@ -427,6 +471,13 @@ bool parseMusicXml(std::string_view xml, Score& out, std::string& error, std::ve
         m.beats = rm.beats;
         m.beatType = rm.beatType;
         out.measures.push_back(m);
+        size_t count = 0;
+        for (const auto& part : rm.notes) count += part.size();
+        if (out.notes.size() + count > kMaxScoreNotes || at + rm.length > kMaxScoreQuarters) {
+            out.measures.pop_back();
+            warn("spartito troppo lungo: troncato alla battuta " + m.number);
+            break;
+        }
         for (size_t p = 0; p < rm.notes.size(); ++p)
             for (const auto& n : rm.notes[p])
                 out.notes.push_back({at + n.onset, n.dur, n.midi, static_cast<int>(p), n.tied});
@@ -460,11 +511,13 @@ bool loadScore(const std::filesystem::path& file, Score& out, std::string& error
         error = "impossibile aprire " + file.filename().string();
         return false;
     }
-    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (data.size() > 64u * 1024 * 1024) {
-        error = "file troppo grande";
+    std::error_code ec;
+    const auto fileSize = std::filesystem::file_size(file, ec);
+    if (ec || fileSize > kMaxScoreBytes) {  // misura controllata prima di leggere
+        error = ec ? "impossibile leggere " + file.filename().string() : "file troppo grande";
         return false;
     }
+    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (data.size() >= 4 && data.compare(0, 4, "PK\x03\x04", 4) == 0) {
         // .mxl: zip. Il file principale è indicato in META-INF/container.xml.
         mz_zip_archive zip{};
@@ -475,6 +528,9 @@ bool loadScore(const std::filesystem::path& file, Score& out, std::string& error
         auto extract = [&](const char* name, std::string& outText) {
             const int idx = mz_zip_reader_locate_file(&zip, name, nullptr, 0);
             if (idx < 0) return false;
+            // Pochi KB possono decomprimersi in molti GB: si guarda prima la misura dichiarata.
+            mz_zip_archive_file_stat st{};
+            if (!mz_zip_reader_file_stat(&zip, static_cast<mz_uint>(idx), &st) || st.m_uncomp_size > kMaxScoreBytes) return false;
             size_t size = 0;
             void* p = mz_zip_reader_extract_to_heap(&zip, static_cast<mz_uint>(idx), &size, 0);
             if (!p) return false;

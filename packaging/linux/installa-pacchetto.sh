@@ -11,9 +11,10 @@ $SUDO install -Dm755 bin/ZoomL8Advanced "$PREFIX/bin/ZoomL8Advanced"
 $SUDO install -Dm755 bin/zl8_diag "$PREFIX/bin/zl8_diag"
 $SUDO install -Dm644 share/zoom-l8-advanced/config/default.json "$PREFIX/share/zoom-l8-advanced/config/default.json"
 $SUDO install -Dm644 share/icons/hicolor/scalable/apps/zoom-l8-advanced.svg "$PREFIX/share/icons/hicolor/scalable/apps/zoom-l8-advanced.svg"
-sed "s|@CMAKE_INSTALL_FULL_BINDIR@|$PREFIX/bin|" share/applications/zoom-l8-advanced.desktop.in > /tmp/zoom-l8-advanced.desktop
-$SUDO install -Dm644 /tmp/zoom-l8-advanced.desktop "$PREFIX/share/applications/zoom-l8-advanced.desktop"
-rm -f /tmp/zoom-l8-advanced.desktop
+# Nome casuale: un file fisso in /tmp potrebbe essere preparato da un altro utente.
+TMP_DESKTOP="$(mktemp)"; trap 'rm -f "$TMP_DESKTOP"' EXIT
+sed "s|@CMAKE_INSTALL_FULL_BINDIR@|$PREFIX/bin|" share/applications/zoom-l8-advanced.desktop.in > "$TMP_DESKTOP"
+$SUDO install -Dm644 "$TMP_DESKTOP" "$PREFIX/share/applications/zoom-l8-advanced.desktop"
 command -v update-desktop-database >/dev/null && $SUDO update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
 echo "Installato in $PREFIX/bin/ZoomL8Advanced (anche nel menu: ZOOM L-8 Advanced)."
 if ! "$PREFIX/bin/ZoomL8Advanced" --version >/dev/null 2>&1; then

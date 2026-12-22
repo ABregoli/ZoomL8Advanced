@@ -110,13 +110,14 @@ std::string tunerSettingsToJson(const TunerSettings& s) {
                               {"notation", s.notation == TunerNotation::English ? "english" : "italian"},
                               {"toleranceCents", s.toleranceCents},
                               {"gateDb", s.gateDb}};
-    return j.dump(2) + "\n";
+    return j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
 
 bool tunerSettingsFromJson(std::string_view text, TunerSettings& out) {
     const auto j = nlohmann::json::parse(text, nullptr, false);
-    if (j.is_discarded() || !j.is_object() || j.value("format", std::string()) != "ZoomL8Advanced.Tuner") return false;
+    if (j.is_discarded() || !j.is_object()) return false;
     try {
+        if (j.value("format", std::string()) != "ZoomL8Advanced.Tuner") return false;
         TunerSettings s;
         s.input = std::clamp(j.value("input", 0), kFollowInputNone, 63);
         s.referenceHz = std::clamp(j.value("referenceHz", 440.0f), 415.0f, 466.0f);
