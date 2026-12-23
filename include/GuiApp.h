@@ -1111,7 +1111,8 @@ private:
     Fl_Value_Input* scGate_ = nullptr;
     Fl_Value_Input* scStop_ = nullptr;
     Fl_Value_Input* scOffset_ = nullptr;
-    Fl_Value_Input* scTempo_ = nullptr;
+    Fl_Value_Input* scTempo_ = nullptr;   // BPM fissi (tempo fisso)
+    Fl_Value_Input* scTol_ = nullptr;     // tolleranza sulle note (semitoni)
     Fl_Input* scGoto_ = nullptr;
     Fl_Button* scStart_ = nullptr;
     ConductorView* scConductor_ = nullptr;

@@ -83,7 +83,7 @@ struct Performance {
     unsigned sr = 48000;
 };
 
-void addTone(std::vector<float>& a, unsigned sr, int midi, double t0, double dur) {
+void addTone(std::vector<float>& a, unsigned sr, double midi, double t0, double dur) {
     const double hz = 440.0 * std::pow(2.0, (midi - 69) / 12.0);
     const size_t i0 = static_cast<size_t>(t0 * sr), n = static_cast<size_t>(dur * sr);
     if (a.size() < i0 + n) a.resize(i0 + n, 0.0f);
@@ -451,6 +451,129 @@ void testEngineFollower() {
     CHECK(f.processNow() == 0);
 }
 
+
+
+// Esecuzione stonata (tutto 'detune' semitoni crescente) con una nota sbagliata
+// (+2 semitoni) ogni 'wrongEvery' e un rallentando da 100 a 80.
+double followDetuned(float tolerance, double& tempoOut, double detune, int wrongEvery) {
+    const unsigned sr = 48000;
+    const auto mel = testMelody(64);
+    auto sc = std::make_shared<zl8::Score>();
+    std::string err;
+    zl8::parseMusicXml(melodyXml(mel, 100), *sc, err);
+    std::vector<double> starts;
+    std::vector<float> audio;
+    double t = 1.0;
+    for (size_t k = 0; k < mel.size(); ++k) {
+        const double bpm = k < 24 ? 100.0 : std::max(80.0, 100.0 - 20.0 * static_cast<double>(k - 24) / 16.0);
+        const double dur = 60.0 / bpm;
+        starts.push_back(t);
+        const double pitch = mel[k] + detune + (wrongEvery > 0 && static_cast<int>(k % static_cast<size_t>(wrongEvery)) == 3 ? 2.0 : 0.0);
+        addTone(audio, sr, pitch, t, dur * 0.95);
+        t += dur;
+    }
+    zl8::ScoreFollower f;
+    f.prepare(sr);
+    f.setScore(sc);
+    zl8::FollowSettings st;
+    st.toleranceSemi = tolerance;
+    f.setSettings(st);
+    f.start();
+    size_t at = 0;
+    double sum = 0;
+    int n = 0;
+    for (double check = 3.0; check < t - 0.3; check += 0.25) {
+        feed(f, audio, at, check, sr);
+        sum += std::fabs(f.state().pos - truthPos(starts, check, 80));
+        ++n;
+    }
+    tempoOut = f.state().bpm;
+    return sum / n;
+}
+
+void testScoreTolerance() {
+    double tempo0 = 0, tempo2 = 0;
+    // Quasi mezzo semitono crescente (strumento accordato a La 452 Hz) e una
+    // nota sbagliata ogni 4: il direttore non si blocca e segue il rallentando.
+    const double e0 = followDetuned(0.0f, tempo0, 0.45, 4);
+    const double e2 = followDetuned(2.0f, tempo2, 0.45, 4);
+    std::cout << "  stonato + note sbagliate: errore medio " << e0 << " quarti (tolleranza 0), " << e2
+              << " (tolleranza 2); tempo " << tempo2 << " (vero 80)\n";
+    CHECK(e0 < 0.8);
+    CHECK(e2 < 0.5);
+    CHECK(tempo2 > 72 && tempo2 < 90);
+    // Intonato, una nota sbagliata ogni 7.
+    double tp = 0;
+    CHECK(followDetuned(1.0f, tp, 0.0, 7) < 0.35);
+    CHECK(tp > 72 && tp < 88);
+
+    // Impostazioni: limiti e cambio di tolleranza senza perdere la posizione.
+    zl8::ScoreFollower f;
+    zl8::FollowSettings st;
+    st.toleranceSemi = 9.0f;
+    st.fixedBpm = 1000.0f;
+    f.setSettings(st);
+    CHECK(f.settings().toleranceSemi == 3.0f);
+    CHECK(f.settings().fixedBpm == 400.0f);
+    st.fixedBpm = -5.0f;
+    f.setSettings(st);
+    CHECK(f.settings().fixedBpm == 0.0f);
+    auto sc = std::make_shared<zl8::Score>();
+    std::string err;
+    CHECK(zl8::parseMusicXml(melodyXml(testMelody(16), 100), *sc, err));
+    f.setScore(sc);
+    f.processNow();
+    f.locate(6.0);
+    f.processNow();
+    st.toleranceSemi = 0.5f;
+    f.setSettings(st);
+    f.processNow();
+    CHECK(std::fabs(f.state().pos - 6.0) < 0.1);
+}
+
+void testScoreFixedTempo() {
+    // Ascolto spento: il direttore va ai BPM impostati, non a quelli scritti.
+    auto sc = std::make_shared<zl8::Score>();
+    std::string err;
+    CHECK(zl8::parseMusicXml(melodyXml(testMelody(16), 120), *sc, err));
+    zl8::ScoreFollower f;
+    f.setScore(sc);
+    zl8::FollowSettings st;
+    st.mode = zl8::FollowMode::Free;
+    st.fixedBpm = 60.0f;
+    f.setSettings(st);
+    CHECK(f.inputChannel() == zl8::kFollowInputNone);  // nessun ascolto
+    f.locate(0);
+    f.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    auto s = f.state();
+    CHECK(s.status == zl8::FollowStatus::Following);
+    CHECK(s.pos > 0.4 && s.pos < 0.75);           // 60 BPM: mezzo movimento in 0,5 s
+    CHECK(std::fabs(s.bpm / s.beatUnit - 60.0) < 1e-6);
+    CHECK(std::fabs(s.scoreBpm - 120.0) < 1e-6);
+    CHECK(std::fabs(s.beatSec - 1.0) < 1e-6);
+    f.stop();
+
+    // 6/8: il movimento diretto è la semiminima puntata (1,5 quarti).
+    auto six = std::make_shared<zl8::Score>();
+    CHECK(zl8::parseMusicXml(barsXml("<measure number=\"1\"><attributes><divisions>2</divisions><time><beats>6</beats>"
+                                     "<beat-type>8</beat-type></time></attributes><note>" + pitchXml(69) +
+                                     "<duration>6</duration></note></measure><measure number=\"2\"><note>" + pitchXml(71) +
+                                     "<duration>6</duration></note></measure>"),
+                             *six, err));
+    f.setScore(six);
+    st.fixedBpm = 120.0f;  // 2 movimenti al secondo = 3 quarti al secondo
+    f.setSettings(st);
+    f.locate(0);
+    f.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    s = f.state();
+    CHECK(s.pos > 1.1 && s.pos < 1.6);
+    CHECK(s.beatsInMeasure == 2);
+    CHECK(std::fabs(s.beatSec - 0.5) < 1e-6);
+    f.stop();
+}
+
 } // namespace
 
 void testScoreProfile();
@@ -462,6 +585,8 @@ void testScore() {
     testScoreFollowerAudio();
     testScoreFollowerClocks();
     testEngineFollower();
+    testScoreTolerance();
+    testScoreFixedTempo();
     testScoreProfile();
 }
 
@@ -481,6 +606,8 @@ void testScoreProfile() {
     p.score.follow.stopSec = 1.5f;
     p.score.follow.backingOffsetSec = 2.5;
     p.score.follow.freeTempo = 0.8f;
+    p.score.follow.toleranceSemi = 2.5f;
+    p.score.follow.fixedBpm = 72.0f;
     const std::string text = zl8::profileToJson(p, dir);
     CHECK(text.find("Spartiti/scala.mxl") != std::string::npos);  // relativo alla cartella del profilo
     zl8::SongProfile q;
@@ -494,6 +621,8 @@ void testScoreProfile() {
     CHECK(std::fabs(q.score.follow.stopSec - 1.5f) < 1e-6);
     CHECK(std::fabs(q.score.follow.backingOffsetSec - 2.5) < 1e-9);
     CHECK(std::fabs(q.score.follow.freeTempo - 0.8f) < 1e-6);
+    CHECK(std::fabs(q.score.follow.toleranceSemi - 2.5f) < 1e-6);
+    CHECK(std::fabs(q.score.follow.fixedBpm - 72.0f) < 1e-6);
     CHECK(zl8::missingFiles(q).empty());
     // Profili vecchi senza spartito: nessun file, impostazioni predefinite.
     zl8::SongProfile old;
