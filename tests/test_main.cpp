@@ -2432,6 +2432,36 @@ static void testResampler() {
     CHECK(rs.atEnd() && up[2 * 1999] == 0.0f);
 }
 
+// Apertura di un profilo: load() seguito subito da setRange() e stop() (o seek()),
+// quando il thread di decodifica può non essere ancora partito. La base deve
+// partire lo stesso, dal punto richiesto.
+static void testBackingSeekRightAfterLoad() {
+    TempDir tmp("player_seek");
+    CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 9600)));
+    int stuck = 0, wrongStart = 0;
+    for (int k = 0; k < 40; ++k) {
+        const int64_t start = k % 2 == 0 ? 0 : 4800;
+        zl8::BackingPlayer p(zl8::BackingPlayer::Mode::Stereo);
+        p.setOutputRate(48000);
+        std::string err;
+        CHECK(p.load({tmp.path / "base.wav"}, err));
+        p.setRange(static_cast<double>(start) / 48000.0, 0.0, false);
+        p.stop();
+        p.play();
+        PlayerRun run(p);
+        int64_t first = -1;
+        for (int b = 0; b < 500 && first < 0; ++b) {
+            run.block();
+            for (unsigned i = 0; i < 256 && first < 0; ++i) first = run.pos[i];
+            if (first < 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (first < 0) ++stuck;
+        else if (first != start) ++wrongStart;
+    }
+    CHECK(stuck == 0);
+    CHECK(wrongStart == 0);
+}
+
 static void testBackingPlayer() {
     TempDir tmp("player");
     CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 96000)));
@@ -3367,6 +3397,7 @@ int main(int argc, char** argv) {
     testAudioFiles();
     testResampler();
     testBackingPlayer();
+    testBackingSeekRightAfterLoad();
     testMultitrack();
     testClick();
     testVirtualChannels();

@@ -1,6 +1,6 @@
 # Piano di lavoro – ZOOM L-8 ADVANCED
 
-Aggiornato: 21 dicembre 2026 · **Versione 1.1.1**: Fasi 1-10 completate, Fase 11 svolta in parte (vedi sotto). Storia delle versioni in [CHANGELOG.md](../CHANGELOG.md).
+Aggiornato: 24 dicembre 2026 · **Versione 1.3.2**: Fasi 1-10 completate, Fase 11 svolta in parte (vedi sotto). Storia delle versioni in [CHANGELOG.md](../CHANGELOG.md).
 
 ## 1. Cosa sappiamo dello Zoom L-8 via USB
 
@@ -504,11 +504,11 @@ CMake aggiornato, istruzioni, test e documentazione.
 ### Fase 11 – Test e ottimizzazione (in parte, v1.0.0)
 Fatto:
 - Build Release su Linux (GCC 13, Ninja) senza avvisi; 6/6 test CTest,
-  1513 controlli funzionali (v1.1.1).
+  1513 controlli funzionali (v1.1.1), 3753 alla v1.3.2.
 - Test funzionali ripetuti con AddressSanitizer e UndefinedBehaviorSanitizer
   (errori di memoria e comportamento indefinito).
 - Build con Visual Studio 2022 confermata dall'utente nelle prime versioni
-  (non più dalla 0.22.0, vedi sotto); L-8 reale su Windows
+  (poi interrotta dalla 0.22.0 alla 1.1.1, vedi sotto); L-8 reale su Windows
   (ASIO, 12 ingressi), controllo da telefono ed EFFECTS provati dall'utente.
 - Documentazione finale: README, manuale delle procedure, CHANGELOG.
 
@@ -521,16 +521,16 @@ Da fare con il sistema reale (non si può fare senza lo L-8 e i musicisti):
   ritorno CH8, spartito, accordatore, scheda SD e secondo monitor con
   strumenti, mixer e schermi veri.
 
-Da correggere:
-- le versioni dalla 0.22.0 alla 1.1.1 non si compilano con Visual Studio per un
-  tipo sbagliato in `SdCard.cpp`: correzione nella
-  [PR 28](https://github.com/ABregoli/ZoomL8Advanced/pull/28);
-- `BackingPlayer`: uno spostamento (`seek`/`stop`) subito dopo `load` può
-  precedere l'avvio del thread di decodifica, che parte già con la generazione
-  nuova e non conferma mai lo svuotamento della coda. La base resta ferma finché
-  non si preme STOP (300 casi su 300 in una prova dedicata su Linux);
-- il tempo di registrazione mostrato in LIVE si aggiorna solo con la scheda
-  RECORDING aperta (`updateRecording`).
+Corretti:
+- compilazione con Visual Studio, non riuscita dalla 0.22.0 alla 1.1.1 per un
+  tipo sbagliato in `SdCard.cpp`: corretta con l'installer
+  ([PR 28](https://github.com/ABregoli/ZoomL8Advanced/pull/28)), che ora compila
+  ed esegue i test con Visual Studio su GitHub Actions;
+- `BackingPlayer` (v1.3.2): uno spostamento (`seek`/`stop`) subito dopo `load`
+  poteva precedere l'avvio del thread di decodifica e la base restava ferma. Il
+  thread ora parte sempre dalla generazione 0; test `testBackingSeekRightAfterLoad`;
+- tempo di registrazione in LIVE (v1.3.2), prima fermo senza la scheda
+  RECORDING aperta.
 
 ## 4. Dipendenze (per fase)
 

@@ -5,7 +5,7 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Versione 1.3.1** – Fasi 1-10 del piano completate e provate in DEMO su
+> **Versione 1.3.2** – Fasi 1-10 del piano completate e provate in DEMO su
 > Linux; Fase 11 (test sul sistema reale) svolta in parte. Schermate:
 > **MIXER** (Master, MONITOR 1-4, matrice, EQ di uscita, ritorno CH7/CH8),
 > **STAGE** (mappa del palco), **SPECTRUM**, **EQUALIZER** (20 bande,
@@ -543,15 +543,6 @@ Il riquadro STATO mostra la scheda video usata. L'elaborazione audio resta
 sulla CPU: mandare ogni buffer alla GPU e ritorno aggiungerebbe latenza.
 Con una FLTK esterna compilata senza OpenGL (`FLTK_BUILD_GL=OFF`) il programma
 si compila lo stesso e usa il disegno normale.
-
-## Problemi noti
-
-- **Base ferma a 00:00 con PLAY acceso** dopo aver aperto un profilo non
-  precaricato (il primo brano, o un brano aperto con CARICA): premi **STOP** e
-  poi di nuovo **PLAY**. Vale anche con AUTOPLAY. I brani richiamati dalla
-  scaletta quando sono già precaricati partono subito.
-- **Tempo di registrazione fermo in LIVE**: avanza solo mentre è aperta la
-  scheda RECORDING. La registrazione continua regolarmente.
 
 ## Diagnostica dello Zoom L-8 (`zl8_diag`)
 
