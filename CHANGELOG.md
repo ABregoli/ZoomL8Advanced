@@ -2,6 +2,13 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## 1.3.2 – 24/12/2026
+- **Base ferma a 00:00 con PLAY acceso**: succedeva aprendo un profilo non
+  precaricato (il primo brano, CARICA, AUTOPLAY). Ora parte subito, senza dover
+  premere STOP.
+- **Tempo di registrazione in LIVE**: avanza anche se la scheda RECORDING non è
+  aperta.
+
 ## 1.3.1 – 22/12/2026
 Controllo di sicurezza del programma.
 - **Controllo da telefono**: le richieste che partono da altri siti aperti nel
