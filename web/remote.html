@@ -195,6 +195,9 @@ function bindRow(key, onFader, onMute, onSolo, onPan) {
   const release = () => busy.set(f, Date.now() + 600);
   f.addEventListener("pointerdown", hold); f.addEventListener("touchstart", hold, {passive:true});
   f.addEventListener("pointerup", release); f.addEventListener("touchend", release); f.addEventListener("change", release);
+  // Dito che scorre la pagina partendo dal cursore: il browser annulla il tocco
+  // senza "up", e il cursore non seguirebbe più il mixer.
+  f.addEventListener("pointercancel", release); f.addEventListener("touchcancel", release);
   f.oninput = () => { hold(); onFader(f.value / 1000); };
   $("m-" + key).onclick = e => onMute(!e.currentTarget.classList.contains("on"));
   if (onSolo) $("s-" + key).onclick = e => onSolo(!e.currentTarget.classList.contains("on"));

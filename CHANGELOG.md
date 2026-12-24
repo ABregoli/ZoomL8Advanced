@@ -2,6 +2,33 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## 1.3.3 – 24/12/2026
+Controllo dell'intero progetto.
+- **SCHERMO 2**: il pulsante *Mostra il secondo monitor* poteva ignorare il clic
+  e il menu *Schermo* veniva rifatto di continuo, anche mentre era aperto. Con un
+  menu a tendina aperto il programma non ricostruisce più elenchi e strisce.
+- **Basi**: un file a frequenza molto alta (es. 384 kHz) su un motore a 44,1 kHz
+  poteva chiudere il programma; una traccia OGG più corta delle altre, spostandosi
+  oltre la sua fine, suonava nel punto sbagliato invece di tacere.
+- **Registrazione**: un errore di scrittura proprio durante lo STOP ora viene
+  segnalato; il recupero di un WAV rovinato non può più bloccare l'avvio.
+- **Scalette**: *NUOVA* con un nome già usato non svuota più la scaletta esistente;
+  all'avvio si riapre anche una scaletta appena creata, salvata o rinominata.
+- **SPARTITO**: volte come "1, 2" seguite da una terza e ritornelli dopo l'ultima
+  volta nell'ordine giusto; a tempo fisso AVVIA dopo la fine riparte dall'inizio;
+  cambiando modo il direttore resta dov'è.
+- **Nomi di file**: su Windows (10 1903 o successivo) basi e spartiti con lettere
+  di altri alfabeti o emoji; esportando un profilo `Base.wav` e `base.wav` non si
+  sovrascrivono; nomi riservati (`COM5`, `CON.prova`) e lettere accentate al limite
+  della lunghezza.
+- **Profili e impostazioni** con numeri fuori scala: errore segnalato, il programma
+  non si chiude più. Uno stato del mixer illeggibile non rovina tutto il profilo.
+- **Telefono**: un fader interrotto da una chiamata o da un gesto di sistema torna
+  subito ad aggiornarsi.
+- **SETTINGS**: se l'uscita audio scelta non si trova, lo stato del motore lo dice.
+- **Etichetta del canale**: nessun rischio se il mixer si ricollega o cambia brano
+  mentre la finestra è aperta.
+
 ## 1.3.2 – 24/12/2026
 - **Base ferma a 00:00 con PLAY acceso**: succedeva aprendo un profilo non
   precaricato (il primo brano, CARICA, AUTOPLAY). Ora parte subito, senza dover

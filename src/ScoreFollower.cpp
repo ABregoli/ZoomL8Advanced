@@ -424,6 +424,7 @@ bool parseMusicXml(std::string_view xml, Score& out, std::string& error, std::ve
         const int n = static_cast<int>(raw.size());
         std::vector<int> done(raw.size(), 0);
         int repeatStart = 0, pass = 1;
+        std::vector<int> ending;  // volta in corso (vuoto = nessuna)
         bool jumped = false;
         int i = 0;
         while (i < n && order.size() < 20000) {
@@ -441,9 +442,16 @@ bool parseMusicXml(std::string_view xml, Score& out, std::string& error, std::ve
                 continue;
             }
             order.push_back(i);
+            if (!m.ending.empty()) ending = m.ending;
+            const std::vector<int> volta = ending;
+            if (m.endingStops) ending.clear();
             if (m.backwardRepeat) {
                 auto& d = done[static_cast<size_t>(i)];
-                if (d < m.repeatTimes - 1) {
+                // "1, 2" seguita da un'altra volta: si torna indietro a ogni
+                // passaggio scritto, anche se il file non dice quante volte.
+                const bool more = i + 1 < n && !raw[static_cast<size_t>(i) + 1].ending.empty();
+                const int times = more ? std::max(m.repeatTimes, static_cast<int>(volta.size()) + 1) : m.repeatTimes;
+                if (d < times - 1) {
                     ++d;
                     ++pass;
                     i = repeatStart;
@@ -451,6 +459,10 @@ bool parseMusicXml(std::string_view xml, Score& out, std::string& error, std::ve
                     continue;
                 }
                 d = 0;
+                pass = 1;
+                repeatStart = i + 1;
+            } else if (m.endingStops) {
+                // Ultima volta finita: un ritornello successivo riparte da qui.
                 pass = 1;
                 repeatStart = i + 1;
             }
@@ -1050,7 +1062,7 @@ void ScoreFollower::setSettings(const FollowSettings& s) {
     if (impl_->settings.mode == FollowMode::Free && impl_->running) {
         const double el = std::chrono::duration<double>(Clock::now() - impl_->freeT0).count();
         const auto sc = impl_->score;
-        if (sc) impl_->freePos0 = freeAdvance(*sc, impl_->freePos0, el, impl_->settings);
+        if (sc) impl_->freePos0 = impl_->published.pos = freeAdvance(*sc, impl_->freePos0, el, impl_->settings);
         impl_->freeT0 = Clock::now();
     }
     if (c.mode != impl_->settings.mode) {
@@ -1074,8 +1086,12 @@ void ScoreFollower::start() {
     impl_->running = true;
     impl_->cmdStart = true;
     impl_->freeT0 = Clock::now();
-    impl_->freePos0 = impl_->published.status == FollowStatus::Ended ? 0 : impl_->published.pos;
-    if (impl_->published.status == FollowStatus::Ended) {
+    // Dopo la fine si riparte dall'inizio (a tempo fisso la fine è la posizione).
+    const bool ended = impl_->published.status == FollowStatus::Ended ||
+                       (impl_->settings.mode == FollowMode::Free && impl_->published.pos >= impl_->score->length() - 1e-3);
+    impl_->freePos0 = ended ? 0 : impl_->published.pos;
+    if (ended) {
+        impl_->published.pos = 0;
         impl_->cmdLocate = true;
         impl_->locateTo = 0;
     }
@@ -1197,6 +1213,7 @@ FollowState ScoreFollower::state() const {
 
 void ScoreFollower::prepare(unsigned sampleRate) {
     std::lock_guard wk(impl_->work);
+    std::lock_guard lk(impl_->mutex);  // state() legge frequenza e finestra
     impl_->sampleRate = std::max(8000u, sampleRate);
     impl_->ring = std::make_unique<SpscRing<float>>(static_cast<size_t>(kQueueSec * impl_->sampleRate));
     impl_->configureAudio();

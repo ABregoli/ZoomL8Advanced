@@ -434,7 +434,6 @@ void Recorder::Impl::closeAll() {
 Recorder::Status Recorder::stop() {
     auto& m = *impl_;
     if (!m.writer.joinable()) return status();
-    const bool failed = m.state.load() == 3;
     // Nessun nuovo blocco dal prossimo buffer; si aspetta un'eventuale cattura in corso.
     m.state.store(0, std::memory_order_seq_cst);
     while (m.busy.load(std::memory_order_seq_cst)) std::this_thread::yield();
@@ -444,7 +443,14 @@ Recorder::Status Recorder::stop() {
     }
     m.wake.notify_all();
     m.writer.join();
-    if (!failed && !m.drain()) m.state.store(3);  // ultimo svuotamento (thread GUI)
+    // Il thread può aver fallito anche mentre si fermava: lo dice il messaggio
+    // d'errore, non lo stato (appena riportato a zero qui sopra).
+    bool failed = false;
+    {
+        std::lock_guard<std::mutex> lk(m.errMutex);
+        failed = !m.error.empty();
+    }
+    if (failed || !m.drain()) m.state.store(3);  // ultimo svuotamento (thread GUI)
     m.closeAll();
     Status st = status();
     if (m.state.load() == 3) st.state = State::Error;
@@ -481,15 +487,22 @@ std::vector<fs::path> Recorder::files() const {
 // ---------------------------------------------------------------------------
 // Sessioni
 // ---------------------------------------------------------------------------
+std::string utf8Prefix(std::string_view s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return std::string(s);
+    size_t cut = maxBytes;
+    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+    return std::string(s.substr(0, cut));
+}
+
 std::string sanitizeSessionName(std::string_view name) {
     std::string s = fileSafe(name);
-    if (s == "." || s == "..") s.clear();
-    // Nomi riservati di Windows.
+    if (s.size() > 100) s = fileSafe(utf8Prefix(s, 100));  // il taglio può lasciare uno spazio o un punto in fondo
+    // Nomi riservati di Windows (anche seguiti da un punto: "CON.prova").
     std::string up;
-    for (char c : s) up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    for (const char* r : {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "LPT1", "LPT2"})
-        if (up == r) s += "_";
-    if (s.size() > 100) s.resize(100);
+    for (char c : s.substr(0, s.find('.'))) up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    while (!up.empty() && up.back() == ' ') up.pop_back();
+    const bool device = up.size() == 4 && (up.rfind("COM", 0) == 0 || up.rfind("LPT", 0) == 0) && up[3] >= '1' && up[3] <= '9';
+    if (device || up == "CON" || up == "PRN" || up == "AUX" || up == "NUL") s.insert(0, "_");
     return s;
 }
 
@@ -603,7 +616,7 @@ bool repairWav(const fs::path& file, uint64_t& frames, std::string& error) {
             dataPos = pos + 8;
             break;
         }
-        pos += 8 + len + (len & 1);
+        pos += uint64_t{8} + len + (len & 1u);  // a 64 bit: una lunghezza assurda non deve far tornare indietro
     }
     if (!dataPos || !blockAlign) {
         error = file.filename().string() + ": intestazione WAV incompleta";
@@ -772,8 +785,10 @@ struct AudioFileReader::Impl {
     drmp3 mp3{};
     stb_vorbis* ogg = nullptr;
     unsigned oggChannels = 0;
+    bool pastEnd = false;  // spostato oltre la fine: non c'è più niente da leggere
 
     void close() {
+        pastEnd = false;
         switch (kind) {
         case Kind::Wav: drwav_uninit(&wav); break;
         case Kind::Flac: drflac_close(flac); flac = nullptr; break;
@@ -888,6 +903,7 @@ bool AudioFileReader::open(const fs::path& file, std::string& error) {
 
 size_t AudioFileReader::read(float* out, size_t frames) {
     auto& m = *impl_;
+    if (m.pastEnd) return 0;
     switch (m.kind) {
     case Impl::Kind::Wav: return static_cast<size_t>(drwav_read_pcm_frames_f32(&m.wav, frames, out));
     case Impl::Kind::Flac: return static_cast<size_t>(drflac_read_pcm_frames_f32(m.flac, frames, out));
@@ -909,6 +925,10 @@ size_t AudioFileReader::read(float* out, size_t frames) {
 
 bool AudioFileReader::seek(uint64_t frame) {
     auto& m = *impl_;
+    // Oltre la fine (traccia più corta delle altre) le librerie si comportano in
+    // modi diversi: stb_vorbis resta dov'era e si sentirebbe audio sbagliato.
+    m.pastEnd = info_.frames > 0 && frame >= info_.frames;
+    if (m.pastEnd) return true;
     switch (m.kind) {
     case Impl::Kind::Wav: return drwav_seek_to_pcm_frame(&m.wav, frame);
     case Impl::Kind::Flac: return drflac_seek_to_pcm_frame(m.flac, frame);
@@ -963,7 +983,9 @@ void CubicResampler::process(AudioFileReader& src, float* out, size_t outFrames)
         while (frames_ < ip + 3) {
             // Compatta: tiene solo dal campione ip-1 in poi.
             if (ip > 1 && frames_ + kChunk > buf_.size() / ch_) {
-                const size_t drop = ip - 1;
+                // Con rapporti alti (es. 192 kHz su 44,1) si può saltare oltre ciò
+                // che è in memoria: si scarta solo quello che c'è.
+                const size_t drop = std::min(ip - 1, frames_);
                 std::memmove(buf_.data(), buf_.data() + drop * ch_, (frames_ - drop) * ch_ * sizeof(float));
                 frames_ -= drop;
                 pos_ -= static_cast<double>(drop);
@@ -1209,7 +1231,7 @@ bool BackingPlayer::load(const std::vector<fs::path>& files, std::string& error,
         if (!d->reader.open(f, error)) return false;
         const auto& info = d->reader.info();
         Track t;
-        t.name = f.stem().string();
+        t.name = pathText(f.stem());
         t.path = f;
         t.info = info;
         d->srcCh = info.channels;

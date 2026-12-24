@@ -920,6 +920,9 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
     }
     m.wantRunning = true;
     m.state = EngineState::Running;
+    // Uscita scelta ma non trovata: il motore parte (gli ingressi servono), ma va detto.
+    if (!settings.outputDevice.empty() && m.outName.empty())
+        m.setMessage("Uscita '" + settings.outputDevice + "' non trovata: nessun suono in uscita");
 
     // Watchdog: rileva la perdita del dispositivo e prova a riaprirlo.
     m.watchdog = std::thread([this] {

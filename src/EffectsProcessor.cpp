@@ -464,7 +464,7 @@ std::vector<FxUserPreset> FxPresetStore::list() const {
         if (!readText(it->path(), text) || !fxPresetFromJson(text, p.fx, err)) continue;
         const auto j = nlohmann::json::parse(text, nullptr, false);
         p.name = trimmed(textField(j, "name"));
-        if (p.name.empty()) p.name = it->path().stem().string();
+        if (p.name.empty()) p.name = pathText(it->path().stem());
         p.description = textField(j, "description");
         p.file = it->path();
         v.push_back(std::move(p));

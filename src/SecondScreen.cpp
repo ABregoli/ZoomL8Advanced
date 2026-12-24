@@ -204,7 +204,9 @@ public:
     void refresh() override { redraw(); }
     // Il doppio clic (schermo intero) va alla finestra che contiene il pannello.
     int handle(int event) override {
-        if (event == FL_PUSH && window()) return window()->handle(event);
+        // Il clic singolo si ferma qui: passato alla finestra tornerebbe al pannello.
+        if (event == FL_PUSH)
+            return window() && Fl::event_clicks() > 0 && Fl::event_button() == FL_LEFT_MOUSE ? window()->handle(event) : 1;
         return Fl_Gl_Window::handle(event);
     }
     bool gpu() const override { return true; }
@@ -523,12 +525,7 @@ void SecondScreenWindow::setChannels(const std::vector<std::string>& inputs,
     monNames_ = monitors;
     if (!busMeters_) return;
     // Nomi corti: sotto colonne strette i nomi lunghi si sovrapporrebbero.
-    auto shortName = [](const std::string& n, size_t max) {
-        if (n.size() <= max) return n;
-        size_t cut = max;
-        while (cut > 0 && (static_cast<unsigned char>(n[cut]) & 0xC0) == 0x80) --cut;  // non spezzare un carattere UTF-8
-        return n.substr(0, cut);
-    };
+    auto shortName = [](const std::string& n, size_t max) { return utf8Prefix(n, max); };
     std::vector<std::string> bus = {"MST L", "MST R"};
     for (unsigned b = 0; b < kMonitorBuses; ++b) {
         const std::string n = monitors[b].empty() || monitors[b].size() > 6 ? "MON" + std::to_string(b + 1) : monitors[b];

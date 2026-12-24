@@ -670,6 +670,7 @@ private:
     void refreshScenes();
     void refreshSetlist();
     void refreshSetlistFiles();
+    void rememberSetlist();
     void gotoSong(int index);
     float transitionSec() const;
     std::string selectedProfile() const;
@@ -1174,6 +1175,7 @@ private:
     SecondScreenWindow* ssWin_ = nullptr;
     Fl_Light_Button* ssOpen_ = nullptr;
     Fl_Choice* ssScreen_ = nullptr;
+    std::vector<std::string> ssScreenItems_;  // voci già nel menu
     Fl_Check_Button* ssFull_ = nullptr;
     Fl_Check_Button* ssStatus_ = nullptr;
     Fl_Check_Button* ssMeters_ = nullptr;
@@ -1201,6 +1203,7 @@ private:
     std::string remClientsText_;
     std::string remError_;
     unsigned remTick_ = 0;
+    std::vector<RemoteCommand> remPending_;  // comandi LIVE in attesa che si chiuda un menu
     bool remBusy_ = false;  // un comando ha aperto una finestra modale: niente comandi annidati
     float remMaster_[2] = {-90.0f, -90.0f};                // dB, con caduta come i meter
     float remMon_[kMonitorBuses][2] = {};
