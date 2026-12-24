@@ -1,12 +1,13 @@
 # Piano di lavoro – ZOOM L-8 ADVANCED
 
-Aggiornato: 20 dicembre 2026 · **Versione 1.1.0** (secondo monitor e grafica GPU): Fasi 1-10 completate, Fase 11 svolta in parte (vedi sotto). Storia delle versioni in [CHANGELOG.md](../CHANGELOG.md).
+Aggiornato: 21 dicembre 2026 · **Versione 1.1.1**: Fasi 1-10 completate, Fase 11 svolta in parte (vedi sotto). Storia delle versioni in [CHANGELOG.md](../CHANGELOG.md).
 
 ## 1. Cosa sappiamo dello Zoom L-8 via USB
 
 Fonti: manuale operativo Zoom L-8 e recensione Sound On Sound (link in fondo).
-Questi punti sono **documentati**, ma vanno comunque confermati sul mixer
-reale con lo strumento diagnostico della Fase 2.
+Questi punti sono **documentati**; quelli già visti sul mixer reale sono
+indicati sotto la tabella delle ipotesi, gli altri vanno confermati con lo
+strumento diagnostico della Fase 2.
 
 | Aspetto | Dato documentato |
 |---|---|
@@ -32,7 +33,8 @@ indipendenti. Al massimo:
   abbassano gli altri canali in quei mix per non raddoppiare i segnali.
   Da verificare in pratica (vedi ipotesi H6).
 
-Per questo il software avrà tre **architetture di uscita** selezionabili:
+Le **architetture di uscita** possibili sono tre. Oggi si usa la A; la B richiede
+il ricampionatore, non ancora scritto:
 
 | Modalità | Ingressi | Uscite monitor | Note |
 |---|---|---|---|
@@ -58,6 +60,13 @@ fisiche vengono mandati (mappa uscite in SETTINGS).
 | H9 | ~~libsndfile per tutti i formati~~ **Chiusa in Fase 7**: si usano dr_libs (WAV/FLAC/MP3) e stb_vorbis (OGG), file singoli senza vcpkg | – | – |
 | H10 | **RtAudio** con ASIO su Windows e ALSA/PulseAudio/JACK su Linux copre tutti i casi; PipeWire tramite i suoi strati compatibili PulseAudio/JACK | Strumento diagnostico Fase 2 | Backend aggiuntivo |
 
+**Riscontri sul mixer reale (Windows, dal 14/12/2026):**
+- H3: senza il driver Zoom lo L-8 non compare tra i dispositivi ASIO; con WASAPI
+  si vedono solo MASTER L/R. Con il driver e ASIO arrivano i 12 ingressi.
+- H6: il ritorno su CH7, alzato in un mix A/B/C dello L-8, è stato usato per
+  sentire gli effetti (20/12). Il ritorno su CH8 non è ancora stato provato.
+- Le altre ipotesi restano aperte, comprese latenza (H7) e uso su Linux (H2).
+
 **Decisioni prese (14/12/2026):**
 - L'app si userà su **Windows e Linux**: ogni fase va compilata e provata su entrambi.
 - **Nessuna interfaccia audio esterna** per ora: la modalità **A (solo L-8)** è
@@ -66,8 +75,8 @@ fisiche vengono mandati (mappa uscite in SETTINGS).
   monitor restano nel motore, pronti per un'interfaccia futura (modalità B/C).
 - Il ricampionatore per due dispositivi (modalità B) è rimandato: non serve finché non c'è un secondo dispositivo.
 
-**Cosa serve ancora:** eseguire lo strumento diagnostico della Fase 2 con lo
-L-8 collegato, su Windows e su Linux, e mandare i file di risultato.
+**Cosa serve ancora:** eseguire `zl8_diag` con lo L-8 collegato, su Windows e su
+Linux, e conservare i file di risultato (`zl8_diag_report.json`).
 
 ## 3. Fasi
 
@@ -392,8 +401,8 @@ CMake aggiornato, istruzioni, test e documentazione.
   lanciato senza shell (Windows: `CreateProcessW` senza finestra di console).
   Verifica all'avvio opzionale (`updates.checkAtStartup`), elenco delle
   novità, **git pull --ff-only** nella cartella dei sorgenti, apertura della
-  pagina GitHub. Limiti: l'aggiornamento riguarda i sorgenti, quindi serve
-  ricompilare e riavviare; l'API senza autenticazione permette 60 richieste
+  pagina GitHub. Limiti: l'aggiornamento riguarda i sorgenti (dalla v0.13.0 il
+  programma si ricompila da solo, vedi sotto); l'API senza autenticazione permette 60 richieste
   l'ora; senza `git` (sorgenti scaricati come ZIP) si confronta solo la release.
 - **Mixer spento o scollegato durante l'uso**: avviso a comparsa (non
   bloccante) con lo stato dell'attesa, registrazione in corso chiusa con i file
@@ -473,7 +482,7 @@ CMake aggiornato, istruzioni, test e documentazione.
   1024x640, 1366x740 e 1900x1000 (openbox in Xvfb).
 
 - **Ritorno su CH7/CH8** (v0.15.0): `MixerModel::applyReturnRouting` e il
-  pulsante RITORNO CH7 / CH8 in MONITOR. MONITOR 1 -> USB 1-2 (CH7), MONITOR 2
+  pulsante RITORNO CH7 / CH8 (viste MONITOR 1-4 di MIXER). MONITOR 1 -> USB 1-2 (CH7), MONITOR 2
   -> USB 3-4 (CH8; solo CH7 se il dispositivo offre 2 uscite). Mandate di
   MASTER/CH7/CH8 azzerate, CH1-CH6 a -6 dB se il bus era vuoto, Master del
   software e monitor 3-4 tolti dalle uscite 1-4. I MIX A/B/C restano da
@@ -484,13 +493,22 @@ CMake aggiornato, istruzioni, test e documentazione.
   ACCORDATORE, SCHEDA SD, cartella dati globale e domanda di salvataggio alla
   chiusura. Dettagli in [CHANGELOG.md](../CHANGELOG.md) e nel manuale delle procedure.
 
+- **Secondo monitor e grafica GPU** (v1.1.0, 1.1.1): schermata SCHERMO 2 e
+  `src/SecondScreen.cpp`. Finestra fissa con stato, meter, spettro e
+  spettrogramma del Master (`kMasterAnalyzerSource`, attiva solo quando serve),
+  disegnati con OpenGL 1.1; senza OpenGL si usa il disegno normale. L'audio
+  resta sulla CPU per non aggiungere latenza. Regola emersa con la 1.1.1: ogni
+  nuova dipendenza di sistema deve essere facoltativa, perché l'aggiornamento
+  automatico ricompila senza installare pacchetti.
+
 ### Fase 11 – Test e ottimizzazione (in parte, v1.0.0)
 Fatto:
 - Build Release su Linux (GCC 13, Ninja) senza avvisi; 6/6 test CTest,
-  1496 controlli funzionali.
+  1513 controlli funzionali (v1.1.1).
 - Test funzionali ripetuti con AddressSanitizer e UndefinedBehaviorSanitizer
   (errori di memoria e comportamento indefinito).
-- Build con Visual Studio 2022 confermata dall'utente; L-8 reale su Windows
+- Build con Visual Studio 2022 confermata dall'utente nelle prime versioni
+  (non più dalla 0.22.0, vedi sotto); L-8 reale su Windows
   (ASIO, 12 ingressi), controllo da telefono ed EFFECTS provati dall'utente.
 - Documentazione finale: README, manuale delle procedure, CHANGELOG.
 
@@ -499,9 +517,20 @@ Da fare con il sistema reale (non si può fare senza lo L-8 e i musicisti):
   buffer usato dal vivo, ASIO su Windows e ALSA/PipeWire su Linux;
 - sessione lunga (2-3 ore) con registrazione e basi, controllando cali audio
   (xrun) e memoria;
-- anti-Larsen, ritorno CH7/CH8, spartito, accordatore e scheda SD con
-  strumenti e mixer veri;
-- prova delle versioni 0.20-0.24 compilate con Visual Studio.
+- anti-Larsen (la versione 0.17.0, dopo la prova non riuscita del 16/12),
+  ritorno CH8, spartito, accordatore, scheda SD e secondo monitor con
+  strumenti, mixer e schermi veri.
+
+Da correggere:
+- le versioni dalla 0.22.0 alla 1.1.1 non si compilano con Visual Studio per un
+  tipo sbagliato in `SdCard.cpp`: correzione nella
+  [PR 28](https://github.com/ABregoli/ZoomL8Advanced/pull/28);
+- `BackingPlayer`: uno spostamento (`seek`/`stop`) subito dopo `load` può
+  precedere l'avvio del thread di decodifica, che parte già con la generazione
+  nuova e non conferma mai lo svuotamento della coda. La base resta ferma finché
+  non si preme STOP (300 casi su 300 in una prova dedicata su Linux);
+- il tempo di registrazione mostrato in LIVE si aggiorna solo con la scheda
+  RECORDING aperta (`updateRecording`).
 
 ## 4. Dipendenze (per fase)
 
@@ -513,6 +542,11 @@ Da fare con il sistema reale (non si può fare senza lo L-8 e i musicisti):
 | KissFFT 131.2.0 | 4 | FFT | FetchContent (solo i sorgenti C) |
 | dr_libs (dr_wav, dr_flac, dr_mp3) | 7-8 | Registrazione WAV, lettura basi | FetchContent (file singoli, commit fissato) |
 | stb_vorbis | 8 | Basi OGG Vorbis | FetchContent (file singolo, commit fissato) |
+| cpp-httplib 0.70.0 | v0.12.0 | Server web di REMOTE | FetchContent (solo header) |
+| QR-Code-generator 1.8.0 (Nayuki) | v0.12.0 | QR code dell'indirizzo | FetchContent (solo i sorgenti C++) |
+| pugixml 1.15 | v0.20.0 | Spartiti MusicXML | FetchContent (solo i sorgenti) |
+| miniz 3.0.2 | v0.20.0 | Spartiti compressi `.mxl` | FetchContent (archivio della release) |
+| OpenGL | v1.1.0 | Grafica GPU del secondo monitor | Sistema, facoltativa (`ZL8_GPU`) |
 
 ## Fonti
 - [Manuale operativo Zoom L-8 (PDF)](https://www.adorama.com/col/productManuals/ZOZL8D.pdf)
