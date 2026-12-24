@@ -168,6 +168,12 @@ cd ZoomL8Advanced
 # oppure ./packaging/linux/install.sh --system   (in /usr/local, per tutti gli utenti)
 ```
 
+Se mancano le librerie OpenGL di sviluppo, l'installazione **chiede se
+installarle**: servono solo alla grafica GPU del secondo monitor (rispondendo
+no il programma si compila lo stesso e disegna con la CPU). Senza domande:
+`--gpu` le installa, `--no-gpu` no. Anche `./installa.sh` del pacchetto
+precompilato chiede di installare `libgl1` se manca.
+
 Il programma compare nel menu come **ZOOM L-8 Advanced** ed è in
 `~/.local/bin/ZoomL8Advanced`. Impostazioni, profili, scalette e registrazioni
 stanno in `~/.local/share/ZoomL8Advanced` e non vengono toccati da
