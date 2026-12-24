@@ -504,7 +504,7 @@ CMake aggiornato, istruzioni, test e documentazione.
 ### Fase 11 – Test e ottimizzazione (in parte, v1.0.0)
 Fatto:
 - Build Release su Linux (GCC 13, Ninja) senza avvisi; 6/6 test CTest,
-  1513 controlli funzionali (v1.1.1), 3753 alla v1.3.2.
+  1513 controlli funzionali (v1.1.1), 3788 alla v1.3.3.
 - Test funzionali ripetuti con AddressSanitizer e UndefinedBehaviorSanitizer
   (errori di memoria e comportamento indefinito).
 - Build con Visual Studio 2022 confermata dall'utente nelle prime versioni
@@ -530,7 +530,11 @@ Corretti:
   poteva precedere l'avvio del thread di decodifica e la base restava ferma. Il
   thread ora parte sempre dalla generazione 0; test `testBackingSeekRightAfterLoad`;
 - tempo di registrazione in LIVE (v1.3.2), prima fermo senza la scheda
-  RECORDING aperta.
+  RECORDING aperta;
+- controllo dell'intero progetto (v1.3.3, elenco nel CHANGELOG), anche con
+  ThreadSanitizer, cppcheck e clang-tidy. Regola emersa: dal timer mai rifare un
+  menu o chiamare `value()` su un pulsante (con un menu aperto `Fl::grab()` non è
+  nullo).
 
 ## 4. Dipendenze (per fase)
 
