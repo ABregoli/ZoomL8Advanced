@@ -1354,7 +1354,9 @@ json scoreJson(const ScoreSetup& sc, const fs::path& baseDir) {
             {"gateDb", sc.follow.gateDb},
             {"stopSec", sc.follow.stopSec},
             {"backingOffsetSec", sc.follow.backingOffsetSec},
-            {"freeTempo", sc.follow.freeTempo}};
+            {"freeTempo", sc.follow.freeTempo},
+            {"toleranceSemi", sc.follow.toleranceSemi},
+            {"fixedBpm", sc.follow.fixedBpm}};
 }
 
 void scoreFrom(const json& j, const fs::path& baseDir, ScoreSetup& sc) {
@@ -1373,6 +1375,9 @@ void scoreFrom(const json& j, const fs::path& baseDir, ScoreSetup& sc) {
     sc.follow.stopSec = std::clamp(j.value("stopSec", sc.follow.stopSec), 0.2f, 5.0f);
     sc.follow.backingOffsetSec = std::clamp(j.value("backingOffsetSec", sc.follow.backingOffsetSec), 0.0, 600.0);
     sc.follow.freeTempo = std::clamp(j.value("freeTempo", sc.follow.freeTempo), 0.25f, 3.0f);
+    sc.follow.toleranceSemi = std::clamp(j.value("toleranceSemi", sc.follow.toleranceSemi), 0.0f, 3.0f);
+    const float fixed = j.value("fixedBpm", sc.follow.fixedBpm);
+    sc.follow.fixedBpm = fixed <= 0 ? 0.0f : std::clamp(fixed, 20.0f, 400.0f);
 }
 
 json parseMixer(const std::string& text) {

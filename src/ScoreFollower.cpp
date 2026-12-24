@@ -518,9 +518,29 @@ constexpr int kCellsPerQuarter = 12;     // griglia: terzine e sedicesimi
 constexpr double kHopSec = 0.02;         // ~50 analisi al secondo
 constexpr double kFrameSec = 0.085;      // finestra FFT (~4096 campioni a 48 kHz)
 constexpr double kQueueSec = 2.0;
-constexpr float kKappa = 7.0f;           // nitidezza del confronto delle note
+constexpr float kKappa = 7.0f;           // nitidezza del confronto delle note (tolleranza 0)
 constexpr double kTempoWindowSec = 3.0;  // finestra per stimare il tempo
 using Clock = std::chrono::steady_clock;
+
+// Tempo fisso: posizione dopo 'sec' secondi partendo da 'pos'. Con fixedBpm i
+// movimenti del direttore hanno tutti la stessa durata (in 6/8 il movimento è
+// la semiminima puntata); senza, si va al tempo scritto per freeTempo.
+double freeAdvance(const Score& sc, double pos, double sec, const FollowSettings& st) {
+    const double len = sc.length();
+    if (st.fixedBpm <= 0) return std::min(len, sc.posAtSeconds(sc.secondsAt(pos) + sec * st.freeTempo));
+    int m = sc.measureAt(pos);
+    while (sec > 0 && m >= 0 && m < static_cast<int>(sc.measures.size())) {
+        const auto& ms = sc.measures[static_cast<size_t>(m)];
+        const double rate = st.fixedBpm * ms.beatUnit() / 60.0;  // quarti al secondo
+        const double end = ms.start + ms.length;
+        const double need = (end - pos) / rate;
+        if (sec <= need) return pos + sec * rate;
+        sec -= need;
+        pos = end;
+        ++m;
+    }
+    return std::min(pos, len);
+}
 
 unsigned nextPow2(unsigned v) {
     unsigned p = 1;
@@ -562,11 +582,12 @@ struct ScoreFollower::Impl {
     // Spartito in forma di celle.
     std::shared_ptr<const Score> active;
     uint64_t partMask = 0;
+    float tolerance = 1.0f;                        // semitoni (FollowSettings::toleranceSemi)
     std::vector<std::array<float, 12>> segChroma;  // modello per segmento
     std::vector<bool> segRest;
     std::vector<int> cellSeg;                      // segmento di ogni cella
     std::vector<double> cellBpm;
-    std::vector<float> prob, tmp, segLik;
+    std::vector<float> prob, tmp, segLik, segSim;
     int cells = 0;
     // Stato.
     FollowStatus status = FollowStatus::NoScore;
@@ -606,10 +627,10 @@ struct ScoreFollower::Impl {
             const double midi = 69.0 + 12.0 * std::log2(hz / 440.0);
             const double nearest = std::round(midi);
             const double dist = std::fabs(midi - nearest);
-            // Solo i bin vicini a una nota (la parte fra due note è ambigua).
-            if (dist > 0.4) continue;
+            // Ogni bin va alla nota più vicina, pesato meno se sta fra due note:
+            // anche una nota calante o crescente conta (la tolleranza fa il resto).
             binPc[b] = static_cast<int>(static_cast<long>(nearest) % 12);
-            binW[b] = static_cast<float>(1.0 - dist / 0.4);
+            binW[b] = static_cast<float>(1.0 - dist);
         }
     }
 
@@ -653,6 +674,19 @@ struct ScoreFollower::Impl {
                 segRest[s] = false;
             }
         }
+        // Tolleranza: ogni nota scritta "vale" anche per le note vicine.
+        if (tolerance > 0.01f) {
+            const float reach = tolerance + 0.5f;
+            for (auto& c : segChroma) {
+                std::array<float, 12> blur{};
+                for (int i = 0; i < 12; ++i)
+                    for (int k = -3; k <= 3; ++k) {
+                        const float w = std::max(0.0f, 1.0f - static_cast<float>(std::abs(k)) / reach);
+                        blur[static_cast<size_t>(((i + k) % 12 + 12) % 12)] += w * c[static_cast<size_t>(i)];
+                    }
+                c = blur;
+            }
+        }
         for (auto& c : segChroma) {
             float nrm = 0;
             for (float v : c) nrm += v * v;
@@ -672,6 +706,7 @@ struct ScoreFollower::Impl {
         prob.assign(static_cast<size_t>(cells), 0.0f);
         tmp.assign(static_cast<size_t>(cells), 0.0f);
         segLik.assign(nseg, 1.0f);
+        segSim.assign(nseg, 0.0f);
     }
 
     void concentrate(double at) {
@@ -795,16 +830,47 @@ struct ScoreFollower::Impl {
                 tmp[static_cast<size_t>(t)] += p * kern[k];
             }
         }
+        // Salto locale: un po' di probabilità poco indietro e fino a 4 quarti
+        // avanti. Se il cursore resta indietro (nota sbagliata, passaggio
+        // confuso) le note giuste che seguono lo riportano dove sono i musicisti.
+        {
+            double mass = 0;
+            for (float v : tmp) mass += v;
+            const int a = std::max(0, curCell - kCellsPerQuarter), b = std::min(cells - 1, curCell + 4 * kCellsPerQuarter);
+            const float add = static_cast<float>(mass * 2e-3 / (b - a + 1));
+            for (int c = a; c <= b; ++c) tmp[static_cast<size_t>(c)] += add;
+        }
         // Osservazione.
+        // Più tolleranza = confronto meno severo: il tempo stimato pesa di più
+        // delle singole note, e un suono dove lo spartito tace (coda di una
+        // nota, riverbero, nota in più) frena meno.
+        const float kappa = kKappa / (1.0f + 0.6f * tolerance);
+        const float restLik = std::min(0.5f, 0.08f + 0.12f * tolerance);
+        bool informative = true;
         if (sound) {
             for (size_t s = 0; s < segChroma.size(); ++s) {
                 if (segRest[s]) {
-                    segLik[s] = 0.08f;  // suono dove lo spartito tace: improbabile
+                    segSim[s] = -1.0f;
+                    segLik[s] = restLik;  // suono dove lo spartito tace: improbabile
                     continue;
                 }
                 float sim = 0;
                 for (size_t i = 0; i < 12; ++i) sim += chroma[i] * segChroma[s][i];
-                segLik[s] = std::exp(kKappa * (sim - 1.0f));
+                segSim[s] = sim;
+                segLik[s] = std::exp(kappa * (sim - 1.0f));
+            }
+            // Nota che non somiglia a nessuna di quelle scritte qui attorno (nota
+            // sbagliata, rumore, stonatura forte): non dice dove sono i musicisti.
+            // Il direttore va avanti al tempo stimato invece di cercare altrove una
+            // nota simile. Più tolleranza = più note considerate così.
+            float best = -1.0f;
+            const int span = 2 * kCellsPerQuarter;
+            for (int c = std::max(0, curCell - span); c <= std::min(cells - 1, curCell + span); ++c)
+                best = std::max(best, segSim[static_cast<size_t>(cellSeg[static_cast<size_t>(c)])]);
+            const float threshold = 0.55f;
+            if (best < threshold) {
+                informative = false;
+                std::fill(segLik.begin(), segLik.end(), 1.0f);
             }
         } else {
             for (size_t s = 0; s < segChroma.size(); ++s) segLik[s] = segRest[s] ? 1.0f : 0.35f;
@@ -847,7 +913,7 @@ struct ScoreFollower::Impl {
         if (std::fabs(err) > 2.0) history.clear();
 
         // Tempo: pendenza della posizione nel tempo (solo con buona fiducia).
-        if (sound && confidence > 0.35f) {
+        if (sound && informative && confidence > 0.35f) {
             history.emplace_back(analysisTime, rawPos);
             while (!history.empty() && history.front().first < analysisTime - kTempoWindowSec) history.pop_front();
             if (history.size() > 20 && history.back().first - history.front().first > 1.5) {
@@ -867,8 +933,9 @@ struct ScoreFollower::Impl {
                 if (den > 0) {
                     const double slope = num / den;  // quarti al secondo
                     const double nominal = cellBpm[static_cast<size_t>(curCell)] / 60.0;
-                    const double r = std::clamp(slope / nominal, 0.3, 2.0);
-                    ratio += 0.08 * (r - ratio);
+                    // Passi piccoli: una nota sbagliata non deve far crollare il tempo.
+                    const double r = std::clamp(slope / nominal, 0.4, 2.0);
+                    ratio += std::clamp(0.08 * (r - ratio), -0.0015, 0.0015);
                 }
             }
         }
@@ -920,15 +987,14 @@ void ScoreFollower::setSettings(const FollowSettings& s) {
     c.gateDb = std::clamp(c.gateDb, -90.0f, -10.0f);
     c.stopSec = std::clamp(c.stopSec, 0.2f, 5.0f);
     c.freeTempo = std::clamp(c.freeTempo, 0.25f, 3.0f);
-    if (c.partMask != impl_->settings.partMask) impl_->rebuild = true;
+    c.toleranceSemi = std::clamp(c.toleranceSemi, 0.0f, 3.0f);
+    c.fixedBpm = c.fixedBpm <= 0 ? 0.0f : std::clamp(c.fixedBpm, 20.0f, 400.0f);
+    if (c.partMask != impl_->settings.partMask || c.toleranceSemi != impl_->settings.toleranceSemi) impl_->rebuild = true;
     // Libero: il cambio di tempo riparte dalla posizione attuale.
     if (impl_->settings.mode == FollowMode::Free && impl_->running) {
         const double el = std::chrono::duration<double>(Clock::now() - impl_->freeT0).count();
         const auto sc = impl_->score;
-        if (sc) {
-            const double t0 = sc->secondsAt(impl_->freePos0);
-            impl_->freePos0 = sc->posAtSeconds(t0 + el * impl_->settings.freeTempo);
-        }
+        if (sc) impl_->freePos0 = freeAdvance(*sc, impl_->freePos0, el, impl_->settings);
         impl_->freeT0 = Clock::now();
     }
     if (c.mode != impl_->settings.mode) {
@@ -964,8 +1030,7 @@ void ScoreFollower::stop() {
     std::lock_guard lk(impl_->mutex);
     if (impl_->settings.mode == FollowMode::Free && impl_->running && impl_->score) {
         const double el = std::chrono::duration<double>(Clock::now() - impl_->freeT0).count();
-        const double t0 = impl_->score->secondsAt(impl_->freePos0);
-        impl_->freePos0 = std::min(impl_->score->length(), impl_->score->posAtSeconds(t0 + el * impl_->settings.freeTempo));
+        impl_->freePos0 = freeAdvance(*impl_->score, impl_->freePos0, el, impl_->settings);
         impl_->published.pos = impl_->freePos0;
     }
     impl_->running = false;
@@ -1019,7 +1084,7 @@ FollowState ScoreFollower::state() const {
         if (st.mode == FollowMode::Free && sc) {
             if (running) {
                 const double el = std::chrono::duration<double>(Clock::now() - d.freeT0).count();
-                s.pos = sc->posAtSeconds(sc->secondsAt(d.freePos0) + el * st.freeTempo);
+                s.pos = freeAdvance(*sc, d.freePos0, el, st);
                 s.status = FollowStatus::Following;
             } else {
                 s.pos = d.freePos0;
@@ -1041,6 +1106,10 @@ FollowState ScoreFollower::state() const {
         return s;
     }
     s.scoreBpm = sc->bpmAt(s.pos);
+    if (st.mode == FollowMode::Free && st.fixedBpm > 0) {
+        const int mi = std::max(0, sc->measureAt(s.pos));
+        s.tempoRatio = st.fixedBpm * sc->measures[static_cast<size_t>(mi)].beatUnit() / s.scoreBpm;
+    }
     s.bpm = s.scoreBpm * s.tempoRatio;
     s.pos += extra * s.bpm / 60.0;
     s.pos = std::clamp(s.pos, 0.0, sc->length());
@@ -1090,13 +1159,23 @@ unsigned ScoreFollower::processNow() {
     {
         std::lock_guard lk(d.mutex);
         if (d.rebuild || d.active != d.score) {
+            const bool newScore = d.active != d.score;
             d.active = d.score;
             d.partMask = d.settings.partMask;
+            d.tolerance = d.settings.toleranceSemi;
             d.rebuild = false;
             d.buildCells();
-            d.concentrate(0);
-            d.status = d.active ? FollowStatus::Waiting : FollowStatus::NoScore;
-            d.ratio = 1.0;
+            if (newScore || !d.active) {
+                d.concentrate(0);
+                d.status = d.active ? FollowStatus::Waiting : FollowStatus::NoScore;
+                d.ratio = 1.0;
+            } else {
+                // Stesso spartito, altre parti o tolleranza: si resta dove si è.
+                const double keep = d.pos;
+                const auto st = d.status;
+                d.concentrate(keep);
+                d.status = st;
+            }
         }
     }
     unsigned steps = 0;
