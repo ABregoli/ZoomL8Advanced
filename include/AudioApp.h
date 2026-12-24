@@ -1567,7 +1567,7 @@ bool loadScore(const std::filesystem::path& file, Score& out, std::string& error
 // Da dove arriva la posizione:
 //  Audio = ascolto dei musicisti (rallenta con loro, si ferma quando si fermano);
 //  Base  = posizione della base musicale (BACKING TRACK);
-//  Libero = va da solo al tempo dello spartito (prove, verifica del display).
+//  Free  = tempo fisso: non ascolta, va ai BPM impostati (o al tempo scritto).
 enum class FollowMode : uint8_t { Audio, Backing, Free };
 enum class FollowStatus : uint8_t { NoScore, Waiting, Following, Stopped, Lost, Ended };
 const char* followStatusName(FollowStatus s);
@@ -1582,7 +1582,15 @@ struct FollowSettings {
     float gateDb = -48.0f;         // sotto questo livello i musicisti "tacciono"
     float stopSec = 0.6f;          // silenzio dove lo spartito ha note -> fermo
     double backingOffsetSec = 0;   // Base: secondo della base dove inizia la battuta 1
-    float freeTempo = 1.0f;        // Libero: rapporto sul tempo dello spartito
+    float freeTempo = 1.0f;        // Tempo fisso con fixedBpm 0: rapporto sul tempo dello spartito
+    // Ascolto: quanto una nota suonata può essere lontana da quella scritta
+    // (semitoni, 0..3) e contare ancora come "quella nota". Lo scopo è far
+    // andare avanti il direttore, non controllare l'intonazione: più è alta,
+    // più conta il tempo e meno le singole note (stonature, note sbagliate).
+    float toleranceSemi = 1.0f;
+    // Tempo fisso (ascolto spento): movimenti al minuto del direttore
+    // (20..400); 0 = tempo scritto nello spartito per freeTempo.
+    float fixedBpm = 0.0f;
 };
 
 struct FollowState {

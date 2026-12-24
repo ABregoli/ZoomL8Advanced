@@ -314,10 +314,19 @@ tempo attuale, più la prossima indicazione (lettera, dinamica, *rit.*).
      mentre taci: **Silenzio dB** va fra i due valori (es. -48).
      **Fermo dopo** = quanto silenzio, dove lo spartito ha note, vuol dire
      "si sono fermati" (0,6 s).
+     **Tolleranza** (semitoni, 0-3, predefinita 1): quanto una nota suonata
+     può essere lontana da quella scritta e contare ancora. Il direttore
+     serve a far andare avanti, non a controllare l'intonazione: con una
+     tolleranza alta conta di più il tempo e meno le singole note, quindi
+     stonature e note sbagliate non lo fermano. Abbassala solo se il
+     direttore "salta" fra passaggi simili.
    - *Base (BACKING TRACK)*: segue la base che sta suonando; **Base:
      inizio** = secondo della base in cui cade la battuta 1.
-   - *Libero*: va da solo al tempo scritto (**Libero %**): per provare il
-     display senza suonare.
+   - *Tempo fisso (non ascolta)*: l'ascolto è spento e il direttore va ai
+     **BPM fissi** impostati (movimenti al minuto, come li mostra il
+     direttore: in 6/8 il movimento è la semiminima puntata), senza seguire
+     il suonato. **BPM fissi** = 0 usa il tempo scritto nello spartito.
+     Serve anche per provare il display senza suonare.
 4. **AVVIA**: in Ascolto aspetta il primo suono e parte con i musicisti.
    **Dall'inizio**, **Battuta** + **Vai**, o un clic sul rullo in basso
    fanno ripartire da un punto (es. una prova dalla lettera B).

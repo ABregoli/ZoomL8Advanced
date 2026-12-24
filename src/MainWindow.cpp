@@ -6198,7 +6198,7 @@ std::string MainWindow::remoteStateJson() const {
 // SPARTITO: spartito che segue l'esecuzione e direttore per i musicisti
 // ---------------------------------------------------------------------------
 namespace {
-const char* const kFollowModes[] = {"Ascolto dei musicisti", "Base (BACKING TRACK)", "Libero (tempo scritto)"};
+const char* const kFollowModes[] = {"Ascolto dei musicisti", "Base (BACKING TRACK)", "Tempo fisso (non ascolta)"};
 
 Fl_Value_Input* scoreNumber(int x, int y, int w, const char* label, double lo, double hi, double step, const char* tip) {
     auto* v = new Fl_Value_Input(x, y, w, 28, label);
@@ -6256,7 +6256,7 @@ Fl_Group* MainWindow::buildScore(int x, int y, int w, int h) {
     scMode_ = new Fl_Choice(fx, yy, fw, 28, "Segue");
     for (const char* m : kFollowModes) scMode_->add(m);
     scMode_->tooltip("Ascolto: rallenta e si ferma con i musicisti. Base: segue la base musicale. "
-                     "Libero: va da solo al tempo scritto (prove del display)");
+                     "Tempo fisso: ascolto spento, il direttore va ai BPM impostati (0 = tempo scritto)");
     scMode_->callback(cb, this);
     yy += 32;
     scInput_ = new Fl_Choice(fx, yy, fw, 28, "Ascolta");
@@ -6273,12 +6273,18 @@ Fl_Group* MainWindow::buildScore(int x, int y, int w, int h) {
     scStop_ = scoreNumber(fx, yy, 70, "Fermo dopo s", 0.2, 5, 0.1,
                           "Silenzio dove lo spartito ha note per questo tempo = i musicisti si sono fermati");
     scStop_->callback(cb, this);
-    scTempo_ = scoreNumber(fx + fw - 70, yy, 70, "Libero %", 25, 300, 1, "Libero: tempo in percentuale di quello scritto");
-    scTempo_->callback(cb, this);
+    scTol_ = scoreNumber(fx + fw - 70, yy, 70, "Tolleranza", 0, 3, 0.5,
+                         "Semitoni di differenza fra la nota suonata e quella scritta che contano ancora come giusti "
+                         "(0..3). Serve a far andare avanti il direttore, non a controllare l'intonazione: "
+                         "più alta = conta di più il tempo e meno le singole note");
+    scTol_->callback(cb, this);
     yy += 32;
     scOffset_ = scoreNumber(fx, yy, 70, "Base: inizio", 0, 600, 0.01,
                             "Base: secondo della base in cui cade il primo movimento della battuta 1");
     scOffset_->callback(cb, this);
+    scTempo_ = scoreNumber(fx + fw - 70, yy, 70, "BPM fissi", 0, 400, 1,
+                           "Tempo fisso: movimenti al minuto del direttore (20..400). 0 = tempo scritto nello spartito");
+    scTempo_->callback(cb, this);
     yy += 38;
 
     sectionTitle(lx, yy, lw, "COMANDI");
@@ -6364,11 +6370,13 @@ void MainWindow::refreshScorePanel() {
     scGate_->value(f.gateDb);
     scStop_->value(f.stopSec);
     scOffset_->value(f.backingOffsetSec);
-    scTempo_->value(std::round(f.freeTempo * 100.0));
+    scTempo_->value(std::round(f.fixedBpm));
+    scTol_->value(f.toleranceSemi);
     const bool audio = f.mode == FollowMode::Audio;
     audio ? scInput_->activate() : scInput_->deactivate();
     audio ? scGate_->activate() : scGate_->deactivate();
     audio ? scStop_->activate() : scStop_->deactivate();
+    audio ? scTol_->activate() : scTol_->deactivate();
     f.mode == FollowMode::Backing ? scOffset_->activate() : scOffset_->deactivate();
     f.mode == FollowMode::Free ? scTempo_->activate() : scTempo_->deactivate();
     if (score_) {
@@ -6405,7 +6413,10 @@ void MainWindow::readScoreControls() {
     f.gateDb = static_cast<float>(std::clamp(scGate_->value(), -90.0, -10.0));
     f.stopSec = static_cast<float>(std::clamp(scStop_->value(), 0.2, 5.0));
     f.backingOffsetSec = std::clamp(scOffset_->value(), 0.0, 600.0);
-    f.freeTempo = static_cast<float>(std::clamp(scTempo_->value(), 25.0, 300.0) / 100.0);
+    const double bpm = scTempo_->value();
+    f.fixedBpm = bpm < 1 ? 0.0f : static_cast<float>(std::clamp(bpm, 20.0, 400.0));
+    f.freeTempo = 1.0f;  // 0 BPM = esattamente il tempo scritto
+    f.toleranceSemi = static_cast<float>(std::clamp(std::round(scTol_->value() * 2.0) / 2.0, 0.0, 3.0));
     engine_.follower().setSettings(f);
     refreshScorePanel();
     saveScoreSetup();
