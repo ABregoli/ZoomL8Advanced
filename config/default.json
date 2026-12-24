@@ -4,6 +4,7 @@
   "audio": {
     "api": "auto",
     "inputDevice": "",
+    "mixerModel": "auto",
     "outputDevice": "",
     "sampleRate": 48000,
     "bufferFrames": 256,

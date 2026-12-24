@@ -30,6 +30,9 @@
 #ifndef ZL8_GIT_REPOSITORY  // zl8_gitinfo.h di una versione precedente
 #define ZL8_GIT_REPOSITORY ""
 #endif
+#ifndef ZL8_PACKAGED  // 1 = programma del pacchetto installabile (opzione CMake ZL8_PACKAGE)
+#define ZL8_PACKAGED 0
+#endif
 #ifndef ZL8_SOURCE_DIR
 #define ZL8_SOURCE_DIR ""
 #endif
@@ -72,6 +75,10 @@
 namespace zl8::gui {
 
 namespace {
+constexpr bool kPackaged = ZL8_PACKAGED != 0;
+}
+
+namespace {
 
 constexpr int kHeaderH = 48;
 constexpr int kStatusH = 26;
@@ -93,7 +100,7 @@ constexpr ScreenInfo kScreens[] = {
     {"BACKING TRACK", 8, "Base stereo, multitraccia sincronizzata, loop e click."},
     {"SPARTITO", 14, "Spartito MusicXML che segue i musicisti: battuta, movimento e gesto del direttore."},
     {"RECORDING", 7, "Registrazione multitraccia WAV sincronizzata, con sessioni."},
-    {"SCHEDA SD", 16, "Progetti registrati dallo L-8 sulla scheda SD: tracce, copia sul PC, ascolto nelle basi."},
+    {"SCHEDA SD", 16, "Progetti registrati dal mixer sulla scheda SD: tracce, copia sul PC, ascolto nelle basi."},
     {"SONG PROFILES", 9, "Profili per brano: salvataggio e richiamo di tutte le impostazioni."},
     {"SCENES", 9, "Scene all'interno di ogni brano (intro, strofa, ritornello...)."},
     {"SETLIST", 9, "Scalette, navigazione NEXT/PREVIOUS e precaricamento."},
@@ -400,6 +407,7 @@ MainWindow::~MainWindow() {
     if (updThread_.joinable()) updThread_.join();  // verifica o git pull in corso
     setShutdownStage("finestra: salvataggio profilo e stato");
     delete lostWin_;
+    delete modelWin_;
     delete ssWin_;
     ssWin_ = nullptr;
     // Profilo modificato: salvato in chiusura se l'autosalvataggio è attivo.
@@ -627,7 +635,7 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     // Colonna sinistra disegnata in FLUID (ui/ZoomL8Panels.fl): qui solo
     // elenchi, valori e callback.
     // Creato già all'altezza finale (un resize successivo scalerebbe i controlli).
-    const int panelH = std::max(714, h - 20);
+    const int panelH = std::max(750, h - 20);
     // Su schermi bassi la colonna non ci sta: scorre in verticale invece di
     // finire sotto la barra di stato.
     // Sempre presente (anche quando non serve): stessa struttura a ogni misura.
@@ -637,6 +645,7 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     auto* ui = new SettingsPanelUI(lx, y, lw, panelH);  // si aggiunge da solo a g (o allo scroll)
     api_ = ui->api;
     inDev_ = ui->inDev;
+    model_ = ui->model;
     outDev_ = ui->outDev;
     rate_ = ui->rate;
     buffer_ = ui->buffer;
@@ -651,6 +660,7 @@ Fl_Group* MainWindow::buildSettings(int x, int y, int w, int h) {
     engineInfo_->size(lw, y + panelH - engineInfo_->y());
     ui->init_sizes();
     leftScroll->end();
+    ui->models->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->showModelList(); }, this);
     for (unsigned r : kRates) rate_->add((std::to_string(r) + " Hz").c_str());
     for (unsigned b : kBuffers) buffer_->add(std::to_string(b).c_str());
     api_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->refreshDevices(); }, this);
@@ -865,18 +875,23 @@ void MainWindow::selectMasterView() {
 
 void MainWindow::refreshMixerNote() {
     const auto& ms = mixer_.master();
-    if (!meterL8_) {
+    if (!meterMixer_ || !meterMixer_->layout) {
         mixerNoteText_ = "Il Master del software esce sulle uscite scelte a destra.";
     } else if (ms.outLeft < 0 && ms.outRight < 0) {
-        mixerNoteText_ = "Zoom L-8: Master senza uscite (USB 1-4 libere per i ritorni): finisce solo nella registrazione (MIX L/R).";
+        mixerNoteText_ = std::string(meterMixer_->name) +
+                         ": Master senza uscite (USB 1-4 libere per i ritorni): finisce solo nella registrazione (MIX L/R).";
     } else {
-        // Uscite USB 1-2 -> canale 7, USB 3-4 -> canale 8 dello L-8.
-        const auto ch = [](int o) { return o < 0 ? 0 : o < 2 ? 7 : o < 4 ? 8 : 0; };
-        const int a = ch(ms.outLeft), b = ch(ms.outRight);
-        std::string where = a && b && a != b ? "nei canali 7 e 8" : "nel canale " + std::to_string(a ? a : b);
-        mixerNoteText_ = (a || b) ? "Zoom L-8: il Master esce su USB e rientra " + where +
-                                        ". MASTER L/R partono in MUTE per evitare un anello audio."
-                                  : "Zoom L-8: MASTER L/R partono in MUTE per evitare un anello audio.";
+        // Ogni coppia di uscite USB rientra in un canale del mixer (L-8: 1-2 -> CH7, 3-4 -> CH8).
+        const auto ch = [&](int o) -> std::string {
+            if (o < 0 || o > 3) return {};
+            const auto& r = meterMixer_->layout->returns[static_cast<size_t>(o / 2)];
+            return r.firstInput < 0 ? std::string() : r.channel;
+        };
+        const std::string a = ch(ms.outLeft), b = ch(ms.outRight);
+        const std::string where = !a.empty() && !b.empty() && a != b ? a + " e " + b : a.empty() ? b : a;
+        mixerNoteText_ = std::string(meterMixer_->name) + ": " +
+                         (where.empty() ? std::string() : "il Master esce su USB e rientra in " + where + ". ") +
+                         "MASTER L/R partono in MUTE per evitare un anello audio.";
     }
     mixerNote_->label(mixerNoteText_.c_str());
     mixerNote_->redraw();
@@ -886,7 +901,7 @@ void MainWindow::rebuildMixerStrips() {
     // Nomi dei canali dal motore; il modello conserva le impostazioni esistenti.
     std::vector<std::string> names;
     for (unsigned c = 0; c < meterIn_; ++c) names.push_back(engine_.inputChannelName(c));
-    mixer_.setChannels(names, meterL8_);
+    mixer_.setChannels(names, meterMixer_);
     // Lo stato salvato si applica solo quando ci sono canali: con 0 ingressi
     // (dispositivo non ancora pronto) resta in attesa.
     if (!pendingMixerJson_.empty() && mixer_.size() > 0) {
@@ -1073,6 +1088,25 @@ void MainWindow::refreshDevices() {
         for (size_t i = 0; i < buffers_.size(); ++i)
             if (buffers_[i] == cfg_.audio.bufferFrames) buffer_->value(static_cast<int>(i));
         demo_->value(cfg_.audio.demoMode ? 1 : 0);
+        // Modelli con i canali conosciuti; gli altri si usano con "automatico" o "generico".
+        modelIds_ = {"auto"};
+        std::vector<std::string> modelNames = {"(automatico: dal nome del dispositivo)"};
+        for (const auto& p : mixerCatalog())
+            if (p.layout) {
+                modelIds_.emplace_back(p.id);
+                modelNames.push_back(std::string(p.name) + "  [" + std::to_string(p.inputs) + " in / " +
+                                     std::to_string(p.outputs) + " out]");
+            }
+        modelIds_.emplace_back(kGenericMixerId);
+        modelNames.push_back("Generico (In 1, In 2...)");
+        auto it = std::find(modelIds_.begin(), modelIds_.end(), cfg_.audio.mixerModel);
+        if (it == modelIds_.end()) {  // id valido ma senza canali conosciuti (scritto a mano nel file)
+            modelIds_.push_back(cfg_.audio.mixerModel);
+            const auto* p = findMixerProfile(cfg_.audio.mixerModel);
+            modelNames.push_back(p ? p->name : cfg_.audio.mixerModel);
+            it = modelIds_.end() - 1;
+        }
+        fillChoice(model_, modelNames, static_cast<int>(it - modelIds_.begin()));
     }
     const std::string apiSel = apiNames_[static_cast<size_t>(std::max(0, api_->value()))];
     const std::string api = apiSel == "auto" ? ZoomL8Device::resolveApi("auto") : apiSel;
@@ -1084,14 +1118,14 @@ void MainWindow::refreshDevices() {
     // così "Salva" non cancella la scelta.
     inNames_ = {""};
     outNames_ = {""};
-    std::vector<std::string> inLabels = {"(automatico: Zoom L-8 o predefinito)"};
+    std::vector<std::string> inLabels = {"(automatico: mixer riconosciuto o predefinito)"};
     std::vector<std::string> outLabels = {"(automatico: stesso dispositivo dell'ingresso)"};
     int inSel = 0, outSel = 0;
     for (const auto& d : devs) {
         if (d.inputs) {
             if (d.name == cfg_.audio.inputDevice) inSel = static_cast<int>(inNames_.size());
             inNames_.push_back(d.name);
-            inLabels.push_back(d.name + "  [" + std::to_string(d.inputs) + " in]");
+            inLabels.push_back(d.name + "  [" + std::to_string(d.inputs) + " in]" + (d.mixer ? std::string("  = ") + d.mixer->name : ""));
         }
         if (d.outputs) {
             if (d.name == cfg_.audio.outputDevice) outSel = static_cast<int>(outNames_.size());
@@ -1125,6 +1159,8 @@ void MainWindow::readSettingsControls() {
     if (buffer_->value() >= 0 && static_cast<size_t>(buffer_->value()) < buffers_.size())
         a.bufferFrames = buffers_[static_cast<size_t>(buffer_->value())];
     a.demoMode = demo_->value() != 0;
+    if (model_->value() >= 0 && static_cast<size_t>(model_->value()) < modelIds_.size())
+        a.mixerModel = modelIds_[static_cast<size_t>(model_->value())];
 }
 
 void MainWindow::startEngine() {
@@ -1137,10 +1173,22 @@ void MainWindow::startEngine() {
         setStatus("Motore audio non avviato: " + err);
     } else {
         const auto st = engine_.status();
-        if (st.zoomL8 && st.inputs < ZoomL8Device::kUsbInputs && st.api != "demo")
-            // Tipico di WASAPI su Windows: solo il Master stereo.
-            setStatus("Attenzione: con l'API " + st.api + " lo L-8 mostra solo " + std::to_string(st.inputs) +
-                      " ingressi. Per i 12 canali separati scegli l'API asio (driver Zoom).");
+        const auto* mx = st.mixer;
+        const auto* wanted = findMixerProfile(cfg_.audio.mixerModel);
+        if (mx && st.api != "demo" && mx->id == "zoom-stereo-mix")
+            setStatus("Il mixer manda solo il MASTER stereo: per i canali separati metti l'audio USB in Multi Track sul "
+                      "mixer e, su Windows, usa l'API asio (driver Zoom).");
+        else if (mx && st.inputs < mx->inputs && st.api != "demo")
+            // Tipico di WASAPI su Windows: solo due canali.
+            setStatus("Attenzione: con l'API " + st.api + " " + mx->name + " mostra solo " + std::to_string(st.inputs) +
+                      " ingressi. Per i " + std::to_string(mx->inputs) +
+                      " canali separati installa il driver del costruttore e, su Windows, scegli l'API asio.");
+        else if (wanted && wanted != mx && st.api != "demo")
+            setStatus(std::string("Modello scelto (") + wanted->name + ") diverso dal dispositivo collegato: uso " +
+                      (mx ? mx->name : "canali generici"));
+        else if (mx && mx->layout && !mx->layout->orderConfirmed)
+            setStatus(std::string("Motore audio avviato. ") + mx->name +
+                      ": controlla sui meter che ogni canale corrisponda (ordine non documentato da Zoom)");
         else
             setStatus("Motore audio avviato");
     }
@@ -1151,13 +1199,17 @@ void MainWindow::startEngine() {
 void MainWindow::syncChannelLists() {
     const unsigned nIn = engine_.inputChannels(), nOut = engine_.outputChannels();
     const auto st = engine_.status();
-    const bool l8 = st.zoomL8;
     // Anche un cambio di dispositivo con lo stesso numero di canali aggiorna i nomi.
     const std::string devKey = st.api + "|" + st.inputDevice + "|" + st.outputDevice;
-    if (nIn == meterIn_ && nOut == meterOut_ && l8 == meterL8_ && devKey == meterDevice_) return;
+    if (nIn == meterIn_ && nOut == meterOut_ && st.mixer == meterMixer_ && devKey == meterDevice_) return;
     meterIn_ = nIn;
     meterOut_ = nOut;
-    meterL8_ = l8;
+    const bool newModel = st.mixer != meterMixer_;
+    meterMixer_ = st.mixer;
+    if (monReturnBtn_) {
+        monReturnText_ = returnRoutingLabel(meterMixer_);
+        monReturnBtn_->label(monReturnText_.c_str());
+    }
     meterDevice_ = devKey;
     std::vector<std::string> in, out;
     for (unsigned c = 0; c < nIn; ++c) in.push_back(engine_.inputChannelName(c));
@@ -1166,7 +1218,7 @@ void MainWindow::syncChannelLists() {
     outMeters_->setChannels(out);
     {
         auto recNames = in;
-        recNames.push_back("MIX L");  // Master del software, non gli ingressi MASTER dello L-8
+        recNames.push_back("MIX L");  // Master del software, non gli ingressi MASTER del mixer
         recNames.push_back("MIX R");
         recMeterIn_ = nIn;
         recMeters_->setChannels(recNames);
@@ -1174,7 +1226,8 @@ void MainWindow::syncChannelLists() {
     // Le scelte precedenti restano (limitate ai canali del nuovo dispositivo).
     fillChoice(toneOut_, out, toneOut_->value());
     fillChoice(latOut_, out, latOut_->value());
-    fillChoice(latIn_, in, latIn_->value());
+    // Modello nuovo: la latenza si ascolta sul suo MASTER L.
+    fillChoice(latIn_, in, newModel && meterMixer_ && meterMixer_->layout ? static_cast<int>(meterMixer_->layout->masterLeft) : latIn_->value());
     if (toneBtn_->value()) toneBtn_->do_callback();
     // Anche con 0 ingressi: niente strisce di un dispositivo sparito.
     rebuildMixerStrips();
@@ -1308,13 +1361,14 @@ void MainWindow::onTimer() {
     }
 
     const auto st = engine_.status();
+    const std::string modelTag = st.mixer ? std::string("  [") + st.mixer->name + "]" : std::string();
     char buf[1024];
     std::snprintf(buf, sizeof buf,
                   "Stato        : %s\nAPI          : %s\nIngresso     : %s%s\nUscita       : %s\n"
                   "Canali       : %u in / %u out\nFormato      : %u Hz, buffer %u\n"
                   "Latenza drv  : %.2f ms\nCarico DSP   : %.1f %%\nOverflow/Underflow : %llu / %llu\n"
                   "Riconnessioni: %llu\nLimiter      : %.1f dB\n%s",
-                  engineStateName(st.state), st.api.c_str(), st.inputDevice.c_str(), st.zoomL8 ? "  [Zoom L-8]" : "",
+                  engineStateName(st.state), st.api.c_str(), st.inputDevice.c_str(), modelTag.c_str(),
                   st.outputDevice.c_str(), st.inputs, st.outputs, st.sampleRate, st.bufferFrames, st.streamLatencyMs,
                   st.dspLoad * 100.0f, static_cast<unsigned long long>(st.inputOverflows),
                   static_cast<unsigned long long>(st.outputUnderflows), static_cast<unsigned long long>(st.reconnections),
@@ -1598,11 +1652,12 @@ void MainWindow::buildMonitorPane(int x, int y, int w, int h) {
     monMono_->callback(flagCb, this);
     monMute_->callback(flagCb, this);
     yy += 36;
-    // Ritorno sui canali 7 e 8 dello L-8 (per usare MIX A/B/C come uscite).
-    auto* ret = new Fl_Button(px + 8, yy, pw - 16, 28, "RITORNO CH7 / CH8");
+    // Ritorno sui canali USB del mixer (L-8: 7 e 8), per usare i suoi mix come uscite.
+    monReturnText_ = returnRoutingLabel(meterMixer_);
+    auto* ret = monReturnBtn_ = new Fl_Button(px + 8, yy, pw - 16, 28, monReturnText_.c_str());
     ret->labelsize(12);
-    ret->tooltip("MONITOR 1 -> USB 1-2 (canale 7), MONITOR 2 -> USB 3-4 (canale 8).\n"
-                 "Sullo L-8 alzi CH7 o CH8 in MIX A, B o C e li abbassi nel MASTER.");
+    ret->tooltip("MONITOR 1 -> USB 1-2, MONITOR 2 -> USB 3-4: rientrano in due canali stereo del mixer\n"
+                 "(L-8: CH7 e CH8). Sul mixer li alzi nei mix monitor e li abbassi nel MASTER.");
     ret->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->applyReturnRouting(); }, this);
     yy += 34;
     monWarn_ = new Fl_Box(px + 6, yy, pw - 12, 48);
@@ -1681,31 +1736,70 @@ void MainWindow::buildMonitorPane(int x, int y, int w, int h) {
 }
 
 void MainWindow::applyReturnRouting() {
-    if (!meterL8_ || meterOut_ < 2) {
-        fl_alert("Il ritorno sui canali 7 e 8 richiede lo Zoom L-8 collegato\n"
-                 "(uscite USB 1-2 -> canale 7, USB 3-4 -> canale 8).");
+    if (!meterMixer_ || !meterMixer_->layout || meterMixer_->layout->returns[0].firstInput < 0 || meterOut_ < 2) {
+        fl_alert("Il ritorno richiede un mixer Zoom LiveTrak collegato, con i canali separati via USB\n"
+                 "(L-8: uscite USB 1-2 -> canale 7, USB 3-4 -> canale 8).\n\n"
+                 "Se il mixer è collegato ma non riconosciuto, scegli il modello in SETTINGS > Mixer.");
         return;
     }
-    if (fl_choice("Impostare il ritorno sui canali 7 e 8?\n\n"
-                  "- MONITOR 1 esce su USB 1-2 e torna nel canale 7.\n"
-                  "- MONITOR 2 esce su USB 3-4 e torna nel canale 8.\n"
-                  "- Da questi due monitor vengono tolti MASTER, CH7 e CH8 (anello audio);\n"
-                  "  se non mandavano ancora nessun ingresso, CH1-CH6 partono a -6 dB.\n"
-                  "- Il Master del software e gli altri monitor lasciano le uscite USB 1-4.\n\n"
-                  "Sullo L-8: alza CH7 o CH8 nei MIX A, B o C che vuoi usare come uscite,\n"
-                  "abbassa gli altri canali in quei mix e tieni giù CH7 e CH8 nel MASTER.\n"
-                  "Gli ingressi fisici 7 e 8 non sono disponibili in questa modalità.",
-                  "Annulla", "Imposta", nullptr) != 1)
-        return;
+    const auto& ret = meterMixer_->layout->returns;
+    const std::string a = ret[0].channel, b = ret[1].channel;
+    const std::string text = "Impostare il ritorno su " + a + " e " + b + "?\n\n" +
+        "- MONITOR 1 esce su USB 1-2 e torna in " + a + ".\n"
+        "- MONITOR 2 esce su USB 3-4 e torna in " + b + ".\n"
+        "- Da questi due monitor vengono tolti MASTER, " + a + " e " + b + " (anello audio);\n"
+        "  se non mandavano ancora nessun ingresso, gli altri canali partono a -6 dB.\n"
+        "- Il Master del software e gli altri monitor lasciano le uscite USB 1-4.\n\n"
+        "Sul mixer: scegli USB come ingresso di " + a + " e " + b + ", alzali nei mix monitor (L-8: MIX A, B o C)\n"
+        "che vuoi usare come uscite, abbassa gli altri canali in quei mix e tieni giù " + a + " e " + b + "\n"
+        "nel MASTER. I loro ingressi fisici non sono disponibili in questa modalità.";
+    if (fl_choice("%s", "Annulla", "Imposta", nullptr, text.c_str()) != 1) return;
     const unsigned n = mixer_.applyReturnRouting(meterOut_);
     if (n == 0) return;
     rebuildMixerStrips();     // menu delle uscite del Master
     publishMixer();
     rebuildMonitorStrips();
     publishMonitors();
-    setStatus(n == 2 ? "Ritorno impostato: MONITOR 1 -> CH7 (USB 1-2), MONITOR 2 -> CH8 (USB 3-4). "
-                       "Sullo L-8 alza CH7/CH8 nei MIX A/B/C e abbassali nel MASTER."
-                     : "Ritorno impostato solo su CH7 (USB 1-2): il dispositivo offre 2 uscite.");
+    setStatus(n == 2 ? "Ritorno impostato: MONITOR 1 -> " + a + " (USB 1-2), MONITOR 2 -> " + b +
+                           " (USB 3-4). Sul mixer alzali nei mix monitor e abbassali nel MASTER."
+                     : "Ritorno impostato solo su " + a + " (USB 1-2): il dispositivo offre 2 uscite.");
+}
+
+// Elenco dei mixer e delle interfacce conosciute (pulsante "Modelli..." in SETTINGS).
+void MainWindow::showModelList() {
+    if (!modelWin_) {
+        auto* current = Fl_Group::current();
+        Fl_Group::current(nullptr);
+        modelWin_ = new Fl_Double_Window(1040, 560, "Modelli conosciuti");
+        auto* info = new Fl_Box(16, 10, 1008, 56,
+                                "Il programma funziona con qualsiasi interfaccia audio. Con i mixer Zoom LiveTrak conosce anche "
+                                "i nomi dei canali, il ritorno USB e la protezione dagli anelli; con gli altri i canali si "
+                                "chiamano In 1, In 2... (si possono rinominare in STAGE).");
+        info->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_WRAP);
+        info->labelsize(13);
+        auto* list = new Fl_Hold_Browser(16, 74, 1008, 430);
+        static const int widths[] = {330, 110, 130, 0};
+        list->column_widths(widths);
+        list->column_char('\t');
+        list->textsize(13);
+        bool first = true;
+        DeviceKind kind{};
+        for (const auto& p : mixerCatalog()) {
+            if (first || p.kind != kind) list->add((std::string("@b@C95") + deviceKindName(p.kind)).c_str());
+            first = false;
+            kind = p.kind;
+            const std::string ch = p.inputs ? std::to_string(p.inputs) + " in / " + std::to_string(p.outputs) + " out"
+                                            : std::string("da verificare");
+            list->add((std::string("@.   ") + p.name + "\t@." + ch + "\t@." + p.rates + "\t@." + p.note).c_str());
+        }
+        auto* close = new Fl_Button(924, 514, 100, 32, "Chiudi");
+        close->callback([](Fl_Widget*, void* d) { static_cast<Fl_Window*>(d)->hide(); }, modelWin_);
+        modelWin_->resizable(list);
+        modelWin_->end();
+        Fl_Group::current(current);
+    }
+    modelWin_->position(x_root() + (w() - modelWin_->w()) / 2, y_root() + (h() - modelWin_->h()) / 2);
+    modelWin_->show();
 }
 
 void MainWindow::selectMonitor(unsigned bus) {
@@ -2244,7 +2338,7 @@ void MainWindow::updateAntiLarsen() {
     if (eqChanged) publishMonitors();
 
     // 3. Larsen sugli ingressi che non arrivano a nessuna uscita del programma:
-    // il fischio passa solo dallo L-8 (MASTER, MIX A/B/C) e un notch qui non
+    // il fischio passa solo dal mixer (MASTER, mix monitor) e un notch qui non
     // cambierebbe nulla. Lo si dice chiaramente invece di tacere.
     if (inputsChanged) {
         fbOutside_.clear();
@@ -2267,13 +2361,13 @@ void MainWindow::updateAntiLarsen() {
             const std::string name = engine_.inputChannelName(o.channel);
             if (isMaster(o.channel))
                 std::snprintf(t, sizeof t,
-                              "Larsen sul %s a %.0f Hz: esce dallo L-8 senza passare dal PC, i filtri non possono "
-                              "agire. Abbassa sullo L-8 il canale del microfono o il MASTER.", name.c_str(), o.hz);
+                              "Larsen sul %s a %.0f Hz: esce dal mixer senza passare dal PC, i filtri non possono "
+                              "agire. Abbassa sul mixer il canale del microfono o il MASTER.", name.c_str(), o.hz);
             else
                 std::snprintf(t, sizeof t,
-                              "Larsen su %s a %.0f Hz: arriva alla cassa dallo L-8 senza passare dal PC, i filtri non "
-                              "possono agire. Abbassa gain/fader di %s sullo L-8 o usa RITORNO CH7/CH8.",
-                              name.c_str(), o.hz, name.c_str());
+                              "Larsen su %s a %.0f Hz: arriva alla cassa dal mixer senza passare dal PC, i filtri non "
+                              "possono agire. Abbassa gain/fader di %s sul mixer o usa %s.",
+                              name.c_str(), o.hz, name.c_str(), returnRoutingLabel(meterMixer_).c_str());
             setStatus(t);
             break;
         }
@@ -2310,14 +2404,14 @@ void MainWindow::refreshSuspectButtons() {
                       fbOutside_[0].hz);
         info = t;
         tip = "Il Larsen c'è sull'ingresso, ma quel canale non arriva a nessuna uscita del programma:\n"
-              "arriva alla cassa direttamente dallo L-8 (MASTER o MIX A/B/C), dove i filtri del PC non agiscono.\n"
-              "Abbassa gain o fader del canale sullo L-8, oppure fai passare la cassa dal programma\n"
-              "(MONITOR 1/2 con RITORNO CH7/CH8 e i canali tolti dal MASTER sullo L-8).";
+              "arriva alla cassa direttamente dal mixer (MASTER o mix monitor), dove i filtri del PC non agiscono.\n"
+              "Abbassa gain o fader del canale sul mixer, oppure fai passare la cassa dal programma\n"
+              "(MONITOR 1/2 con il pulsante " + returnRoutingLabel(meterMixer_) + " e i canali tolti dal MASTER sul mixer).";
         warn = true;
     } else if (noOutput) {
         info = "Senza uscita: EQ inattivo";
         tip = "Questa uscita non è assegnata a nessuna uscita USB: i filtri e i notch non cambiano il suono.\n"
-              "Assegna l'uscita in MIXER > MONITOR o usa RITORNO CH7/CH8.";
+              "Assegna l'uscita in MIXER > MONITOR o usa " + returnRoutingLabel(meterMixer_) + ".";
         warn = true;
     } else {
         info = "Nessuna frequenza sospetta";
@@ -2800,7 +2894,7 @@ void MainWindow::refreshFxPanel() {
         fxChannel_->value(0);
     } else {
         if (fxSel_ == kNoFxSel) {
-            // Primo ingresso con effetti; altrimenti il primo strumento (non i MASTER L/R dello L-8).
+            // Primo ingresso con effetti; altrimenti il primo strumento (non i MASTER L/R del mixer).
             fxSel_ = 0;
             for (size_t i = n; i-- > 0;)
                 if (mixer_.channel(i).name.rfind("MASTER", 0) != 0) fxSel_ = static_cast<unsigned>(i);
@@ -4989,10 +5083,12 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
     updCheck_ = new Fl_Button(x, y + 54, ubw, 32, "Verifica ora");
     updCheck_->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->startUpdateCheck(false); }, this);
     updPull_ = new Fl_Button(x + ubw + 6, y + 54, ubw, 32, "Aggiorna");
-    updPull_->tooltip("Scarica i nuovi sorgenti (git pull), ricompila il programma e propone il riavvio");
+    updPull_->tooltip(kPackaged ? "Apre la pagina di GitHub da cui scaricare il nuovo installer"
+                                : "Scarica i nuovi sorgenti (git pull), ricompila il programma e propone il riavvio");
     updPull_->callback([](Fl_Widget*, void* d) {
         auto* s = static_cast<MainWindow*>(d);
-        if (s->updBuilt_) s->offerRestart();
+        if (kPackaged) s->openWebPage("https://github.com/" + s->updRepo() + "/releases");
+        else if (s->updBuilt_) s->offerRestart();
         else s->startInstall(false);
     }, this);
     updOpen_ = new Fl_Button(x + 2 * (ubw + 6), y + 54, w - 2 * (ubw + 6), 32, "Apri GitHub");
@@ -5000,8 +5096,7 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
         auto* s = static_cast<MainWindow*>(d);
         const std::string url = s->updHaveInfo_ && !s->updInfo_.pageUrl.empty() ? s->updInfo_.pageUrl
                                                                                 : "https://github.com/" + s->updRepo();
-        char msg[256] = "";
-        if (!fl_open_uri(url.c_str(), msg, sizeof msg)) s->setStatus("Impossibile aprire il browser: " + std::string(msg));
+        s->openWebPage(url);
     }, this);
     updAuto_ = new Fl_Check_Button(x, y + 92, std::min(190, w / 2), 26, "Controlla all'avvio");
     updAuto_->value(cfg_.updates.checkAtStartup);
@@ -5022,12 +5117,23 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
         std::string err;
         if (!saveConfig(s->paths_.userConfig, s->cfg_, err)) s->setStatus("Impostazione non salvata: " + err);
     }, this);
+    if (kPackaged) updAutoInstall_->hide();  // senza sorgenti non si può ricompilare
     updResult_ = new Fl_Box(x, y + 122, w, std::max(40, h - 122));
     updResult_->box(FL_FLAT_BOX);
     updResult_->color(fl_rgb_color(30, 31, 34));
     updResult_->labelsize(13);
     updResult_->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
     refreshUpdatePanel();
+}
+
+void MainWindow::openWebPage(const std::string& url) {
+    // L'indirizzo può arrivare da una risposta di rete: si aprono solo pagine di GitHub.
+    if (url.rfind("https://github.com/", 0) != 0) {
+        setStatus("Indirizzo non valido: pagina non aperta");
+        return;
+    }
+    char msg[256] = "";
+    if (!fl_open_uri(url.c_str(), msg, sizeof msg)) setStatus("Impossibile aprire il browser: " + std::string(msg));
 }
 
 void MainWindow::startUpdateCheck(bool quiet) {
@@ -5190,7 +5296,8 @@ void MainWindow::refreshUpdatePanel() {
             for (size_t i = 0; i < u.commits.size() && i < 8; ++i) t += "\n- " + u.commits[i];
             if (u.commits.size() > 8) t += "\n  (e altre " + std::to_string(u.commits.size() - 8) + ")";
         }
-        if (u.available) t += "\n\n\"Aggiorna\" scarica i sorgenti, ricompila e propone il riavvio.";
+        if (u.available) t += kPackaged ? "\n\n\"Scarica\" apre la pagina con gli installer pubblicati."
+                                         : "\n\n\"Aggiorna\" scarica i sorgenti, ricompila e propone il riavvio.";
     } else {
         t = "Confronta la versione compilata con GitHub (serve Internet e curl,\n"
             "incluso in Windows 10/11).";
@@ -5202,8 +5309,8 @@ void MainWindow::refreshUpdatePanel() {
     else updCheck_->activate();
     // "Aggiorna" anche senza verifica: un git pull senza novità ricompila comunque
     // (sorgenti scaricati in precedenza ma non compilati).
-    updPull_->label(updBuilt_ ? "Riavvia" : "Aggiorna");
-    if (!busy && !build_.sourceDir.empty()) updPull_->activate();
+    updPull_->label(kPackaged ? "Scarica" : updBuilt_ ? "Riavvia" : "Aggiorna");
+    if (!busy && (kPackaged ? !updRepo().empty() : !build_.sourceDir.empty())) updPull_->activate();
     else updPull_->deactivate();
     if (auto* p = updResult_->parent()) p->redraw();
 }
@@ -5257,8 +5364,8 @@ void MainWindow::updateDevicePopup() {
             stopRecording("dispositivo audio perso");
             extra = "\n\nLa registrazione è stata fermata: i file registrati fin qui sono salvi.";
         }
-        const std::string dev = st.zoomL8 ? std::string("Lo Zoom L-8") : "Il dispositivo audio";
-        showDevicePopup(st.zoomL8 ? "ZOOM L-8 SCOLLEGATO" : "DISPOSITIVO AUDIO SCOLLEGATO",
+        const std::string dev = st.mixer ? std::string(st.mixer->name) : std::string("Il dispositivo audio");
+        showDevicePopup(st.mixer && st.mixer->kind == DeviceKind::LiveTrak ? "MIXER ZOOM SCOLLEGATO" : "DISPOSITIVO AUDIO SCOLLEGATO",
                         dev + " è stato spento o il cavo USB è stato staccato: l'audio del programma è fermo.\n\n"
                               "Riaccendi o ricollega il mixer: il programma si ricollega da solo (un tentativo ogni 2 "
                               "secondi), con le stesse impostazioni." + extra,
@@ -5268,7 +5375,7 @@ void MainWindow::updateDevicePopup() {
     }
     if (lostWaiting_ && st.state == EngineState::Running) {
         lostWaiting_ = false;
-        showDevicePopup(st.zoomL8 ? "ZOOM L-8 DI NUOVO COLLEGATO" : "DISPOSITIVO DI NUOVO COLLEGATO",
+        showDevicePopup(st.mixer && st.mixer->kind == DeviceKind::LiveTrak ? "MIXER ZOOM DI NUOVO COLLEGATO" : "DISPOSITIVO DI NUOVO COLLEGATO",
                         std::string("L'audio è ripartito. Mixer, monitor e basi sono quelli di prima.") +
                             (lostRecStopped_ ? "\nLa registrazione era stata fermata: avviane una nuova da RECORDING." : ""),
                         fl_rgb_color(90, 210, 110));
@@ -5351,7 +5458,7 @@ void MainWindow::recoverInterruptedSessions() {
         {
             std::ifstream in(dir / "InfoSessione.json", std::ios::binary);
             const auto j = nlohmann::json::parse(in, nullptr, false);
-            if (j.is_object()) rate = j.value("sampleRate", 0u);
+            if (j.is_object() && j.contains("sampleRate") && j["sampleRate"].is_number_unsigned()) rate = j["sampleRate"].get<unsigned>();
         }
         if (recoverSession(dir, frames, err)) {
             report += "\n- " + dir.filename().string() + "  (" + hms(rate ? static_cast<double>(frames) / rate : 0.0) + ")";
@@ -5753,7 +5860,9 @@ Fl_Group* MainWindow::buildRemote(int x, int y, int w, int h) {
     remPort_->value(std::to_string(cfg_.remote.port).c_str());
     remPort_->tooltip("1024..65535 (8080 di solito va bene)");
     remPin_ = new Fl_Input(lx + 400, yy, 120, 28, "Codice PIN");
-    remPin_->value(cfg_.remote.pin.c_str());
+    // Chi non ha mai usato il controllo da telefono parte con un codice casuale;
+    // chi vuole il server aperto può svuotare il campo.
+    remPin_->value(cfg_.remote.pin.empty() && !cfg_.remote.enabled ? randomRemotePin().c_str() : cfg_.remote.pin.c_str());
     remPin_->tooltip("Da 4 a 8 cifre, chiesto dal telefono al primo accesso. Vuoto = nessun codice (sconsigliato)");
     yy += 42;
     remStart_ = new Fl_Button(lx + 150, yy, 130, 32, "Avvia");
@@ -5862,7 +5971,12 @@ void MainWindow::readRemoteControls() {
 }
 
 void MainWindow::startRemote() {
+    const std::string oldPin = cfg_.remote.pin;
     readRemoteControls();
+    if (remError_.empty() && cfg_.remote.pin != oldPin) {  // lo stesso codice anche al prossimo avvio
+        std::string err;
+        if (!saveConfig(paths_.userConfig, cfg_, err)) setStatus("PIN non salvato: " + err);
+    }
     if (remError_.empty()) {
         std::string err;
         if (!remote_.start("0.0.0.0", cfg_.remote.port, cfg_.remote.pin, err)) remError_ = "Server non avviato: " + err;
@@ -6076,7 +6190,8 @@ std::string MainWindow::remoteStateJson() const {
                       {"player", trim(lt[3])},
                       {"rec", recording_ ? trim(lt[5]) : std::string()},
                       {"playing", playing}}}};
-    return j.dump();
+    // Un nome non in UTF-8 (es. file copiato da un altro sistema) non deve fermare il programma.
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 // ---------------------------------------------------------------------------
@@ -6433,7 +6548,7 @@ std::string MainWindow::scoreStateJson(const FollowState& s) const {
                     {"next", s.nextMark},
                     {"nextBeats", std::ceil(s.nextMarkBeats)},
                     {"pos", r3(s.pos)}};
-    return j.dump();
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 
@@ -6509,7 +6624,7 @@ Fl_Group* MainWindow::buildTuner(int x, int y, int w, int h) {
                             "Suona una nota alla volta, lasciandola suonare. La lancetta al centro e la nota in verde "
                             "= intonato; a sinistra la nota è calante (tendi la corda), a destra crescente (allentala). "
                             "L'accordatore ascolta solo mentre questa schermata è aperta e non cambia il suono: "
-                            "se il pubblico non deve sentire l'accordatura abbassa il fader dello strumento sullo L-8.");
+                            "se il pubblico non deve sentire l'accordatura abbassa il fader dello strumento sul mixer.");
     help->labelsize(12);
     help->labelcolor(fl_rgb_color(160, 160, 160));
     help->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
@@ -6612,7 +6727,7 @@ Fl_Group* MainWindow::buildSdCard(int x, int y, int w, int h) {
     int yy = y + 12;
 
     sdSource_ = new Fl_Choice(lx + 70, yy, std::clamp(w * 36 / 100, 300, 560), 28, "Sorgente");
-    sdSource_->tooltip("La scheda SD dello L-8 (trovata da sola quando il PC la vede), le copie già fatte sul PC "
+    sdSource_->tooltip("La scheda SD del mixer (trovata da sola quando il PC la vede), le copie già fatte sul PC "
                        "o una cartella scelta da te");
     sdSource_->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
@@ -6636,9 +6751,9 @@ Fl_Group* MainWindow::buildSdCard(int x, int y, int w, int h) {
     pick->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
         Fl_Native_File_Chooser fc;
-        fc.title("Cartella della scheda SD o di un progetto dello L-8");
+        fc.title("Cartella della scheda SD o di un progetto del mixer");
         fc.type(Fl_Native_File_Chooser::BROWSE_DIRECTORY);
-        if (!self->sdRoot_.empty()) fc.directory(self->sdRoot_.string().c_str());
+        if (!self->sdRoot_.empty()) fc.directory(pathText(self->sdRoot_).c_str());
         if (fc.show() != 0 || !fc.filename() || !*fc.filename()) return;
         self->sdCustom_ = fc.filename();
         self->refreshSdSources();
@@ -6746,13 +6861,13 @@ void MainWindow::refreshSdSources() {
     sdSource_->clear();
     for (const auto& c : sdCards_) {
         sdSourcePaths_.push_back(c);
-        sdSource_->add(menuText("Scheda L-8  (" + c.string() + ")").c_str());
+        sdSource_->add(menuText("Scheda del mixer  (" + pathText(c) + ")").c_str());
     }
     sdSourcePaths_.push_back(sdCopiesRoot());
-    sdSource_->add(menuText("Copie sul PC  (" + sdCopiesRoot().string() + ")").c_str());
+    sdSource_->add(menuText("Copie sul PC  (" + pathText(sdCopiesRoot()) + ")").c_str());
     if (!sdCustom_.empty() && std::find(sdSourcePaths_.begin(), sdSourcePaths_.end(), sdCustom_) == sdSourcePaths_.end()) {
         sdSourcePaths_.push_back(sdCustom_);
-        sdSource_->add(menuText("Cartella: " + sdCustom_.string()).c_str());
+        sdSource_->add(menuText("Cartella: " + pathText(sdCustom_)).c_str());
     }
     const auto it = std::find(sdSourcePaths_.begin(), sdSourcePaths_.end(), sdRoot_);
     sdSource_->value(it != sdSourcePaths_.end() ? static_cast<int>(it - sdSourcePaths_.begin()) : -1);
@@ -6784,7 +6899,7 @@ void MainWindow::refreshSdProjects() {
     if (!std::filesystem::is_directory(c.root, ec))
         sdInfoText_ = c.root == sdCopiesRoot() ? "Nessuna copia sul PC per ora" : "Cartella non raggiungibile: scheda scollegata?";
     else if (c.projects.empty())
-        sdInfoText_ = c.l8 ? "Nessun progetto" : "Qui non ci sono progetti dello L-8";
+        sdInfoText_ = c.l8 ? "Nessun progetto" : "Qui non ci sono progetti di un mixer Zoom";
     else {
         size_t n = 0;
         for (const auto& p : c.projects) n += p.soundPad ? 0 : 1;
@@ -6830,7 +6945,7 @@ void MainWindow::refreshSdFiles() {
             }
             sdFiles_->add((f.label() + "\t" + f.name + "\t" + fmt + "\t" + dur + "\t" + sdFormatBytes(f.bytes) + "\t" + note).c_str());
         }
-        sdDetailText_ = p.dir.string();
+        sdDetailText_ = pathText(p.dir);
         if (p.soundPad) sdDetailText_ += "\nSuoni registrati o importati per i SOUND PAD.";
         else {
             sdDetailText_ += "\n" + (p.dateText.empty() ? std::string("Progetto rinominato") : "Registrato il " + p.dateText);
@@ -6898,7 +7013,7 @@ void MainWindow::sdCopy(bool all) {
     sdCopy_.start(std::move(items));
     sdCopyWasRunning_ = true;
     sdProgressText_ = "Copia di " + what + "...";
-    setStatus("Copia dalla scheda SD: " + what + " -> " + sdCopiesRoot().string());
+    setStatus("Copia dalla scheda SD: " + what + " -> " + pathText(sdCopiesRoot()));
     refreshSdFiles();
 }
 
@@ -6943,7 +7058,7 @@ void MainWindow::sdLoad(bool master) {
     const unsigned k = master ? 0u : 1u;
     if (!loadPlayerFiles(k, files)) return;
     if (sdRoot_ != sdCopiesRoot() && std::find(sdCards_.begin(), sdCards_.end(), sdRoot_) != sdCards_.end())
-        note += "  | letti dalla scheda: se lo L-8 è in CARD READER copia prima sul PC";
+        note += "  | letti dalla scheda: se il mixer è in CARD READER copia prima sul PC";
     showScreen(Screen::BackingTrack);
     setStatus(std::string(master ? "MASTER di " : "Tracce di ") + p.name + (master ? " nella BASE" : " nella MULTITRACCIA") + note);
 }
@@ -6972,7 +7087,7 @@ void MainWindow::updateSdCard() {
         }
         if (!pg.running) {
             sdCopyWasRunning_ = false;
-            setStatus(sdProgressText_ + (pg.finished ? "  -> " + sdCopiesRoot().string() : std::string()));
+            setStatus(sdProgressText_ + (pg.finished ? "  -> " + pathText(sdCopiesRoot()) : std::string()));
             refreshSdFiles();
         }
     }
@@ -6990,10 +7105,10 @@ void MainWindow::updateSdCard() {
                       std::find(cards.begin(), cards.end(), sdRoot_) == cards.end();
     sdCards_ = std::move(cards);
     if (!added.empty()) {
-        setStatus("Scheda SD dello L-8 trovata: " + added.front().string());
+        setStatus("Scheda SD del mixer trovata: " + pathText(added.front()));
         sdScan(added.front());
     } else if (lost) {
-        setStatus("Scheda SD dello L-8 scollegata");
+        setStatus("Scheda SD del mixer scollegata");
         sdScan(sdCopiesRoot());
     } else {
         refreshSdSources();

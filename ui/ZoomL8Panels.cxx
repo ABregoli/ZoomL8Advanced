@@ -25,66 +25,74 @@ SettingsPanelUI::SettingsPanelUI(int X, int Y, int W, int H, const char *L) :
   { outDev = new Fl_Choice(150, 124, 410, 28, "Uscita");
     outDev->down_box(FL_BORDER_BOX);
   } // Fl_Choice* outDev
-  { rate = new Fl_Choice(150, 160, 150, 28, "Frequenza");
+  { model = new Fl_Choice(150, 160, 300, 28, "Mixer");
+    model->tooltip("Modello del mixer: nomi dei canali, ritorno USB e protezione dagli anelli aud"
+"io. In DEMO sceglie il mixer simulato. Vale dal prossimo Avvia.");
+    model->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* model
+  { models = new Fl_Button(460, 160, 100, 28, "Modelli...");
+    models->tooltip("Elenco dei mixer e delle interfacce conosciute");
+  } // Fl_Button* models
+  { rate = new Fl_Choice(150, 196, 150, 28, "Frequenza");
     rate->down_box(FL_BORDER_BOX);
   } // Fl_Choice* rate
-  { buffer = new Fl_Choice(410, 160, 150, 28, "Buffer");
+  { buffer = new Fl_Choice(410, 196, 150, 28, "Buffer");
     buffer->down_box(FL_BORDER_BOX);
   } // Fl_Choice* buffer
-  { demo = new Fl_Check_Button(150, 196, 410, 28, "Modalit\303\240 DEMO (sorgenti virtuali, senza mixer)");
+  { demo = new Fl_Check_Button(150, 232, 410, 28, "Modalit\303\240 DEMO (sorgenti virtuali, senza mixer)");
     demo->down_box(FL_DOWN_BOX);
   } // Fl_Check_Button* demo
-  { refresh = new Fl_Button(150, 236, 130, 32, "Aggiorna elenco");
+  { refresh = new Fl_Button(150, 272, 130, 32, "Aggiorna elenco");
   } // Fl_Button* refresh
-  { start = new Fl_Button(290, 236, 80, 32, "Avvia");
+  { start = new Fl_Button(290, 272, 80, 32, "Avvia");
   } // Fl_Button* start
-  { stop = new Fl_Button(380, 236, 80, 32, "Ferma");
+  { stop = new Fl_Button(380, 272, 80, 32, "Ferma");
   } // Fl_Button* stop
-  { save = new Fl_Button(470, 236, 90, 32, "Salva");
+  { save = new Fl_Button(470, 272, 90, 32, "Salva");
     save->tooltip("Salva le impostazioni in config/user.json");
   } // Fl_Button* save
-  { Fl_Box* o = new Fl_Box(0, 286, 560, 24, "TONO DI PROVA (1 kHz, -20 dBFS)");
+  { Fl_Box* o = new Fl_Box(0, 322, 560, 24, "TONO DI PROVA (1 kHz, -20 dBFS)");
     o->labelfont(1);
     o->labelsize(15);
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { toneOut = new Fl_Choice(150, 318, 280, 28, "Uscita");
+  { toneOut = new Fl_Choice(150, 354, 280, 28, "Uscita");
     toneOut->down_box(FL_BORDER_BOX);
   } // Fl_Choice* toneOut
-  { toneBtn = new Fl_Light_Button(440, 318, 120, 28, "Tono ON/OFF");
+  { toneBtn = new Fl_Light_Button(440, 354, 120, 28, "Tono ON/OFF");
     toneBtn->selection_color((Fl_Color)-259908096);
   } // Fl_Light_Button* toneBtn
-  { Fl_Box* o = new Fl_Box(0, 364, 560, 24, "MISURA DI LATENZA (andata e ritorno)");
+  { Fl_Box* o = new Fl_Box(0, 400, 560, 24, "MISURA DI LATENZA (andata e ritorno)");
     o->labelfont(1);
     o->labelsize(15);
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { latOut = new Fl_Choice(150, 396, 410, 28, "Impulso su");
+  { latOut = new Fl_Choice(150, 432, 410, 28, "Impulso su");
     latOut->down_box(FL_BORDER_BOX);
   } // Fl_Choice* latOut
-  { latIn = new Fl_Choice(150, 432, 410, 28, "Ascolta su");
+  { latIn = new Fl_Choice(150, 468, 410, 28, "Ascolta su");
     latIn->down_box(FL_BORDER_BOX);
   } // Fl_Choice* latIn
-  { latBtn = new Fl_Button(150, 468, 130, 32, "Misura");
+  { latBtn = new Fl_Button(150, 504, 130, 32, "Misura");
   } // Fl_Button* latBtn
-  { latResult = new Fl_Box(290, 468, 270, 32);
+  { latResult = new Fl_Box(290, 504, 270, 32);
     latResult->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* latResult
-  { Fl_Box* o = new Fl_Box(0, 506, 560, 54, "Con lo L-8: impulso su USB1 > CH7 L, ascolto su MASTER L.\nSul mixer: INPUT S"
-"EL del canale 7 su USB e fader CH7 e MASTER alzati.");
+  { Fl_Box* o = new Fl_Box(0, 542, 560, 54, "Mixer Zoom: impulso su USB1, ascolto su MASTER L (L-8: USB1 > CH7 L).\nSul mi"
+"xer: ingresso USB attivo sul canale di ritorno, il suo fader e MASTER alzati.");
     o->labelsize(12);
     o->labelcolor((Fl_Color)-1431655936);
     o->align(Fl_Align(133|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { Fl_Box* o = new Fl_Box(0, 566, 560, 24, "STATO DEL MOTORE");
+  { Fl_Box* o = new Fl_Box(0, 602, 560, 24, "STATO DEL MOTORE");
     o->labelfont(1);
     o->labelsize(15);
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { engineInfo = new Fl_Box(0, 594, 560, 120);
+  { engineInfo = new Fl_Box(0, 630, 560, 120);
     engineInfo->labelfont(4);
     engineInfo->labelsize(13);
     engineInfo->align(Fl_Align(FL_ALIGN_TOP_LEFT|FL_ALIGN_INSIDE));

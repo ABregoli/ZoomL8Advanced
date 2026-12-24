@@ -13,8 +13,8 @@ using zl8::gui::LitButton;
 #include <FL/Fl_Group.H>
 #include <FL/Fl_Box.H>
 #include <FL/Fl_Choice.H>
-#include <FL/Fl_Check_Button.H>
 #include <FL/Fl_Button.H>
+#include <FL/Fl_Check_Button.H>
 #include <FL/Fl_Light_Button.H>
 
 class SettingsPanelUI : public Fl_Group {
@@ -23,6 +23,8 @@ public:
   Fl_Choice *api;
   Fl_Choice *inDev;
   Fl_Choice *outDev;
+  Fl_Choice *model;
+  Fl_Button *models;
   Fl_Choice *rate;
   Fl_Choice *buffer;
   Fl_Check_Button *demo;

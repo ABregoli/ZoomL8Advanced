@@ -363,8 +363,17 @@ std::string fxPresetToJson(const FxSettings& fx, const std::string& name, const 
     nlohmann::json j = {{"format", "ZoomL8Advanced.Effects"}, {"version", 1}, {"name", name},
                         {"effects", fxSettingsToJson(fx)}};
     if (!description.empty()) j["description"] = description;
-    return j.dump(2) + "\n";
+    return j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
+
+namespace {
+// Testo di un campo JSON; vuoto se manca o non è un testo (json::value lancerebbe
+// un'eccezione: un file rovinato non deve chiudere il programma).
+std::string textField(const nlohmann::json& j, const char* key) {
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+} // namespace
 
 bool fxPresetFromJson(std::string_view text, FxSettings& fx, std::string& error) {
     nlohmann::json j = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
@@ -372,7 +381,7 @@ bool fxPresetFromJson(std::string_view text, FxSettings& fx, std::string& error)
         error = "JSON non valido";
         return false;
     }
-    if (j.value("format", std::string()) != "ZoomL8Advanced.Effects") {
+    if (textField(j, "format") != "ZoomL8Advanced.Effects") {
         error = "non è un preset di effetti";
         return false;
     }
@@ -454,9 +463,9 @@ std::vector<FxUserPreset> FxPresetStore::list() const {
         FxUserPreset p;
         if (!readText(it->path(), text) || !fxPresetFromJson(text, p.fx, err)) continue;
         const auto j = nlohmann::json::parse(text, nullptr, false);
-        p.name = trimmed(j.value("name", std::string()));
+        p.name = trimmed(textField(j, "name"));
         if (p.name.empty()) p.name = it->path().stem().string();
-        p.description = j.value("description", std::string());
+        p.description = textField(j, "description");
         p.file = it->path();
         v.push_back(std::move(p));
     }

@@ -5,7 +5,7 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Versione 1.1.1** – Fasi 1-10 del piano completate e provate in DEMO su
+> **Versione 1.3.1** – Fasi 1-10 del piano completate e provate in DEMO su
 > Linux; Fase 11 (test sul sistema reale) svolta in parte. Schermate:
 > **MIXER** (Master, MONITOR 1-4, matrice, EQ di uscita, ritorno CH7/CH8),
 > **STAGE** (mappa del palco), **SPECTRUM**, **EQUALIZER** (20 bande,
@@ -16,6 +16,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 > GPU) e **SETTINGS**.
 >
 > - Procedure d'uso passo per passo: [docs/MANUALE_PROCEDURE.md](docs/MANUALE_PROCEDURE.md)
+> - Altri mixer Zoom (L6, L6max, L-12, L12next, L-20) e interfacce: [docs/MODELLI_SUPPORTATI.md](docs/MODELLI_SUPPORTATI.md)
 > - Novità di ogni versione: [CHANGELOG.md](CHANGELOG.md)
 > - Piano, limiti hardware e prove ancora da fare: [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md)
 
@@ -59,6 +60,27 @@ sudo apt install build-essential cmake ninja-build git \
 
 `libgl-dev` e `libglu1-mesa-dev` servono alla grafica GPU (OpenGL) del secondo
 monitor; senza, configura con `-DZL8_GPU=OFF`.
+
+## Installazione su Windows (senza compilare)
+
+Avvia `ZoomL8Advanced-<versione>-windows-x64-setup.exe` (Windows 10/11 a 64
+bit) e scegli se installare solo per te o per tutti gli utenti. Non servono
+altri componenti; se manca il driver ZOOM L-8 l'ultima pagina propone di aprire
+il sito Zoom. L'installer non ha una firma digitale: SmartScreen può mostrare
+"PC protetto da Windows" (*Ulteriori informazioni > Esegui comunque*).
+
+Per aggiornare si avvia l'installer nuovo sopra quello vecchio. Impostazioni,
+profili, scalette e registrazioni stanno in `%APPDATA%\ZoomL8Advanced` e
+restano anche dopo la disinstallazione.
+
+Per creare l'installer (Visual Studio 2022, Git e Inno Setup 6.3+):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\crea-pacchetto.ps1
+```
+
+GitHub Actions (*Pacchetto Windows*) fa lo stesso a ogni push e lascia
+l'installer tra gli *Artifacts*; un tag `v1.2.0` lo pubblica nelle Releases.
 
 ## Compilazione
 
@@ -266,7 +288,11 @@ Dal telefono: fader, mute, solo e pan dei canali e del Master, le mandate dei
 4 MONITOR (ogni musicista può regolarsi il proprio ascolto) e i pulsanti della
 schermata LIVE. Lo stato si aggiorna 4 volte al secondo, con i livelli.
 Con **Salva** porta, PIN e "Avvia all'apertura" finiscono in `config/user.json`
-(sezione `remote`). Dopo 5 PIN errati un dispositivo resta bloccato per 30 s.
+(sezione `remote`). Al primo uso il programma propone un PIN casuale di 6 cifre.
+Dopo 5 PIN errati un dispositivo resta bloccato per 30 s; dopo 30 errori in un
+minuto, da qualsiasi dispositivo, i nuovi accessi si fermano per un minuto (chi è
+già entrato continua). I dati viaggiano in chiaro (HTTP): usa l'hotspot del PC o
+una rete Wi-Fi con password, non quella aperta al pubblico.
 La connessione è HTTP semplice (non cifrata): usala su una rete tua.
 
 ### Monitor ed EQ
@@ -471,6 +497,9 @@ qualcosa di nuovo.
 3. alla fine chiede **Riavvia ora / Più tardi**. Con una registrazione in
    corso il riavvio è rimandato.
 
+Il programma installato con l'installer per Windows non ha i sorgenti: al posto
+di **Aggiorna** c'è **Scarica**, che apre la pagina delle Releases.
+
 Con **e installa da solo** (attivo di serie) la verifica all'avvio, se trova
 novità su GitHub, scarica e compila senza chiedere; il riavvio resta sempre
 una scelta tua. L'uscita di git e CMake finisce in `config/aggiornamento.log`.
@@ -543,6 +572,7 @@ ZoomL8Advanced/
 ├── README.md
 ├── CHANGELOG.md            novità di ogni versione
 ├── packaging/linux/        installazione, disinstallazione, pacchetto precompilato
+├── packaging/windows/      installer (Inno Setup), icona, prova automatica
 ├── docs/PIANO_DI_LAVORO.md piano a fasi, ipotesi da verificare sullo L-8
 ├── docs/MANUALE_PROCEDURE.md procedure d'uso passo per passo
 ├── include/

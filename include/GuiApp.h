@@ -572,7 +572,8 @@ private:
     void rebuildMonitorStrips();
     void refreshMonitorPanel();
     void selectMonitor(unsigned bus);
-    void applyReturnRouting();   // ritorno su CH7/CH8 dello L-8
+    void applyReturnRouting();   // ritorno dei monitor sui canali USB del mixer (L-8: CH7/CH8)
+    void showModelList();        // elenco dei modelli conosciuti
     void publishMonitors();
     void refreshMonitorPresets();
     Fl_Group* buildEqualizer(int x, int y, int w, int h);
@@ -619,7 +620,7 @@ private:
     void showConductorWindow();     // finestra a schermo intero per i musicisti
     void scoreGotoMeasure();
     std::string scoreStateJson(const FollowState& s) const;
-    // Scheda SD dello L-8 (schermata SCHEDA SD).
+    // Scheda SD del mixer (schermata SCHEDA SD).
     Fl_Group* buildSdCard(int x, int y, int w, int h);
     std::filesystem::path sdCopiesRoot() const;   // Recordings/SD L-8
     void refreshSdSources();        // schede trovate + copie sul PC + cartella scelta -> menu
@@ -696,6 +697,7 @@ private:
     int secondScreenTarget();    // schermo su cui aprirla (-1 = nessun secondo schermo)
     // Aggiornamenti da GitHub (in SETTINGS).
     void buildUpdatePanel(int x, int y, int w, int h);
+    void openWebPage(const std::string& url);
     void startUpdateCheck(bool quiet);
     void startInstall(bool automatic);   // git pull + ricompilazione (+ reinstallazione)
     void offerRestart();
@@ -725,6 +727,9 @@ private:
     // Schermata SETTINGS (Fase 2)
     Fl_Choice* api_ = nullptr;
     Fl_Choice* inDev_ = nullptr;
+    Fl_Choice* model_ = nullptr;             // modello del mixer (audio.mixerModel)
+    std::vector<std::string> modelIds_;
+    Fl_Window* modelWin_ = nullptr;          // elenco dei modelli conosciuti
     Fl_Choice* outDev_ = nullptr;
     Fl_Choice* rate_ = nullptr;
     Fl_Choice* buffer_ = nullptr;
@@ -743,7 +748,7 @@ private:
     std::vector<std::string> inNames_, outNames_;
     std::string engineInfoText_, latText_;
     unsigned meterIn_ = 0, meterOut_ = 0;
-    bool meterL8_ = false;
+    const MixerProfile* meterMixer_ = nullptr;   // modello collegato (nullptr = generico)
     std::string meterDevice_;
 
     // Schermata MIXER (Fase 3)
@@ -857,6 +862,8 @@ private:
     Fl_Box* monDb_ = nullptr;
     std::string monDbText_;
     Fl_Box* monWarn_ = nullptr;
+    Fl_Button* monReturnBtn_ = nullptr;
+    std::string monReturnText_;
     std::string monWarnText_;
     Fl_Choice* monPreset_ = nullptr;
     std::vector<std::string> monPresetFiles_;
@@ -882,7 +889,7 @@ private:
     std::array<std::vector<FeedbackCandidate>, kMonitorBuses> fbSuspects_{};
     std::array<float, kMonitorBuses> fbAnnounced_{};   // ultima frequenza segnalata in barra di stato
     // Anche gli ingressi fisici vengono analizzati: il Larsen nasce sul
-    // microfono e spesso arriva alla cassa dallo L-8 senza passare dal PC
+    // microfono e spesso arriva alla cassa dal mixer senza passare dal PC
     // (MASTER e MIX A/B/C), dove nessun filtro del programma può agire.
     std::array<FeedbackDetector, kMonitorSourceBase> fbInDetect_{};
     std::array<uint64_t, kMonitorSourceBase> fbInSerial_{};

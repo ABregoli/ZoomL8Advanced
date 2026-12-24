@@ -17,10 +17,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <deque>
 #include <fstream>
+#ifdef _WIN32
+#include <share.h>
+#endif
 
 namespace zl8 {
 
@@ -50,6 +54,15 @@ unsigned sampleFormatBits(SampleFormat f) {
 }
 
 namespace {
+
+#ifdef _WIN32
+// Scrittura di drwav su un FILE aperto dal programma (vedi Recorder::start).
+size_t writeToFile(void* f, const void* data, size_t bytes) { return std::fwrite(data, 1, bytes, static_cast<FILE*>(f)); }
+drwav_bool32 seekInFile(void* f, int offset, drwav_seek_origin origin) {
+    const int whence = origin == DRWAV_SEEK_CUR ? SEEK_CUR : origin == DRWAV_SEEK_END ? SEEK_END : SEEK_SET;
+    return std::fseek(static_cast<FILE*>(f), offset, whence) == 0;
+}
+#endif
 
 // Nome UTF-8 -> path (C++20: u8path è deprecato).
 fs::path utf8Path(const std::string& s) {
@@ -227,7 +240,14 @@ bool Recorder::start(const fs::path& audioDir, const std::vector<RecordSource>& 
         df.sampleRate = sampleRate;
         df.bitsPerSample = sampleFormatBits(format);
 #ifdef _WIN32
-        const bool ok = drwav_init_file_write_w(&t.wav, t.path.wstring().c_str(), &df, nullptr);
+        // drwav_init_file_write_w usa _wfopen_s, che apre il file in esclusiva:
+        // durante la registrazione nessuno potrebbe leggerlo o copiarlo. Qui si
+        // lascia la lettura agli altri programmi; il file lo chiude closeAll().
+        bool ok = false;
+        if (FILE* f = _wfsopen(t.path.wstring().c_str(), L"wb", _SH_DENYWR)) {
+            ok = drwav_init_write(&t.wav, &df, writeToFile, seekInFile, f, nullptr) != 0;
+            if (!ok) std::fclose(f);
+        }
 #else
         const bool ok = drwav_init_file_write(&t.wav, t.path.string().c_str(), &df, nullptr);
 #endif
@@ -402,7 +422,11 @@ void Recorder::Impl::syncHeaders() {
 void Recorder::Impl::closeAll() {
     for (auto& t : tracks)
         if (t.open) {
+            [[maybe_unused]] auto* f = static_cast<FILE*>(t.wav.pUserData);
             drwav_uninit(&t.wav);  // aggiorna le dimensioni nell'intestazione
+#ifdef _WIN32
+            std::fclose(f);  // aperto da start(), non da drwav
+#endif
             t.open = false;
         }
 }
@@ -598,6 +622,15 @@ bool repairWav(const fs::path& file, uint64_t& frames, std::string& error) {
     return true;
 }
 
+namespace {
+// Testo di un campo JSON; vuoto se manca o non è un testo (json::value lancerebbe
+// un'eccezione: un file rovinato non deve chiudere il programma).
+std::string textField(const nlohmann::json& j, const char* key) {
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+} // namespace
+
 std::vector<fs::path> findInterruptedSessions(const fs::path& root) {
     std::vector<fs::path> out;
     std::error_code ec;
@@ -606,8 +639,8 @@ std::vector<fs::path> findInterruptedSessions(const fs::path& root) {
         std::ifstream in(it->path() / "InfoSessione.json", std::ios::binary);
         if (!in) continue;
         const auto j = json::parse(in, nullptr, false);
-        if (j.is_object() && j.value("format", std::string()) == "ZoomL8Advanced.Session" &&
-            j.value("stopped", std::string()).empty() && !j.value("recovered", false))
+        if (j.is_object() && textField(j, "format") == "ZoomL8Advanced.Session" && textField(j, "stopped").empty() &&
+            !(j.contains("recovered") && j["recovered"] == true))
             out.push_back(it->path());
     }
     std::sort(out.begin(), out.end());
@@ -644,7 +677,7 @@ bool recoverSession(const fs::path& dir, uint64_t& frames, std::string& error) {
     j["stopped"] = "interrotta (recuperata il " + localTimeIso() + ")";
     j["recovered"] = true;
     j["frames"] = frames;
-    const unsigned rate = j.value("sampleRate", 0u);
+    const unsigned rate = j.contains("sampleRate") && j["sampleRate"].is_number_unsigned() ? j["sampleRate"].get<unsigned>() : 0u;
     j["durationSec"] = rate ? static_cast<double>(frames) / rate : 0.0;
     std::ofstream out(infoFile, std::ios::binary | std::ios::trunc);
     out << j.dump(2, ' ', false, json::error_handler_t::replace) << "\n";

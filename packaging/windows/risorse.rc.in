@@ -1,0 +1,26 @@
+// Generato da CMakeLists.txt (packaging/windows/risorse.rc.in): icona e versione.
+#pragma code_page(65001)
+#include <winver.h>
+101 ICON "@ZL8_ICON@"
+1 VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041004B0"
+    BEGIN
+      VALUE "FileDescription", "ZOOM L-8 Advanced"
+      VALUE "FileVersion", "@PROJECT_VERSION@"
+      VALUE "ProductName", "ZOOM L-8 Advanced"
+      VALUE "ProductVersion", "@PROJECT_VERSION@"
+      VALUE "OriginalFilename", "ZoomL8Advanced.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0410, 1200
+  END
+END

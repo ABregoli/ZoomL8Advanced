@@ -82,10 +82,11 @@ void DemoSource::render(float* out, unsigned channels, unsigned frames) noexcept
         // Tipo di sorgente per canale: sinusoidi a frequenze diverse, rumore
         // rosa, impulsi ritmici (cassa), con un inviluppo lento per far
         // muovere i meter.
-        // Canali 0-1 (MASTER L/R dello L-8): rumore rosa basso, così il
+        // Ingressi MASTER L/R (0 e 1 sullo L-8): rumore rosa basso, così il
         // loopback DEMO delle uscite resta riconoscibile (misura di latenza).
-        const unsigned kind = c < 2 ? 1 : c % 4;
-        const float levelScale = c < 2 ? 0.03f : 1.0f;
+        const bool master = c == master_ || c == master_ + 1;
+        const unsigned kind = master ? 1 : c % 4;
+        const float levelScale = master ? 0.03f : 1.0f;
         const double freq = 110.0 * std::pow(2.0, (c % 12) / 4.0);
         const double inc = kTwoPi * freq / sampleRate_;
         double ph = phase_[c];
@@ -180,7 +181,7 @@ struct AudioEngine::Impl {
     std::unique_ptr<RtAudio> rt;
     std::string api;
     std::string inName, outName;
-    bool zoomL8 = false;
+    const MixerProfile* mixer = nullptr;
     bool wantRunning = false;
     bool demo = false;
 
@@ -195,7 +196,7 @@ struct AudioEngine::Impl {
     std::string message;
     std::string lastRtError;
     std::string infoApi, infoIn, infoOut;
-    bool infoL8 = false;
+    const MixerProfile* infoMixer = nullptr;
 
     // --- Buffer preallocati per il thread audio ----------------------------
     unsigned sampleRate = 48000;
@@ -306,7 +307,7 @@ struct AudioEngine::Impl {
         infoApi = api;
         infoIn = inName;
         infoOut = outName;
-        infoL8 = zoomL8;
+        infoMixer = mixer;
     }
 };
 
@@ -862,15 +863,20 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
         m.api = "demo";
         m.inName = "DEMO (sorgenti virtuali)";
         m.outName = "DEMO (uscite scartate)";
-        m.zoomL8 = true; // la DEMO simula la disposizione dei canali dello L-8
+        // La DEMO simula il modello scelto in SETTINGS (con "auto" lo L-8).
+        const MixerProfile* sim = findMixerProfile(settings.mixerModel);
+        if (!sim || sim->inputs == 0 || sim->outputs == 0) sim = &referenceMixer();
+        m.mixer = settings.mixerModel == kGenericMixerId ? nullptr : sim;
+        const unsigned masterIn = m.mixer && m.mixer->layout ? m.mixer->layout->masterLeft : kMaxChannels;
+        m.demoSource.setMaster(masterIn);
         m.publishDeviceInfo();
-        prepare(settings.sampleRate, kMaxFrames, ZoomL8Device::kUsbInputs, ZoomL8Device::kUsbOutputs);
+        prepare(settings.sampleRate, kMaxFrames, sim->inputs, sim->outputs);
         m.bufferFrames = settings.bufferFrames;
         m.streamLatencyMs = 0;
         m.wantRunning = true;
         m.state = EngineState::Demo;
         // Thread che simula il callback hardware al ritmo del buffer scelto.
-        m.demoThread = std::thread([this] {
+        m.demoThread = std::thread([this, masterIn] {
             auto& im = *impl_;
             const unsigned frames = im.settings.bufferFrames;
             const auto period = std::chrono::duration<double>(static_cast<double>(frames) / im.sampleRate);
@@ -881,11 +887,14 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
                 const unsigned n = nIn_.load();
                 const unsigned no = nOut_.load();
                 im.demoSource.render(im.demoIn.data(), n, frames);
-                // Loopback virtuale: l'uscita k del buffer precedente rientra
-                // sull'ingresso k (come USB1 > CH7 > MASTER L sullo L-8).
-                for (unsigned c = 0; c < std::min(n, no); ++c)
+                // Loopback virtuale: le uscite 1 e 2 del buffer precedente
+                // rientrano nel MASTER, le altre sull'ingresso successivo (come
+                // USB1 > CH7 > MASTER L sullo L-8). Mai sui canali degli
+                // strumenti dei modelli con il MASTER in fondo, né con canali
+                // generici: sarebbe un anello.
+                for (unsigned c = 0; c < no && masterIn + c < n; ++c)
                     for (unsigned i = 0; i < frames; ++i)
-                        im.demoIn[static_cast<size_t>(c) * frames + i] += im.demoOut[static_cast<size_t>(c) * frames + i];
+                        im.demoIn[static_cast<size_t>(masterIn + c) * frames + i] += im.demoOut[static_cast<size_t>(c) * frames + i];
                 process(im.demoIn.data(), im.demoOut.data(), frames, false, false);
                 next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(period);
                 wl.lock();
@@ -986,7 +995,7 @@ bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool
     }
 
     std::optional<AudioDeviceInfo> inDev, outDev;
-    if (s.inputDevice.empty()) inDev = ZoomL8Device::findZoomL8(devices);
+    if (s.inputDevice.empty()) inDev = ZoomL8Device::findMixer(devices);
     if (!inDev) inDev = ZoomL8Device::findByName(devices, s.inputDevice, true);
     if (s.outputDevice.empty() && inDev && inDev->outputs > 0) outDev = inDev;
     if (!outDev) outDev = ZoomL8Device::findByName(devices, s.outputDevice, false);
@@ -1011,7 +1020,7 @@ bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool
     const unsigned nIn = inDev ? std::min(inDev->inputs, AudioEngine::kMaxChannels) : 0;
     const unsigned nOut = outDev ? std::min(outDev->outputs, AudioEngine::kMaxChannels) : 0;
     if (reconnect) {
-        // Mai su un altro dispositivo (es. la scheda del PC quando lo L-8 è
+        // Mai su un altro dispositivo (es. la scheda del PC quando il mixer è
         // spento) né con un'altra disposizione dei canali: si aspetta quello perso.
         const std::string inName = inDev ? inDev->name : "", outName = outDev ? outDev->name : "";
         if (inName != m.inName || outName != m.outName) {
@@ -1025,7 +1034,7 @@ bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool
     }
     m.inName = inDev ? inDev->name : "";
     m.outName = outDev ? outDev->name : "";
-    m.zoomL8 = inDev && inDev->isZoomL8;
+    m.mixer = inDev ? chooseMixer(s.mixerModel, inDev->mixer, nIn) : nullptr;
     m.publishDeviceInfo();
 
     // Il callback di errore può essere chiamato da thread interni di RtAudio:
@@ -1160,19 +1169,19 @@ EngineStatus AudioEngine::status() const {
         st.api = m.infoApi;
         st.inputDevice = m.infoIn;
         st.outputDevice = m.infoOut;
-        st.zoomL8 = m.infoL8;
+        st.mixer = m.infoMixer;
     }
     return st;
 }
 
 std::string AudioEngine::inputChannelName(unsigned ch) const {
     std::lock_guard<std::mutex> lk(impl_->msgMutex);
-    return ZoomL8Device::inputChannelName(ch, impl_->infoL8);
+    return mixerInputName(impl_->infoMixer, ch);
 }
 
 std::string AudioEngine::outputChannelName(unsigned ch) const {
     std::lock_guard<std::mutex> lk(impl_->msgMutex);
-    return ZoomL8Device::outputChannelName(ch, impl_->infoL8);
+    return mixerOutputName(impl_->infoMixer, ch);
 }
 
 static MeterReading readMeter(AtomicMeter& mt) {

@@ -2,20 +2,58 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
-## Prossima versione
-- **SPARTITO, tolleranza sulle note**: nuovo valore *Tolleranza* (semitoni,
-  0-3, predefinito 1). Una nota calante, crescente o sbagliata non ferma più
-  il direttore: le note che non somigliano a nessuna di quelle scritte lì
-  attorno non spostano la posizione, che va avanti al tempo stimato; se il
-  cursore resta indietro, le note giuste che seguono lo riportano avanti
-  (fino a 4 quarti). Il tempo stimato cambia a piccoli passi, così una nota
-  sbagliata non lo fa crollare. Prova: strumento quasi mezzo semitono
-  crescente e una nota sbagliata ogni 4, errore medio 0,3 quarti (prima il
-  direttore si bloccava).
-- **SPARTITO, tempo fisso**: la modalità *Libero* diventa *Tempo fisso (non
-  ascolta)*: l'ascolto è spento e il direttore va ai *BPM fissi* impostati
-  (movimenti al minuto; 0 = tempo scritto).
-- Tolleranza e BPM fissi si salvano nel profilo del brano.
+## 1.3.1 – 22/12/2026
+Controllo di sicurezza del programma.
+- **Controllo da telefono**: le richieste che partono da altri siti aperti nel
+  browser sono rifiutate; PIN casuale proposto al primo uso; limite ai codici
+  errati anche se arrivano da più dispositivi; più posto per le connessioni; la
+  pagina non si può inserire in altri siti.
+- **File rovinati o costruiti apposta** (spartiti, profili, scalette, preset,
+  sessioni, schede SD con nomi in altri alfabeti): non chiudono più il programma
+  e non ne esauriscono la memoria.
+- **Aggiornamenti e compilazione**: solo connessioni HTTPS; su Windows `git` e
+  `curl` si cercano solo nel PATH e nella cartella di sistema; ogni libreria
+  scaricata deve essere al commit verificato, altrimenti la build si ferma.
+- Linux: le impostazioni (con il PIN) sono leggibili solo dal proprietario.
+
+## 1.3.0 – 21/12/2026
+- **Altri mixer Zoom LiveTrak**: oltre allo L-8 il programma conosce i canali
+  USB di L6, L6max, L-12, L12next, L-20 e L-20R (nomi, MASTER in MUTE,
+  avviso di anello audio, pulsante RITORNO sui canali giusti). Il modello si
+  riconosce dal nome del dispositivo oppure si sceglie in **SETTINGS > Mixer**,
+  dove ci sono anche L-12 e L-20 con il MASTER spostato su USB 1/2 dal driver.
+- Fino a 37 ingressi fisici (prima 21: lo L-20 ne ha 22).
+- **Impostazioni separate per modello**: cambiando mixer i canali con lo stesso
+  nome portano fader, effetti ed etichette; ricollegando il primo si ritrova
+  tutto. Vale anche per profili e scene salvati con un altro mixer.
+- Interfacce e registratori Zoom e alcuni mixer di altre marche riconosciuti
+  per nome (canali In 1, In 2...). Elenco in SETTINGS > **Modelli...**, in
+  `zl8_diag --models` e in [docs/MODELLI_SUPPORTATI.md](docs/MODELLI_SUPPORTATI.md).
+- La DEMO simula il mixer scelto.
+- SCHEDA SD: tracce fino a 20, coppie `TRACK09_10`, cartelle `RECORDER` e
+  `FOLDER01-10`.
+- Provato solo in DEMO e con i test: di questi mixer solo lo L-8 è stato usato
+  dal vero (con le versioni precedenti).
+
+## 1.2.0 – 21/12/2026
+- **Installer per Windows** (`ZoomL8Advanced-<versione>-windows-x64-setup.exe`):
+  in italiano, per il solo utente o per tutti, con voci nel menu Start e
+  disinstallazione. Non servono Visual Studio, CMake né il Visual C++
+  Redistributable. Se manca il driver ZOOM L-8 propone di aprire la pagina per
+  scaricarlo. Impostazioni, profili e registrazioni restano in
+  `%APPDATA%\ZoomL8Advanced` anche dopo un aggiornamento o la disinstallazione.
+- `packaging/windows/crea-pacchetto.ps1` crea l'installer; GitHub Actions
+  compila con Visual Studio 2022, esegue i test, prova l'installer e, con un tag
+  `v*`, lo pubblica nelle Releases.
+- Programma installato: niente finestra di console; in SETTINGS >
+  AGGIORNAMENTI il pulsante **Scarica** apre la pagina con gli installer al
+  posto della ricompilazione.
+- Windows: icona e versione nell'eseguibile e nelle finestre.
+- Windows: corretti due errori di compilazione con Visual Studio in
+  `SdCard.cpp` (dalla 0.22.0) e `SecondScreen.cpp` (dalla 1.1.0), che
+  bloccavano anche l'aggiornamento automatico.
+- Windows: durante la registrazione i WAV si possono copiare o ascoltare da un
+  altro programma (prima il file era bloccato fino allo STOP).
 
 ## 1.1.1 – 21/12/2026
 - Linux: la compilazione (e quindi l'aggiornamento automatico) falliva se

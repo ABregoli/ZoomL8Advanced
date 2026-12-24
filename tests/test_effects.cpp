@@ -347,11 +347,11 @@ static void testFxJsonAndPresets() {
 
 static void testFxMixerAndEngine() {
     zl8::MixerModel m;
-    m.setChannels(std::vector<std::string>(12, "ch"), false);
+    m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     m.channel(3).fx = zl8::builtinFxPresets()[0].fx;
     const auto json = m.toJson();
     zl8::MixerModel m2;
-    m2.setChannels(std::vector<std::string>(12, "ch"), false);
+    m2.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     std::string err;
     CHECK(m2.fromJson(json, err));
     CHECK(m2.channel(3).fx == m.channel(3).fx);
@@ -371,7 +371,7 @@ static void testFxMixerAndEngine() {
     zl8::AudioEngine e;
     e.prepare(48000, 4096, 12, 4);
     zl8::MixerModel mm;
-    mm.setChannels(std::vector<std::string>(12, "ch"), false);
+    mm.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     for (size_t i = 0; i < 12; ++i) mm.channel(i).mute = (i != 2);
     mm.channel(2).fx.enabled = true;
     mm.channel(2).fx.inputDb = 6.0206f;

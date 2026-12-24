@@ -1,4 +1,4 @@
-// ZOOM L-8 ADVANCED - Lettura della scheda SD dello L-8.
+// ZOOM L-8 ADVANCED - Lettura della scheda SD dei mixer Zoom LiveTrak.
 //
 // Riconosce la struttura che lo L-8 scrive sulla scheda (PROJECT/<nome>/
 // TRACKnn.WAV, MASTER.WAV, L8PRJDATA.ZDT, SOUND_PAD/), legge solo le
@@ -31,6 +31,14 @@ namespace zl8 {
 
 namespace fs = std::filesystem;
 
+// Nome in UTF-8. path::string() su Windows usa la codifica del sistema e lancia
+// un'eccezione con i caratteri che non ha (emoji, giapponese): basterebbe una
+// cartella con un nome così su una chiavetta per chiudere il programma.
+std::string pathText(const fs::path& p) {
+    const auto u = p.u8string();
+    return {u.begin(), u.end()};
+}
+
 namespace {
 std::string upper(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -51,7 +59,7 @@ std::optional<fs::path> childDir(const fs::path& dir, const std::string& name) {
     for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
          it.increment(ec)) {
         std::error_code e2;
-        if (it->is_directory(e2) && upper(it->path().filename().string()) == want) return it->path();
+        if (it->is_directory(e2) && upper(pathText(it->path().filename())) == want) return it->path();
     }
     return std::nullopt;
 }
@@ -60,21 +68,42 @@ bool isWavName(const std::string& up) {
     return up.size() > 4 && (up.ends_with(".WAV") || up.ends_with(".WAVE"));
 }
 
-// TRACK01.WAV, TRACK07_ST.WAV, TRACK01_01.WAV, TRACK07_ST_02.WAV, MASTER.WAV, MASTER_01.WAV
+constexpr int kMaxTrack = 20;   // canali dello L-20
+
+// L-8:           TRACK01.WAV, TRACK07_ST.WAV, TRACK01_01.WAV (parte), MASTER.WAV
+// L-12, L-20:    TRACK09_10.WAV (coppia stereo), TRACK01-01.WAV (parte)
+// L6, L12next:   TRACK03_ST.WAV, TRACK09_10_001.WAV (parte)
 void classify(SdAudioFile& f) {
     const std::string up = upper(f.name);
     const auto dot = up.rfind('.');
     std::string stem = up.substr(0, dot);
     int part = 0;
-    // Suffisso _NN finale (continuazione oltre 2 GB).
-    if (stem.size() > 3 && stem[stem.size() - 3] == '_' && std::isdigit(static_cast<unsigned char>(stem[stem.size() - 2])) &&
-        std::isdigit(static_cast<unsigned char>(stem.back()))) {
-        const std::string head = stem.substr(0, stem.size() - 3);
-        // TRACK01_01 ha la parte; TRACK07 (senza _ST) non va confuso.
-        if (head.rfind("TRACK", 0) == 0 || head == "MASTER") {
-            part = std::stoi(stem.substr(stem.size() - 2));
+    // Numero finale della continuazione oltre 2 GB: _NN (L-8), -NN (L-12 e
+    // L-20), _NNN (L6 e L12next). TRACK09_10 è invece una coppia di canali.
+    const size_t sep = stem.find_last_of("_-");
+    if (sep != std::string::npos && (stem.size() - sep == 3 || stem.size() - sep == 4) &&
+        std::all_of(stem.begin() + static_cast<std::ptrdiff_t>(sep) + 1, stem.end(),
+                    [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        const std::string head = stem.substr(0, sep);
+        const int n = std::stoi(stem.substr(sep + 1));
+        const bool pair = stem[sep] == '_' && stem.size() - sep == 3 && head.size() == 7 && head.rfind("TRACK", 0) == 0 &&
+                          std::isdigit(static_cast<unsigned char>(head[5])) && std::isdigit(static_cast<unsigned char>(head[6])) &&
+                          std::stoi(head.substr(5)) >= 9 && n == std::stoi(head.substr(5)) + 1;
+        if (!pair && (head.rfind("TRACK", 0) == 0 || head == "MASTER")) {
+            part = n;
             stem = head;
         }
+    }
+    // Coppia stereo TRACKnn_mm (mm = nn + 1): L-12, L12next e L-20.
+    int pairEnd = 0;
+    const auto num = [&stem](size_t at) {
+        return std::isdigit(static_cast<unsigned char>(stem[at])) && std::isdigit(static_cast<unsigned char>(stem[at + 1]))
+                   ? std::stoi(stem.substr(at, 2))
+                   : -1;
+    };
+    if (stem.size() == 10 && stem.rfind("TRACK", 0) == 0 && stem[7] == '_' && num(5) >= 9 && num(8) == num(5) + 1) {
+        pairEnd = num(8);
+        stem.resize(7);
     }
     if (stem.ends_with("_ST")) stem.resize(stem.size() - 3);
     if (stem == "MASTER") {
@@ -85,9 +114,10 @@ void classify(SdAudioFile& f) {
     if (stem.size() == 7 && stem.rfind("TRACK", 0) == 0 && std::isdigit(static_cast<unsigned char>(stem[5])) &&
         std::isdigit(static_cast<unsigned char>(stem[6]))) {
         const int n = std::stoi(stem.substr(5));
-        if (n >= 1 && n <= 8) {
+        if (n >= 1 && n <= kMaxTrack) {
             f.role = SdFileRole::Track;
             f.track = n;
+            f.trackEnd = pairEnd;
             f.part = part;
         }
     }
@@ -96,8 +126,8 @@ void classify(SdAudioFile& f) {
 int roleOrder(const SdAudioFile& f) {
     switch (f.role) {
     case SdFileRole::Track: return f.track;
-    case SdFileRole::Master: return 9;
-    default: return 10;
+    case SdFileRole::Master: return kMaxTrack + 1;
+    default: return kMaxTrack + 2;
     }
 }
 
@@ -115,7 +145,7 @@ uint64_t folderBytes(const fs::path& dir) {
 SdProject readProject(const fs::path& dir, bool soundPad) {
     SdProject p;
     p.dir = dir;
-    p.name = soundPad ? "SOUND PAD" : dir.filename().string();
+    p.name = soundPad ? "SOUND PAD" : pathText(dir.filename());
     p.soundPad = soundPad;
     if (!soundPad) p.dateText = sdProjectDateText(p.name);
     std::error_code ec;
@@ -123,9 +153,9 @@ SdProject readProject(const fs::path& dir, bool soundPad) {
          it.increment(ec)) {
         std::error_code e2;
         if (!it->is_regular_file(e2)) continue;
-        const std::string name = it->path().filename().string();
+        const std::string name = pathText(it->path().filename());
         const std::string up = upper(name);
-        if (up == "L8PRJDATA.ZDT") p.hasProjectData = true;
+        if (up.ends_with("PRJDATA.ZDT")) p.hasProjectData = true;
         if (!isWavName(up) || name.starts_with("._")) continue;  // "._" = metadati di macOS
         SdAudioFile f;
         f.path = it->path();
@@ -160,14 +190,24 @@ SdProject readProject(const fs::path& dir, bool soundPad) {
     return p;
 }
 
+// Cartelle che contengono i progetti: PROJECT (L-8), RECORDER (L6),
+// FOLDER01-FOLDER10 (L-20).
+std::vector<fs::path> projectRoots(const fs::path& root) {
+    std::vector<fs::path> out;
+    for (const char* n : {"PROJECT", "RECORDER", "FOLDER01", "FOLDER02", "FOLDER03", "FOLDER04", "FOLDER05", "FOLDER06",
+                          "FOLDER07", "FOLDER08", "FOLDER09", "FOLDER10"})
+        if (auto d = childDir(root, n)) out.push_back(*d);
+    return out;
+}
+
 bool isProjectDir(const fs::path& dir) {
     std::error_code ec;
     for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
          it.increment(ec)) {
         std::error_code e2;
         if (!it->is_regular_file(e2)) continue;
-        const std::string up = upper(it->path().filename().string());
-        if (up == "L8PRJDATA.ZDT" || ((up.rfind("TRACK", 0) == 0 || up.rfind("MASTER", 0) == 0) && isWavName(up)))
+        const std::string up = upper(pathText(it->path().filename()));
+        if (up.ends_with("PRJDATA.ZDT") || ((up.rfind("TRACK", 0) == 0 || up.rfind("MASTER", 0) == 0) && isWavName(up)))
             return true;
     }
     return false;
@@ -179,7 +219,7 @@ void readProjectFolder(const fs::path& projectRoot, SdCardContent& out) {
     for (fs::directory_iterator it(projectRoot, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
          it.increment(ec)) {
         std::error_code e2;
-        if (it->is_directory(e2) && !it->path().filename().string().starts_with(".")) dirs.push_back(it->path());
+        if (it->is_directory(e2) && !pathText(it->path().filename()).starts_with(".")) dirs.push_back(it->path());
     }
     for (const auto& d : dirs) out.projects.push_back(readProject(d, false));
 }
@@ -258,7 +298,8 @@ bool readWavHeader(const fs::path& file, WavHeader& out, std::string& error) {
 
 std::string SdAudioFile::label() const {
     std::string s;
-    if (role == SdFileRole::Track) s = "CH" + std::to_string(track) + (track >= 7 ? " ST" : "");
+    if (role == SdFileRole::Track) s = "CH" + std::to_string(track) + (trackEnd ? "/" + std::to_string(trackEnd) : std::string()) +
+                                              (wav.channels == 2 || (track >= 7 && !valid) ? " ST" : "");
     else if (role == SdFileRole::Master) s = "MASTER";
     else return name;
     if (part > 0) s += " (parte " + std::to_string(part + 1) + ")";
@@ -283,8 +324,8 @@ std::string sdProjectDateText(const std::string& name) {
 bool sdLooksLikeL8(const fs::path& root) {
     std::error_code ec;
     if (!fs::is_directory(root, ec)) return false;
-    if (auto pr = childDir(root, "PROJECT")) {
-        for (fs::directory_iterator it(*pr, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+    for (const auto& pr : projectRoots(root)) {
+        for (fs::directory_iterator it(pr, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
              it.increment(ec)) {
             std::error_code e2;
             if (it->is_directory(e2) && isProjectDir(it->path())) return true;
@@ -293,7 +334,7 @@ bool sdLooksLikeL8(const fs::path& root) {
     if (auto sp = childDir(root, "SOUND_PAD")) {
         std::error_code e3;
         for (fs::directory_iterator it(*sp, e3), end; !e3 && it != end; it.increment(e3))
-            if (upper(it->path().filename().string()) == "L8PADSETTING.ZST") return true;
+            if (upper(pathText(it->path().filename())) == "L8PADSETTING.ZST") return true;
     }
     return false;
 }
@@ -303,15 +344,15 @@ SdCardContent scanSdCard(const fs::path& root) {
     out.root = root;
     std::error_code ec;
     if (!fs::is_directory(root, ec)) return out;
-    const auto pr = childDir(root, "PROJECT");
+    const auto roots = projectRoots(root);
     const auto sp = childDir(root, "SOUND_PAD");
-    if (pr || sp) {
+    if (!roots.empty() || sp) {
         out.l8 = sdLooksLikeL8(root);
-        if (pr) readProjectFolder(*pr, out);
+        for (const auto& pr : roots) readProjectFolder(pr, out);
     } else if (isProjectDir(root)) {
         out.l8 = true;  // una sola cartella di progetto
         out.projects.push_back(readProject(root, false));
-    } else if (upper(root.filename().string()) == "PROJECT") {
+    } else if (upper(pathText(root.filename())) == "PROJECT") {
         readProjectFolder(root, out);
         out.l8 = !out.projects.empty();
     } else {
@@ -336,7 +377,7 @@ SdCardContent scanSdCard(const fs::path& root) {
 std::vector<fs::path> findL8Cards() {
     std::vector<fs::path> roots;
 #ifdef _WIN32
-    UINT oldMode = 0;
+    DWORD oldMode = 0;
     // Niente finestre "inserire un disco" sulle unità vuote.
     SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
     const DWORD mask = GetLogicalDrives();
@@ -399,7 +440,11 @@ std::string sdFormatDuration(double seconds) {
 // ---------------------------------------------------------------------------
 std::vector<SdCopyJob::Item> sdCopyPlan(const SdProject& project, const fs::path& destRoot) {
     std::vector<SdCopyJob::Item> items;
-    const fs::path dest = project.soundPad ? destRoot / "SOUND_PAD" : destRoot / "PROJECT" / project.dir.filename();
+    // Le cartelle dello L-20 (FOLDER01...) restano separate: due progetti
+    // possono avere lo stesso nome.
+    const std::string parent = upper(pathText(project.dir.parent_path().filename()));
+    const fs::path dest = project.soundPad ? destRoot / "SOUND_PAD"
+                                           : destRoot / (parent.rfind("FOLDER", 0) == 0 ? parent : "PROJECT") / project.dir.filename();
     std::error_code ec;
     for (fs::recursive_directory_iterator it(project.dir, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
@@ -455,7 +500,7 @@ void SdCopyJob::run(std::vector<Item> items) {
         {
             std::lock_guard lk(mu_);
             prog_.file = i + 1;
-            prog_.current = it.from.filename().string();
+            prog_.current = pathText(it.from.filename());
         }
         std::error_code ec;
         if (fs::is_regular_file(it.to, ec) && fs::file_size(it.to, ec) == it.bytes && !ec) {
@@ -471,23 +516,23 @@ void SdCopyJob::run(std::vector<Item> items) {
         {
             std::ifstream in(it.from, std::ios::binary);
             std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            if (!in) error = "impossibile leggere " + it.from.string();
-            else if (!out) error = "impossibile scrivere " + tmp.string();
+            if (!in) error = "impossibile leggere " + pathText(it.from);
+            else if (!out) error = "impossibile scrivere " + pathText(tmp);
             while (error.empty() && !cancel_) {
                 in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
                 const auto n = in.gcount();
                 if (n <= 0) break;
                 if (!out.write(buf.data(), n)) {
-                    error = "scrittura non riuscita (disco pieno?): " + it.to.string();
+                    error = "scrittura non riuscita (disco pieno?): " + pathText(it.to);
                     break;
                 }
                 copied += static_cast<uint64_t>(n);
                 std::lock_guard lk(mu_);
                 prog_.done += static_cast<uint64_t>(n);
             }
-            if (error.empty() && !cancel_ && in.bad()) error = "lettura interrotta: " + it.from.string() + " (scheda scollegata?)";
+            if (error.empty() && !cancel_ && in.bad()) error = "lettura interrotta: " + pathText(it.from) + " (scheda scollegata?)";
             out.close();
-            if (error.empty() && !out) error = "scrittura non riuscita: " + it.to.string();
+            if (error.empty() && !out) error = "scrittura non riuscita: " + pathText(it.to);
         }
         if (!error.empty() || cancel_) {
             fs::remove(tmp, ec);
@@ -496,7 +541,7 @@ void SdCopyJob::run(std::vector<Item> items) {
         fs::remove(it.to, ec);
         fs::rename(tmp, it.to, ec);
         if (ec) {
-            error = "impossibile rinominare " + tmp.string() + ": " + ec.message();
+            error = "impossibile rinominare " + pathText(tmp) + ": " + ec.message();
             fs::remove(tmp, ec);
         }
         // Un file cambiato durante la copia: la misura finale vale per l'avanzamento.
