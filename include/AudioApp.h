@@ -1317,6 +1317,8 @@ private:
 
 // Nome di sessione: caratteri non validi nei nomi di file sostituiti con "_".
 std::string sanitizeSessionName(std::string_view name);
+// Primi maxBytes byte del testo, senza spezzare un carattere UTF-8.
+std::string utf8Prefix(std::string_view s, size_t maxBytes);
 std::string defaultSessionName();  // "Sessione_AAAA-MM-GG_hh-mm-ss"
 // Crea root/Nome con Audio/, Preset/, Configurazione/. Se la cartella esiste
 // già usa Nome_2, Nome_3... (mai sovrascrivere una registrazione).
@@ -1886,6 +1888,7 @@ class SetlistStore {
 public:
     explicit SetlistStore(std::filesystem::path dir);
     std::vector<std::string> list() const;
+    bool exists(const std::string& name) const;
     bool load(const std::string& name, Setlist& out, std::string& error) const;
     bool save(const Setlist& s, std::string& error);
     bool rename(const std::string& name, const std::string& newName, std::string& error);

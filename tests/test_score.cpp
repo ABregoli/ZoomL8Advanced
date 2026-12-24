@@ -232,6 +232,28 @@ void testScoreRepeats() {
         sc, err));
     CHECK((order(sc) == std::vector<std::string>{"1", "2", "3", "1", "2", "4", "5"}));
 
+    // "1, 2" senza il numero di ripetizioni, poi 3: 1 [1.2. 2 :| [3. 3 | 4 -> 1 2 1 2 1 3 4
+    CHECK(zl8::parseMusicXml(
+        barsXml(bar(1, "", true) +
+                bar(2, "<barline location=\"left\"><ending number=\"1, 2\" type=\"start\"/></barline>"
+                       "<barline location=\"right\"><ending number=\"1, 2\" type=\"stop\"/><repeat direction=\"backward\"/></barline>") +
+                bar(3, "<barline location=\"left\"><ending number=\"3\" type=\"start\"/></barline>"
+                       "<barline location=\"right\"><ending number=\"3\" type=\"stop\"/></barline>") +
+                bar(4)),
+        sc, err));
+    CHECK((order(sc) == std::vector<std::string>{"1", "2", "1", "2", "1", "3", "4"}));
+
+    // Dopo l'ultima volta, un ritornello senza inizio scritto riparte da lì e non dal principio.
+    CHECK(zl8::parseMusicXml(
+        barsXml(bar(1, "", true) +
+                bar(2, "<barline location=\"left\"><ending number=\"1\" type=\"start\"/></barline>"
+                       "<barline location=\"right\"><ending number=\"1\" type=\"stop\"/><repeat direction=\"backward\"/></barline>") +
+                bar(3, "<barline location=\"left\"><ending number=\"2\" type=\"start\"/></barline>"
+                       "<barline location=\"right\"><ending number=\"2\" type=\"stop\"/></barline>") +
+                bar(4) + bar(5, "<barline location=\"right\"><repeat direction=\"backward\"/></barline>")),
+        sc, err));
+    CHECK((order(sc) == std::vector<std::string>{"1", "2", "1", "3", "4", "5", "4", "5"}));
+
     // Ritornello ripetuto 3 volte.
     CHECK(zl8::parseMusicXml(barsXml(bar(1, "", true) + bar(2, "<barline><repeat direction=\"backward\" times=\"3\"/></barline>")),
                              sc, err));
@@ -552,6 +574,18 @@ void testScoreFixedTempo() {
     CHECK(std::fabs(s.bpm / s.beatUnit - 60.0) < 1e-6);
     CHECK(std::fabs(s.scoreBpm - 120.0) < 1e-6);
     CHECK(std::fabs(s.beatSec - 1.0) < 1e-6);
+    // Passando all'ascolto la posizione resta quella raggiunta.
+    st.mode = zl8::FollowMode::Audio;
+    f.setSettings(st);
+    CHECK(f.state().pos > 0.4);
+    st.mode = zl8::FollowMode::Free;
+    f.setSettings(st);
+    f.stop();
+    // Arrivati in fondo, AVVIA riparte dall'inizio.
+    f.locate(sc->length());
+    f.start();
+    s = f.state();
+    CHECK(s.status == zl8::FollowStatus::Following && s.pos < 1.0);
     f.stop();
 
     // 6/8: il movimento diretto è la semiminima puntata (1,5 quarti).

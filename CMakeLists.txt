@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 1.3.2
+    VERSION 1.3.3
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -459,6 +459,15 @@ if(ZL8_BUILD_TESTS)
                          PROPERTIES ENVIRONMENT "ZL8_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_dati_utente")
     add_test(NAME default_config_valid
              COMMAND zl8_tests --check-config ${CMAKE_CURRENT_SOURCE_DIR}/config/default.json)
+endif()
+
+# Windows: percorsi e nomi di file in UTF-8 (std::filesystem, fopen, FLTK).
+if(MSVC)
+    foreach(t ZoomL8Advanced zl8_diag zl8_tests)
+        if(TARGET ${t})
+            target_sources(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/utf8.manifest)
+        endif()
+    endforeach()
 endif()
 
 # --- Soluzione di Visual Studio ordinata -------------------------------------

@@ -2096,7 +2096,15 @@ void setupRecMixer(OfflineRig& rig) {
 static void testSessionHelpers() {
     CHECK(zl8::sanitizeSessionName("Prova: a/b*c?") == "Prova_ a_b_c_");
     CHECK(zl8::sanitizeSessionName("..").empty());
-    CHECK(zl8::sanitizeSessionName("con") == "con_");
+    CHECK(zl8::sanitizeSessionName("con") == "_con");
+    // Riservati su Windows anche con un'estensione: il suffisso non basterebbe.
+    CHECK(zl8::sanitizeSessionName("COM5") == "_COM5" && zl8::sanitizeSessionName("lpt9.prova") == "_lpt9.prova");
+    CHECK(zl8::sanitizeSessionName("Conte") == "Conte" && zl8::sanitizeSessionName("COM10") == "COM10");
+    // Il taglio a 100 byte non spezza una lettera accentata.
+    std::string accents;
+    for (int i = 0; i < 80; ++i) accents += "\xC3\xA8";  // è
+    CHECK(zl8::sanitizeSessionName("x" + accents) == "x" + accents.substr(0, 98));
+    CHECK(zl8::utf8Prefix("citt\xC3\xA0", 5) == "citt" && zl8::utf8Prefix("citt\xC3\xA0", 6) == "citt\xC3\xA0");
     const auto def = zl8::defaultSessionName();
     CHECK(def.rfind("Sessione_", 0) == 0 && def.size() == std::string("Sessione_2026-01-01_00-00-00").size());
     CHECK(zl8::localTimeIso().size() >= 19);
@@ -2387,6 +2395,10 @@ static void testAudioFiles() {
         CHECK(std::fabs(std::sqrt(ms / 14000) - 0.3536) < 0.03);
         CHECK(r.seek(11025));
         CHECK(r.read(d.data(), 100) == 100);
+        // Oltre la fine (traccia più corta delle altre): silenzio, non l'audio di prima.
+        CHECK(r.seek(info.frames + 1000));
+        CHECK(r.read(d.data(), 100) == 0);
+        CHECK(r.seek(0) && r.read(d.data(), 100) == 100);
     }
     CHECK(std::string(kData.string()).size() > 0);
     TempDir tmp("files");
@@ -2430,6 +2442,21 @@ static void testResampler() {
     CHECK(!rs.atEnd());
     rs.process(r, up.data(), 2000);  // oltre la fine: silenzio
     CHECK(rs.atEnd() && up[2 * 1999] == 0.0f);
+    // Rapporto alto (384 kHz su 44,1): si salta oltre i campioni in memoria.
+    TempDir tmp("resampler");
+    std::vector<float> fast(384000);
+    for (size_t i = 0; i < fast.size(); ++i)
+        fast[i] = static_cast<float>(0.5 * std::sin(2 * kPi * 440 * static_cast<double>(i) / 384000.0));
+    CHECK(writeWavFloat(tmp.path / "384.wav", 1, 384000, fast));
+    zl8::AudioFileReader hr;
+    CHECK(hr.open(tmp.path / "384.wav", err));
+    rs.reset(1, 384000.0 / 44100.0);
+    std::vector<float> down(43000);
+    for (size_t i = 0; i < down.size(); i += 250) rs.process(hr, down.data() + i, 250);
+    float err2 = 0;
+    for (size_t i = 10; i < down.size(); ++i)
+        err2 = std::max(err2, std::fabs(down[i] - static_cast<float>(0.5 * std::sin(2 * kPi * 440 * static_cast<double>(i) / 44100.0))));
+    CHECK(err2 < 1e-3f);
 }
 
 // Apertura di un profilo: load() seguito subito da setRange() e stop() (o seek()),
@@ -2966,6 +2993,47 @@ static void testProfiles() {
     CHECK(!other.importFrom(outDir / "Brano Uno.json", name, err));
 }
 
+// Nomi di file con lettere accentate ed emoji, e nomi che differiscono solo per le maiuscole.
+static void testProfileFileNames() {
+    TempDir tmp("nomi");
+    const auto songs = tmp.path / "Songs";
+    const fs::path name(u8"Caff\u00E8 \u043C\u0438\u0440 \U0001F3BB.wav");
+    fs::create_directories(songs / "Audio");
+    fs::create_directories(tmp.path / "A");
+    fs::create_directories(tmp.path / "B");
+    CHECK(writeWavFloat(songs / "Audio" / name, 2, 48000, rampData(2, 480)));
+    zl8::AudioFileReader r;
+    std::string err;
+    CHECK(r.open(songs / "Audio" / name, err));
+    r.close();
+    CHECK(writeWavFloat(tmp.path / "A" / "Base.wav", 1, 48000, rampData(1, 480)));
+    CHECK(writeWavFloat(tmp.path / "B" / "base.wav", 1, 48000, rampData(1, 480)));
+    zl8::SongProfile p;
+    p.name = "Nomi";
+    p.backing.files = {songs / "Audio" / name};
+    p.multitrack.files = {tmp.path / "A" / "Base.wav", tmp.path / "B" / "base.wav"};
+    zl8::ProfileStore st(songs);
+    CHECK(st.save(p, err));
+    zl8::SongProfile b;
+    CHECK(st.load("Nomi", b, err) && zl8::missingFiles(b).empty());
+    CHECK(fs::equivalent(b.backing.files.at(0), songs / "Audio" / name));
+    fs::path out;
+    CHECK(st.exportTo("Nomi", tmp.path / "Export", out, err));
+    CHECK(fs::is_regular_file(out / "Audio" / name));
+    CHECK(fs::is_regular_file(out / "Audio" / "Base.wav") && fs::is_regular_file(out / "Audio" / "base_2.wav"));
+
+    // Uno stato del mixer illeggibile non deve rendere illeggibile l'intero profilo.
+    p.mixerJson = "{rotto";
+    CHECK(st.save(p, err) && st.load("Nomi", b, err));
+
+    // Numeri fuori scala: errore, non un'eccezione che chiude il programma.
+    zl8::AppConfig cfg;
+    CHECK(!zl8::parseConfig(R"({"version":1e999})", cfg).ok);
+    zl8::MixerModel m;
+    CHECK(!m.fromJson(R"({"version":1e999})", err));
+    CHECK(!m.monitorFromJson(0, R"({"version":1e999})", err));
+}
+
 static void testSetlists() {
     TempDir tmp("setl");
     zl8::Setlist s;
@@ -2983,6 +3051,7 @@ static void testSetlists() {
 
     zl8::SetlistStore st(tmp.path / "Setlists");
     CHECK(st.save(s, err) && st.list() == std::vector<std::string>{"Concerto"});
+    CHECK(st.exists("Concerto") && !st.exists("Altra"));
     CHECK(st.load("Concerto", b, err) && b.songs.size() == 3);
     CHECK(st.rename("Concerto", "Tour", err) && st.list() == std::vector<std::string>{"Tour"});
     CHECK(st.remove("Tour", err) && st.list().empty());
@@ -3185,6 +3254,10 @@ static void testRecordingCrashSafety() {
     CHECK(!d.empty() && std::fabs(d.back() - recSig(1, d.size() - 1)) < 1e-6f);
     std::ofstream(tmp.path / "testo.wav") << "non sono un wav, davvero no, decisamente non lo sono per niente";
     CHECK(!zl8::repairWav(tmp.path / "testo.wav", frames, err) && !err.empty());
+    // Blocco con lunghezza assurda: prima la posizione tornava a zero e il ciclo non finiva mai.
+    std::ofstream(tmp.path / "assurdo.wav", std::ios::binary)
+        << std::string("RIFF\0\0\0\0WAVEjunk\xF8\xFF\xFF\xFF", 20) << std::string(100, '\0');
+    CHECK(!zl8::repairWav(tmp.path / "assurdo.wav", frames, err));
 
     // Sessione interrotta: trovata, recuperata, poi non più proposta.
     const auto root = tmp.path / "Recordings";
@@ -3403,6 +3476,7 @@ int main(int argc, char** argv) {
     testVirtualChannels();
     testEngineBacking();
     testProfiles();
+    testProfileFileNames();
     testSetlists();
     testSceneTransitions();
     testSongSwitch();

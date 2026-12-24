@@ -1242,7 +1242,10 @@ void MainWindow::timerCb(void* self) {
 }
 
 void MainWindow::onTimer() {
-    syncChannelLists();
+    // Con un menu a tendina aperto (Fl::grab) il timer continua a girare: quello che
+    // ricostruisce menu o strisce aspetta, o eliminerebbe il widget in uso.
+    const bool menuOpen = Fl::grab() != nullptr;
+    if (!menuOpen) syncChannelLists();
     // Autosalvataggio dello stato del mixer: ogni modifica è su disco entro
     // pochi secondi, anche se il programma viene chiuso male o aggiornato.
     mixerAutosaveSec_ += kTimerSec;
@@ -1328,8 +1331,10 @@ void MainWindow::onTimer() {
     updateRecording();
     updateBacking();
     updateEffects();
-    updateLive();
-    updateUpdates();
+    if (!menuOpen) {
+        updateLive();
+        updateUpdates();
+    }
     updateRemote();
     updateDevicePopup();
     updateSecondScreen();
@@ -3569,7 +3574,7 @@ bool MainWindow::loadPlayerFiles(unsigned k, const std::vector<std::filesystem::
                 // Rinominate solo se hanno il nome predefinito o quello dato
                 // da un caricamento precedente (mai un nome scelto dall'utente).
                 if (strip.name == virtualChannelDefaultName(v) || strip.name == btAutoName_[v]) {
-                    std::string n = t.name.substr(0, 12);
+                    std::string n = utf8Prefix(t.name, 12);
                     if (t.channels == 2) n += c ? " R" : " L";
                     strip.name = n;
                     btAutoName_[v] = n;
@@ -4485,12 +4490,15 @@ Fl_Group* MainWindow::buildSetlist(int x, int y, int w, int h) {
          [](MainWindow* s) {
              const auto n = askName("Nome della scaletta:", "");
              if (n.empty()) return;
-             s->setlist_ = Setlist{};
-             s->setlist_.name = sanitizeSessionName(n);
-             s->songIdx_ = -1;
+             if (s->setlists_->exists(n)) return s->setStatus("Esiste già una scaletta con questo nome: " + sanitizeSessionName(n));
+             Setlist fresh;
+             fresh.name = sanitizeSessionName(n);
              std::string err;
-             if (!s->setlists_->save(s->setlist_, err)) return s->setStatus(err);
+             if (!s->setlists_->save(fresh, err)) return s->setStatus(err);
+             s->setlist_ = fresh;
+             s->songIdx_ = -1;
              s->setlistDirty_ = false;
+             s->rememberSetlist();
              s->refreshSetlistFiles();
              s->refreshSetlist();
          }},
@@ -4506,8 +4514,7 @@ Fl_Group* MainWindow::buildSetlist(int x, int y, int w, int h) {
              s->songIdx_ = -1;
              s->setlistDirty_ = false;
              s->preload_ = Preload{};
-             s->cfg_.live.lastSetlist = sl.name;
-             saveConfig(s->paths_.userConfig, s->cfg_, err);
+             s->rememberSetlist();
              s->refreshSetlistFiles();
              s->refreshSetlist();
          }},
@@ -4516,11 +4523,14 @@ Fl_Group* MainWindow::buildSetlist(int x, int y, int w, int h) {
              if (s->setlist_.name.empty()) {
                  const auto n = askName("Nome della scaletta:", "");
                  if (n.empty()) return;
+                 if (s->setlists_->exists(n))
+                     return s->setStatus("Esiste già una scaletta con questo nome: " + sanitizeSessionName(n));
                  s->setlist_.name = sanitizeSessionName(n);
              }
              std::string err;
              if (!s->setlists_->save(s->setlist_, err)) return s->setStatus(err);
              s->setlistDirty_ = false;
+             s->rememberSetlist();
              s->refreshSetlistFiles();
              s->refreshSetlist();
              s->setStatus("Scaletta salvata: " + s->setlist_.name);
@@ -4533,6 +4543,7 @@ Fl_Group* MainWindow::buildSetlist(int x, int y, int w, int h) {
              if (n.empty()) return;
              if (!s->setlists_->rename(s->setlist_.name, n, err)) return s->setStatus(err);
              s->setlist_.name = sanitizeSessionName(n);
+             s->rememberSetlist();
              s->refreshSetlistFiles();
              s->refreshSetlist();
          }},
@@ -4687,6 +4698,13 @@ Fl_Group* MainWindow::buildSetlist(int x, int y, int w, int h) {
     refreshSetlistFiles();
     refreshSetlist();
     return g;
+}
+
+// Scaletta da riaprire al prossimo avvio.
+void MainWindow::rememberSetlist() {
+    cfg_.live.lastSetlist = setlist_.name;
+    std::string err;
+    if (!saveConfig(paths_.userConfig, cfg_, err)) setStatus("Impostazioni non salvate: " + err);
 }
 
 void MainWindow::refreshSetlistFiles() {
@@ -5789,13 +5807,13 @@ void MainWindow::refreshStagePopup() {
 
 void MainWindow::editChannelLabel(size_t gi) {
     if (gi >= mixer_.stripCount()) return;
-    auto& s = mixer_.strip(gi);
+    const ChannelStrip shownStrip = mixer_.strip(gi);
     Fl_Group::current(nullptr);
     Fl_Window dlg(420, 210, "Etichetta del canale");
     auto* name = new Fl_Input(140, 16, 260, 28, "Nome breve");
-    name->value(s.name.c_str());
+    name->value(shownStrip.name.c_str());
     auto* label = new Fl_Input(140, 52, 260, 28, "Collegato a");
-    label->value(s.label.c_str());
+    label->value(shownStrip.label.c_str());
     label->tooltip("Cosa è attaccato al canale, es. \"Voce Marco\", \"Cassa\", \"Chitarra Luca\"");
     auto* type = new Fl_Choice(140, 88, 260, 28, "Tipo di sorgente");
     type->add("(nessuno)");
@@ -5803,11 +5821,11 @@ void MainWindow::editChannelLabel(size_t gi) {
     const auto& types = sourceTypes();
     for (size_t i = 0; i < types.size(); ++i) {
         type->add(types[i].name);
-        if (s.source == types[i].id) cur = static_cast<int>(i) + 1;
+        if (shownStrip.source == types[i].id) cur = static_cast<int>(i) + 1;
     }
     type->value(cur);
     auto* stage = new Fl_Check_Button(140, 122, 260, 26, "Sulla mappa del palco");
-    stage->value(s.stageX >= 0);
+    stage->value(shownStrip.stageX >= 0);
     auto* ok = new Fl_Return_Button(206, 166, 94, 32, "OK");
     auto* cancel = new Fl_Button(306, 166, 94, 32, "Annulla");
     int result = 0;
@@ -5818,7 +5836,10 @@ void MainWindow::editChannelLabel(size_t gi) {
     dlg.position(x() + (w() - dlg.w()) / 2, y() + (h() - dlg.h()) / 3);
     dlg.show();
     while (dlg.shown()) Fl::wait();
-    if (result != 1) return;
+    // Con la finestra aperta il mixer può essere stato ricostruito (dispositivo
+    // ricollegato, altro brano dal telefono): la striscia si riprende da capo.
+    if (result != 1 || gi >= mixer_.stripCount()) return;
+    auto& s = mixer_.strip(gi);
     s.name = name->value();
     s.label = label->value();
     s.source = type->value() > 0 ? types[static_cast<size_t>(type->value()) - 1].id : "";
@@ -6039,7 +6060,17 @@ void MainWindow::updateRemote() {
     bool changed = false;
     if (!remBusy_) {
         remBusy_ = true;  // LOAD o cambio brano possono aprire una conferma modale
-        for (const auto& c : remote_.takeCommands()) {
+        for (const auto& c : remote_.takeCommands()) remPending_.push_back(c);
+        // Un comando LIVE può ricostruire le schermate: con un menu a tendina
+        // aperto sul PC aspetta, mentre fader e mute passano subito.
+        const bool menuOpen = Fl::grab() != nullptr;
+        std::vector<RemoteCommand> todo;
+        todo.swap(remPending_);
+        for (const auto& c : todo) {
+            if (menuOpen && c.type == RemoteCommand::Type::Live) {
+                remPending_.push_back(c);
+                continue;
+            }
             applyRemoteCommand(c);
             changed = true;
         }
@@ -6407,7 +6438,8 @@ void MainWindow::readScoreControls() {
     if (!scPart_) return;
     auto& f = scoreSetup_.follow;
     const int part = scPart_->value();
-    f.partMask = part <= 0 ? 0 : uint64_t{1} << (part - 1);
+    // Senza spartito caricato (es. disco scollegato) l'elenco delle parti è vuoto: la scelta resta.
+    if (score_) f.partMask = part <= 0 ? 0 : uint64_t{1} << (part - 1);
     f.mode = static_cast<FollowMode>(std::clamp(scMode_->value(), 0, 2));
     const int in = scInput_->value();
     f.input = in <= 0 ? kFollowInputMaster : in - 1;
@@ -7092,8 +7124,9 @@ void MainWindow::updateSdCard() {
             refreshSdFiles();
         }
     }
-    // Schede inserite o tolte: controllo ogni 3 s, solo con la schermata visibile.
-    if (tabs_->value() != screens_[static_cast<size_t>(Screen::SdCard)]) return;
+    // Schede inserite o tolte: controllo ogni 3 s, solo con la schermata visibile
+    // e senza menu aperti (l'elenco delle sorgenti verrebbe rifatto sotto il menu).
+    if (Fl::grab() || tabs_->value() != screens_[static_cast<size_t>(Screen::SdCard)]) return;
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (now - sdLastCardCheck_ < 3.0) return;
     sdLastCardCheck_ = now;
@@ -7204,6 +7237,7 @@ Fl_Group* MainWindow::buildSecondScreen(int x, int y, int w, int h) {
     help->labelsize(13);
     help->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
     g->end();
+    ssScreenItems_.clear();  // menu nuovo, da riempire
     ssInfoText_.clear();  // riquadro nuovo (anche dopo una ricostruzione): testo da riscrivere
     refreshSecondScreenPanel();
     // Apertura all'avvio, a finestra principale già visibile (serve il suo schermo).
@@ -7244,25 +7278,35 @@ void MainWindow::refreshSecondScreenPanel() {
     if (!ssScreen_) return;
     const int n = std::min(Fl::screen_count(), kMaxScreens);
     const int mainScreen = shown() ? Fl::screen_num(x() + w() / 2, y() + h() / 2) : 0;
-    ssScreen_->clear();
-    ssScreen_->add("Automatico (uno diverso da quello di questa finestra)");
+    std::vector<std::string> items{"Automatico (uno diverso da quello di questa finestra)"};
     for (int i = 0; i < n; ++i) {
         int sx = 0, sy = 0, sw = 0, sh = 0;
         Fl::screen_xywh(sx, sy, sw, sh, i);
         char b[128];
         std::snprintf(b, sizeof b, "Schermo %d: %d x %d (in %d, %d)%s", i + 1, sw, sh, sx, sy,
                       i == mainScreen ? " - finestra principale" : "");
-        ssScreen_->add(menuText(b).c_str());
+        items.push_back(b);
     }
     const int want = cfg_.secondScreen.screen;
     if (want >= n) {
         char b[96];
         std::snprintf(b, sizeof b, "Schermo %d (non collegato: si usa l'automatico)", want + 1);
-        for (int i = n; i < want; ++i) ssScreen_->add(("Schermo " + std::to_string(i + 1) + " (non collegato)").c_str());
-        ssScreen_->add(menuText(b).c_str());
+        for (int i = n; i < want; ++i) items.push_back("Schermo " + std::to_string(i + 1) + " (non collegato)");
+        items.push_back(b);
     }
-    ssScreen_->value(want < 0 ? 0 : want + 1);
-    ssOpen_->value(cfg_.secondScreen.enabled);
+    // Questa funzione gira a ogni tick con la scheda aperta: il menu si rifà solo se
+    // cambia (e mai mentre è aperto) e il pulsante non si tocca durante un clic.
+    if (!Fl::grab()) {
+        if (items != ssScreenItems_) {
+            ssScreen_->clear();
+            for (const auto& it : items) ssScreen_->add(menuText(it).c_str());
+            ssScreenItems_ = std::move(items);
+        }
+        const int sel = want < 0 ? 0 : want + 1;
+        if (ssScreen_->value() != sel) ssScreen_->value(sel);
+    }
+    if (Fl::pushed() != ssOpen_ && (ssOpen_->value() != 0) != cfg_.secondScreen.enabled)
+        ssOpen_->value(cfg_.secondScreen.enabled);
 
     std::string t;
     char b[256];

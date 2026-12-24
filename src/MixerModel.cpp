@@ -171,7 +171,7 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out) {
     json j;
     try {
         j = json::parse(jsonText.begin(), jsonText.end());
-    } catch (const json::parse_error& e) {
+    } catch (const json::exception& e) {
         r.error = std::string("JSON non valido: ") + e.what();
         return r;
     }
@@ -576,7 +576,8 @@ bool readText(const fs::path& p, std::string& out) {
 bool writeText(const fs::path& p, const std::string& text) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    const fs::path tmp = p.string() + ".tmp";
+    fs::path tmp = p;
+    tmp += ".tmp";
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         out << text;
@@ -1163,7 +1164,7 @@ bool MixerModel::monitorFromJson(size_t b, std::string_view text, std::string& e
     json j;
     try {
         j = json::parse(text.begin(), text.end());
-    } catch (const json::parse_error& e) {
+    } catch (const json::exception& e) {
         error = std::string("JSON non valido: ") + e.what();
         return false;
     }
@@ -1302,7 +1303,7 @@ bool MixerModel::fromJson(std::string_view text, std::string& error) {
     json j;
     try {
         j = json::parse(text.begin(), text.end());
-    } catch (const json::parse_error& e) {
+    } catch (const json::exception& e) {
         error = std::string("JSON non valido: ") + e.what();
         return false;
     }
@@ -1454,6 +1455,13 @@ void clickFrom(const json& j, ClickSettings& c) {
     c.offsetSec = std::clamp(j.value("offsetSec", c.offsetSec), 0.0f, 10.0f);
 }
 
+// Percorso in UTF-8 con le barre "/": generic_string() su Windows userebbe la
+// codifica del sistema, mentre pathFromJson legge UTF-8.
+std::string utf8Generic(const fs::path& p) {
+    const auto u = p.generic_u8string();
+    return {u.begin(), u.end()};
+}
+
 std::string pathForJson(const fs::path& p, const fs::path& baseDir) {
     if (!baseDir.empty()) {
         std::error_code ec;
@@ -1461,10 +1469,10 @@ std::string pathForJson(const fs::path& p, const fs::path& baseDir) {
         const auto b = fs::weakly_canonical(baseDir, ec);
         if (!ec) {
             const auto rel = a.lexically_relative(b);
-            if (!rel.empty() && *rel.begin() != "..") return rel.generic_string();
+            if (!rel.empty() && *rel.begin() != "..") return utf8Generic(rel);
         }
     }
-    return p.generic_string();
+    return utf8Generic(p);
 }
 
 fs::path pathFromJson(const std::string& s, const fs::path& baseDir) {
@@ -1548,7 +1556,8 @@ int intField(const nlohmann::json& j, const char* key) {
 
 json parseMixer(const std::string& text) {
     if (text.empty()) return nullptr;
-    return json::parse(text, nullptr, false);
+    json j = json::parse(text, nullptr, false);
+    return j.is_discarded() ? json(nullptr) : j;  // scritto com'è diventerebbe "<discarded>": file illeggibile
 }
 
 bool writeText(const fs::path& file, const std::string& text, std::string& error) {
@@ -1604,15 +1613,21 @@ std::string stamp() {
     return out + "-" + buf;
 }
 
+std::string lowerAscii(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
 // Copia i file delle basi in audioDir (nomi resi unici) e aggiorna i percorsi.
 bool copyPlayerFiles(PlayerSetup& ps, const fs::path& audioDir, std::vector<std::string>& used, std::string& error) {
     std::error_code ec;
     fs::create_directories(audioDir, ec);
     for (auto& f : ps.files) {
-        std::string name = f.filename().string();
-        for (int k = 2; std::find(used.begin(), used.end(), name) != used.end(); ++k)
-            name = f.stem().string() + "_" + std::to_string(k) + f.extension().string();
-        used.push_back(name);
+        std::string name = pathText(f.filename());
+        // "Base.mp3" e "base.mp3" su Windows sono lo stesso file.
+        for (int k = 2; std::find(used.begin(), used.end(), lowerAscii(name)) != used.end(); ++k)
+            name = pathText(f.stem()) + "_" + std::to_string(k) + pathText(f.extension());
+        used.push_back(lowerAscii(name));
         const auto dst = audioDir / fs::path(std::u8string(name.begin(), name.end()));
         fs::copy_file(f, dst, fs::copy_options::overwrite_existing, ec);
         if (ec) {
@@ -2050,6 +2065,12 @@ bool SetlistStore::load(const std::string& name, Setlist& out, std::string& erro
     if (!setlistFromJson(text, out, error)) return false;
     out.name = sanitizeSessionName(name);
     return true;
+}
+
+bool SetlistStore::exists(const std::string& name) const {
+    const std::string fn = sanitizeSessionName(name) + ".json";
+    std::error_code ec;
+    return fs::exists(dir_ / fs::path(std::u8string(fn.begin(), fn.end())), ec);
 }
 
 bool SetlistStore::save(const Setlist& s, std::string& error) {
