@@ -5,7 +5,7 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Versione 1.1.2** – Fasi 1-10 del piano completate e provate in DEMO su
+> **Versione 1.3.1** – Fasi 1-10 del piano completate e provate in DEMO su
 > Linux; Fase 11 (test sul sistema reale) svolta in parte. Schermate:
 > **MIXER** (Master, MONITOR 1-4, matrice, EQ di uscita, ritorno CH7/CH8),
 > **STAGE** (mappa del palco), **SPECTRUM**, **EQUALIZER** (20 bande,
@@ -16,6 +16,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 > GPU) e **SETTINGS**.
 >
 > - Procedure d'uso passo per passo: [docs/MANUALE_PROCEDURE.md](docs/MANUALE_PROCEDURE.md)
+> - Altri mixer Zoom (L6, L6max, L-12, L12next, L-20) e interfacce: [docs/MODELLI_SUPPORTATI.md](docs/MODELLI_SUPPORTATI.md)
 > - Novità di ogni versione: [CHANGELOG.md](CHANGELOG.md)
 > - Piano, limiti hardware e prove ancora da fare: [docs/PIANO_DI_LAVORO.md](docs/PIANO_DI_LAVORO.md)
 
@@ -26,6 +27,7 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 | ![STAGE](docs/img/stage.png) **STAGE**: mappa del palco | ![MIXER, vista monitor](docs/img/monitor-ritorno.png) **MIXER** in vista monitor: mix per le spie |
 | ![EQUALIZER](docs/img/equalizer.png) **EQUALIZER** e anti-Larsen | ![RECORDING](docs/img/recording.png) **RECORDING** multitraccia |
 | ![SETLIST](docs/img/setlist.png) **SETLIST** con precarico | ![LIVE](docs/img/live.png) **LIVE** per il concerto |
+| ![SPECTRUM](docs/img/spectrum.png) **SPECTRUM**: un analizzatore per ogni ingresso | ![BACKING TRACK](docs/img/backing.png) **BACKING TRACK**: basi, multitraccia e click |
 | ![EFFECTS](docs/img/effects.png) **EFFECTS**: cassa armonica, drive e riverbero per il violino elettrico | ![SPARTITO](docs/img/spartito.png) **SPARTITO**: lo spartito MusicXML segue i musicisti, con il direttore per tablet e secondo schermo |
 | ![Secondo monitor](docs/img/secondo-monitor.png) **Secondo monitor**: stato, meter, spettro e spettrogramma del Master, disegnati dalla GPU | ![SCHERMO 2](docs/img/schermo-2.png) **SCHERMO 2**: scelta dello schermo, dei pannelli e della grafica GPU |
 | ![ACCORDATORE](docs/img/accordatore.png) **ACCORDATORE**: accordatore cromatico e per corde (violino, viola, violoncello, chitarra, basso...), La regolabile | ![SCHEDA SD](docs/img/scheda-sd.png) **SCHEDA SD**: progetti registrati dallo L-8 sulla scheda, copia sul PC e ascolto nelle basi |
@@ -38,7 +40,8 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 | CMake | ≥ 3.24 (incluso in VS 2022) | ≥ 3.24 |
 | Altro | Git (per scaricare le dipendenze) | Git, Ninja, pacchetti di sviluppo X11 (vedi sotto) |
 
-Le dipendenze (FLTK 1.4.5, nlohmann/json 3.12, RtAudio 6.0.1, KissFFT, dr_libs, stb_vorbis) vengono
+Le dipendenze (FLTK 1.4.5, nlohmann/json 3.12, RtAudio 6.0.1, KissFFT, dr_libs,
+stb_vorbis, cpp-httplib, QR-Code-generator, pugixml, miniz) vengono
 scaricate e compilate automaticamente da CMake al primo avvio (serve connessione
 Internet). Su Windows RtAudio viene compilato con **ASIO** e **WASAPI**; su
 Linux con **ALSA** e, se i pacchetti di sviluppo sono presenti, **PulseAudio**
@@ -58,7 +61,29 @@ sudo apt install build-essential cmake ninja-build git \
 ```
 
 `libgl-dev` e `libglu1-mesa-dev` servono alla grafica GPU (OpenGL) del secondo
-monitor; senza, configura con `-DZL8_GPU=OFF`.
+monitor. Se mancano, il programma si compila lo stesso (con un avviso) e il
+secondo monitor è disegnato dal processore; `-DZL8_GPU=OFF` la esclude sempre.
+
+## Installazione su Windows (senza compilare)
+
+Avvia `ZoomL8Advanced-<versione>-windows-x64-setup.exe` (Windows 10/11 a 64
+bit) e scegli se installare solo per te o per tutti gli utenti. Non servono
+altri componenti; se manca il driver ZOOM L-8 l'ultima pagina propone di aprire
+il sito Zoom. L'installer non ha una firma digitale: SmartScreen può mostrare
+"PC protetto da Windows" (*Ulteriori informazioni > Esegui comunque*).
+
+Per aggiornare si avvia l'installer nuovo sopra quello vecchio. Impostazioni,
+profili, scalette e registrazioni stanno in `%APPDATA%\ZoomL8Advanced` e
+restano anche dopo la disinstallazione.
+
+Per creare l'installer (Visual Studio 2022, Git e Inno Setup 6.3+):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\crea-pacchetto.ps1
+```
+
+GitHub Actions (*Pacchetto Windows*) fa lo stesso a ogni push e lascia
+l'installer tra gli *Artifacts*; un tag `v1.2.0` lo pubblica nelle Releases.
 
 ## Compilazione
 
@@ -125,8 +150,8 @@ cambia (usa il `fluid` della FLTK esterna o quello nel PATH).
 
 La soluzione generata contiene solo ciò che serve: **ZoomL8Advanced**
 (progetto di avvio) e **zl8_core**; in *Dipendenze* le librerie di terze parti
-compilate dai sorgenti (`zl8_rtaudio`, `zl8_kissfft`, `zl8_audiofile` e, solo
-senza FLTK esterna, i progetti `fltk*`); in *Strumenti* `zl8_tests`,
+compilate dai sorgenti (`zl8_rtaudio`, `zl8_kissfft`, `zl8_audiofile`,
+`zl8_qrcodegen`, `zl8_scorexml` e, solo senza FLTK esterna, i progetti `fltk*`); in *Strumenti* `zl8_tests`,
 `zl8_diag` e `zl8_gitinfo`; in *CMakePredefinedTargets* ALL_BUILD,
 ZERO_CHECK e RUN_TESTS di CMake. RtAudio non usa più il suo CMake, quindi
 spariscono `rtaudio_uninstall`, `Continuous`, `Experimental`, `Nightly`,
@@ -194,7 +219,7 @@ Lì si trovano `config/` (user.json, mixer.json, finestra.json, spartito.json,
 accordatore.json, log), `Profiles/`, `Setlists/` e `Recordings/`. La cartella in
 uso è indicata in SETTINGS e da `ZoomL8Advanced --check`.
 
-- Al primo avvio di questa versione le impostazioni trovate accanto
+- Al primo avvio di una versione dalla 0.23 in poi le impostazioni trovate accanto
   all'eseguibile vengono copiate nella cartella globale e le registrazioni
   spostate (nota in `config/migrazione.log`). Le versioni successive non le
   sovrascrivono più.
@@ -272,7 +297,11 @@ Dal telefono: fader, mute, solo e pan dei canali e del Master, le mandate dei
 4 MONITOR (ogni musicista può regolarsi il proprio ascolto) e i pulsanti della
 schermata LIVE. Lo stato si aggiorna 4 volte al secondo, con i livelli.
 Con **Salva** porta, PIN e "Avvia all'apertura" finiscono in `config/user.json`
-(sezione `remote`). Dopo 5 PIN errati un dispositivo resta bloccato per 30 s.
+(sezione `remote`). Al primo uso il programma propone un PIN casuale di 6 cifre.
+Dopo 5 PIN errati un dispositivo resta bloccato per 30 s; dopo 30 errori in un
+minuto, da qualsiasi dispositivo, i nuovi accessi si fermano per un minuto (chi è
+già entrato continua). I dati viaggiano in chiaro (HTTP): usa l'hotspot del PC o
+una rete Wi-Fi con password, non quella aperta al pubblico.
 La connessione è HTTP semplice (non cifrata): usala su una rete tua.
 
 ### Monitor ed EQ
@@ -285,6 +314,7 @@ strisce, come i tasti MASTER e MIX A/B/C dello L-8:
   MASTER a destra; con il ritorno CH7/CH8 attivo non ha uscite USB.
 - **MONITOR 1-4**: ogni striscia è la mandata pre-fader di un ingresso verso
   quel monitor (indipendente dai fader del Master).
+
 **MATRICE** mostra tutti gli ingressi verso i 4 monitor insieme. A destra:
 nome, uscite L/R, MONO, MUTE, fader generale, meter e preset
 (`Profiles/Monitor/`). Con il solo L-8 le uscite disponibili sono USB1-2
@@ -477,6 +507,9 @@ qualcosa di nuovo.
 3. alla fine chiede **Riavvia ora / Più tardi**. Con una registrazione in
    corso il riavvio è rimandato.
 
+Il programma installato con l'installer per Windows non ha i sorgenti: al posto
+di **Aggiorna** c'è **Scarica**, che apre la pagina delle Releases.
+
 Con **e installa da solo** (attivo di serie) la verifica all'avvio, se trova
 novità su GitHub, scarica e compila senza chiedere; il riavvio resta sempre
 una scelta tua. L'uscita di git e CMake finisce in `config/aggiornamento.log`.
@@ -517,6 +550,15 @@ sulla CPU: mandare ogni buffer alla GPU e ritorno aggiungerebbe latenza.
 Con una FLTK esterna compilata senza OpenGL (`FLTK_BUILD_GL=OFF`) il programma
 si compila lo stesso e usa il disegno normale.
 
+## Problemi noti
+
+- **Base ferma a 00:00 con PLAY acceso** dopo aver aperto un profilo non
+  precaricato (il primo brano, o un brano aperto con CARICA): premi **STOP** e
+  poi di nuovo **PLAY**. Vale anche con AUTOPLAY. I brani richiamati dalla
+  scaletta quando sono già precaricati partono subito.
+- **Tempo di registrazione fermo in LIVE**: avanza solo mentre è aperta la
+  scheda RECORDING. La registrazione continua regolarmente.
+
 ## Diagnostica dello Zoom L-8 (`zl8_diag`)
 
 Lo strumento verifica sul mixer reale le ipotesi del piano (canali, frequenze,
@@ -549,32 +591,41 @@ ZoomL8Advanced/
 ├── README.md
 ├── CHANGELOG.md            novità di ogni versione
 ├── packaging/linux/        installazione, disinstallazione, pacchetto precompilato
+├── packaging/windows/      installer (Inno Setup), icona, prova automatica
 ├── docs/PIANO_DI_LAVORO.md piano a fasi, ipotesi da verificare sullo L-8
 ├── docs/MANUALE_PROCEDURE.md procedure d'uso passo per passo
+├── docs/img/  docs/esempi/ immagini della documentazione, spartito di prova
+├── cmake/GitInfo.cmake     commit e branch letti a ogni compilazione
+├── ui/                     pannelli FLUID (ZoomL8Panels.fl e file generati)
+├── web/                    pagine per telefono (remote.html) e direttore (direttore.html)
 ├── include/
 │   ├── AudioApp.h          nucleo: config, modello, motore, DSP (senza GUI)
 │   └── GuiApp.h            GUI FLTK
 ├── src/
 │   ├── main.cpp            avvio, argomenti, caricamento configurazione
-│   ├── MixerModel.cpp      configurazione JSON, cartelle; poi mixer/profili/scene
+│   ├── MixerModel.cpp      configurazione JSON, cartelle dati, mixer, profili, scene, scalette
 │   ├── AudioEngine.cpp     motore audio, DEMO, meter, limiter, latenza
-│   ├── DSPProcessor.cpp    (Fase 4-8) FFT, EQ, anti-Larsen, click
+│   ├── DSPProcessor.cpp    FFT, EQ, anti-Larsen, click
 │   ├── EffectsProcessor.cpp effetti d'insert (corpo acustico, drive, riverbero...)
 │   ├── ScoreFollower.cpp   spartito MusicXML che segue l'esecuzione
 │   ├── Tuner.cpp           accordatore (altezza con il metodo di McLeod)
 │   ├── SdCard.cpp          scheda SD dello L-8: progetti, intestazioni WAV, copia
-│   ├── RecordingEngine.cpp (Fase 7-8) registrazione, lettura basi
+│   ├── RecordingEngine.cpp registrazione, lettura basi
+│   ├── RemoteServer.cpp    server web per telefono e direttore (REMOTE)
+│   ├── SecondScreen.cpp    finestra del secondo monitor e grafica GPU
 │   ├── ZoomL8Device.cpp    dispositivi audio, riconoscimento L-8, nomi canali
 │   ├── DiagTool.cpp        strumento diagnostico zl8_diag
 │   ├── MainWindow.cpp      finestra e schermate
 │   └── CustomWidgets.cpp   tema e controlli stile L-8
 ├── tests/test_main.cpp     test funzionali (CTest); tests/data: file audio di prova
-│   (test_effects.cpp, test_remote.cpp, test_update.cpp, test_score.cpp, test_tuner.cpp)
+│   (test_effects.cpp, test_remote.cpp, test_update.cpp, test_score.cpp, test_tuner.cpp,
+│   test_sdcard.cpp)
 ├── config/default.json
 ├── Profiles/  Setlists/  Recordings/
 ```
 
-Rispetto alla struttura indicata nelle specifiche sono stati aggiunti solo
-`include/GuiApp.h` (per tenere il motore audio indipendente dalla GUI),
-`src/DiagTool.cpp` (strumento diagnostico separato dall'app), `tests/`,
-`docs/` e `CMakePresets.json`.
+La struttura parte da quella delle specifiche. In più ci sono
+`include/GuiApp.h` (tiene il motore audio indipendente dalla GUI),
+`src/DiagTool.cpp` (strumento diagnostico separato dall'app), un file sorgente
+per ogni funzione aggiunta dopo la Fase 10, `ui/`, `web/`, `packaging/`,
+`cmake/`, `tests/`, `docs/` e `CMakePresets.json`.

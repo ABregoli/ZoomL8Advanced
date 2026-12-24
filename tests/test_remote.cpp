@@ -156,4 +156,45 @@ void testRemoteServerHttp() {
     st = cli2.Get("/api/state");
     CHECK(st && st->status == 200);
     srv.stop();
+
+    // Un altro sito aperto nel browser non può comandare il mixer né leggere lo stato.
+    CHECK(srv.start("127.0.0.1", 0, "", err));
+    httplib::Client web("127.0.0.1", static_cast<int>(srv.port()));
+    const std::string self = "127.0.0.1:" + std::to_string(srv.port());
+    const char* cmd = R"({"t":"master","pos":1})";
+    auto r = web.Post("/api/cmd", httplib::Headers{{"Origin", "http://altro-sito.example"}}, cmd, "text/plain");
+    CHECK(r && r->status == 403 && srv.takeCommands().empty());
+    r = web.Post("/api/cmd", httplib::Headers{{"Origin", "null"}}, cmd, "text/plain");
+    CHECK(r && r->status == 403 && srv.takeCommands().empty());
+    r = web.Get("/api/state", httplib::Headers{{"Host", "altro-sito.example"}});
+    CHECK(r && r->status == 403);
+    r = web.Post("/api/cmd", httplib::Headers{{"Origin", "http://" + self}}, cmd, "application/json");
+    CHECK(r && r->status == 200 && srv.takeCommands().size() == 1);
+    r = web.Get("/");
+    CHECK(r && r->get_header_value("X-Frame-Options") == "DENY" && r->has_header("Content-Security-Policy"));
+    srv.stop();
+
+    CHECK(zl8::isLocalHostName("192.168.137.1:8080") && zl8::isLocalHostName("localhost:8080"));
+    CHECK(zl8::isLocalHostName("pc-palco:8080") && zl8::isLocalHostName("pc.local") && zl8::isLocalHostName("[::1]:8080"));
+    CHECK(!zl8::isLocalHostName("sito.example:8080") && !zl8::isLocalHostName("192.168.1.1.sito.example") && !zl8::isLocalHostName(""));
+
+    // Troppi codici errati in tutto: fermati i nuovi, non chi è già entrato.
+    // (Linux risponde su tutta la rete 127.0.0.0/8: ogni indirizzo è un apparecchio diverso.)
+#ifdef __linux__
+    CHECK(srv.start("0.0.0.0", 0, "13579", err));
+    auto ask = [&](const std::string& from, const std::string& pin) {
+        httplib::Client c("127.0.0.1", static_cast<int>(srv.port()));
+        c.set_interface(from);
+        const auto x = c.Get("/api/state", httplib::Headers{{"X-ZL8-PIN", pin}});
+        return x ? x->status : -1;
+    };
+    CHECK(ask("127.0.0.2", "13579") == 200);
+    for (int i = 0; i < zl8::RemoteServer::kMaxTotalPinFailures; ++i) CHECK(ask("127.0.1." + std::to_string(i + 1), "00000") == 401);
+    CHECK(ask("127.0.2.1", "13579") == 429);
+    CHECK(ask("127.0.0.2", "13579") == 200);
+    srv.stop();
+#endif
+
+    const auto a = zl8::randomRemotePin(), b = zl8::randomRemotePin(), c3 = zl8::randomRemotePin();
+    CHECK(a.size() == 6 && a.find_first_not_of("0123456789") == std::string::npos && !(a == b && b == c3));
 }

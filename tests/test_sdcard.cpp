@@ -213,6 +213,34 @@ void testNamesAndScan() {
     makeProject(low / "project" / "abc", 480);
     CHECK(sdLooksLikeL8(low) && scanSdCard(low).projects.size() == 1);
     CHECK(!scanSdCard(card / "non_esiste").l8);
+    // Schede di altri LiveTrak: coppie TRACK09_10, continuazioni con "-NN" e
+    // "_NNN", cartelle RECORDER (L6) e FOLDER01... (L-20).
+    const auto other = tempDir("altri");
+    const auto l20 = other / "FOLDER02" / "PROVA";
+    const auto mono = makeWav(WavSpec(1, 48000, 24, 480)), stereo = makeWav(WavSpec(2, 48000, 24, 480));
+    writeFile(l20 / "TRACK16.WAV", mono);
+    writeFile(l20 / "TRACK09.WAV", mono);
+    writeFile(l20 / "TRACK09-01.WAV", mono);
+    writeFile(l20 / "TRACK17_18.WAV", stereo);
+    writeFile(l20 / "TRACK17_18-02.WAV", stereo);
+    writeFile(l20 / "MASTER.WAV", stereo);
+    const auto l6 = other / "RECORDER" / "250314_184820";
+    writeFile(l6 / "TRACK03_ST.WAV", stereo);
+    writeFile(l6 / "TRACK01_001.WAV", mono);
+    writeFile(l6 / "TRACK01.WAV", mono);
+    CHECK(sdLooksLikeL8(other));
+    const auto oc = scanSdCard(other);
+    CHECK(oc.l8 && oc.projects.size() == 2);
+    auto labels = [](const SdProject& p) {
+        std::string t;
+        for (const auto& f : p.files) t += f.label() + ";";
+        return t;
+    };
+    CHECK(labels(oc.projects[0]) == "CH1;CH1 (parte 2);CH3 ST;");
+    CHECK(labels(oc.projects[1]) == "CH9;CH9 (parte 2);CH16;CH17/18 ST;CH17/18 ST (parte 3);MASTER;");
+    CHECK(sdCopyPlan(oc.projects[1], "dest")[0].to.parent_path() == fs::path("dest") / "FOLDER02" / "PROVA");
+    CHECK(sdCopyPlan(oc.projects[0], "dest")[0].to.parent_path() == fs::path("dest") / "PROJECT" / "250314_184820");
+    fs::remove_all(other);
     (void)findL8Cards();  // non deve bloccarsi né lanciare eccezioni
     fs::remove_all(low);
     fs::remove_all(card);

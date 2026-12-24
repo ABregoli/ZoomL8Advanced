@@ -400,7 +400,7 @@ public:
         fl_color(fl_rgb_color(20, 20, 22));
         fl_rectf(x(), y(), w(), h());
         const int H = h();
-        const int big = std::clamp(H * 36 / 100, 16, 48), small = std::clamp(H * 20 / 100, 11, 24);
+        const int big = std::clamp(H * 36 / 100, 16, 48), smallText = std::clamp(H * 20 / 100, 11, 24);
         // Orologio a destra.
         const std::string clock = clockNow();
         fl_font(FL_HELVETICA_BOLD, big + 6);
@@ -413,7 +413,7 @@ public:
         fl_color(st_.recording ? fl_rgb_color(170, 30, 30) : fl_rgb_color(36, 36, 40));
         fl_rectf(recX, recY, recW, recH);
         fl_color(fl_rgb_color(240, 240, 240));
-        fl_font(FL_HELVETICA_BOLD, small);
+        fl_font(FL_HELVETICA_BOLD, smallText);
         fl_draw(st_.rec.c_str(), recX, recY, recW, recH, FL_ALIGN_CENTER | FL_ALIGN_CLIP);
         // Brano e scena a sinistra, base e click al centro.
         const int lw = w() - recW - 40;
@@ -421,14 +421,14 @@ public:
         fl_font(FL_HELVETICA_BOLD, big);
         fl_draw(st_.song.c_str(), x() + 12, y() + 4, lw * 55 / 100, H * 50 / 100, FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
         fl_color(fl_rgb_color(200, 200, 205));
-        fl_font(FL_HELVETICA, small);
+        fl_font(FL_HELVETICA, smallText);
         fl_draw((st_.scene + "    " + st_.next).c_str(), x() + 12, y() + H * 52 / 100, lw * 55 / 100, H * 44 / 100,
                 FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
         const int mx = x() + 12 + lw * 57 / 100, mw = lw * 43 / 100;
-        fl_font(FL_HELVETICA_BOLD, small + 2);
+        fl_font(FL_HELVETICA_BOLD, smallText + 2);
         fl_color(fl_rgb_color(235, 235, 235));
         fl_draw(st_.player.c_str(), mx, y() + 4, mw, H * 50 / 100, FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
-        fl_font(FL_HELVETICA, small);
+        fl_font(FL_HELVETICA, smallText);
         fl_color(st_.engineRunning ? fl_rgb_color(200, 200, 205) : fl_rgb_color(230, 120, 30));
         fl_draw(st_.engineRunning ? st_.click.c_str() : "MOTORE AUDIO FERMO", mx, y() + H * 52 / 100, mw, H * 44 / 100,
                 FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
@@ -538,8 +538,8 @@ void SecondScreenWindow::setChannels(const std::vector<std::string>& inputs,
     busMeters_->setChannels(bus);
     std::vector<std::string> in;
     for (const auto& n : inputs) {
-        // Ingressi MASTER L/R dello L-8 (non il Master del software).
-        if (n.rfind("MASTER ", 0) == 0) in.push_back("L-8 " + n.substr(7));
+        // Ingressi MASTER L/R del mixer (non il Master del software).
+        if (n.rfind("MASTER ", 0) == 0) in.push_back("MST " + n.substr(7));
         else in.push_back(shortName(n, 7));
     }
     inMeters_->setChannels(in.empty() ? std::vector<std::string>{"-"} : in);

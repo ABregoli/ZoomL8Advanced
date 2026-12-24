@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 1.1.2
+    VERSION 1.3.1
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -21,6 +21,17 @@ option(ZL8_BUILD_TESTS "Compila i test funzionali" ON)
 # il secondo monitor usa il disegno normale (CPU).
 option(ZL8_GPU "Grafica accelerata dalla GPU (OpenGL) per il secondo monitor" ON)
 
+# Pacchetto da distribuire (packaging/windows/crea-pacchetto.ps1): il programma
+# non dipende dai sorgenti né dalla cartella di compilazione. SETTINGS >
+# AGGIORNAMENTI rimanda alle release di GitHub invece di ricompilare; su
+# Windows niente finestra di console e runtime C++ incluso nell'eseguibile
+# (nessun "Visual C++ Redistributable" da installare).
+option(ZL8_PACKAGE "Compila il programma per il pacchetto installabile" OFF)
+if(ZL8_PACKAGE AND MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    set(FLTK_MSVC_RUNTIME_DLL OFF CACHE BOOL "" FORCE)
+endif()
+
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     message(WARNING "Build nella cartella dei sorgenti: usa i preset (cartella build/) "
                     "per non mescolare file generati e codice. Vedi README.md.")
@@ -32,6 +43,10 @@ endif()
 
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
+# Un tag di git si può spostare su altro codice: dopo il download si controlla
+# che ogni libreria sia esattamente al commit verificato. Aggiornando una
+# libreria vanno cambiati insieme GIT_TAG e ATTESO.
+set(ZL8_VERIFICA_COMMIT ${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerificaCommit.cmake)
 
 # --- FLTK 1.4 (GUI) -----------------------------------------------------------
 # Due possibilità:
@@ -89,12 +104,14 @@ else()
     FetchContent_Declare(fltk
         GIT_REPOSITORY https://github.com/fltk/fltk.git
         GIT_TAG        release-1.4.5
-        GIT_SHALLOW    TRUE)
+        GIT_SHALLOW    TRUE
+        PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=a9b1113516ffd15fc7602a6d425a317df30f4720 -P ${ZL8_VERIFICA_COMMIT})
 endif()
 
 # --- nlohmann/json (configurazioni, profili, scene, scalette) ----------------
 FetchContent_Declare(nlohmann_json
     URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
     FIND_PACKAGE_ARGS 3.11 CONFIG)
 
 # --- RtAudio 6 (I/O audio) -----------------------------------------------------
@@ -107,6 +124,7 @@ FetchContent_Declare(rtaudio
     GIT_REPOSITORY https://github.com/thestk/rtaudio.git
     GIT_TAG        6.0.1
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=b4f04903312e0e0efffbe77655172e0f060dc085 -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- KissFFT (Fase 4, analizzatori; licenza BSD-3) ---------------------------
@@ -116,6 +134,7 @@ FetchContent_Declare(kissfft
     GIT_REPOSITORY https://github.com/mborgerding/kissfft.git
     GIT_TAG        131.2.0
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=7bce4153c6bc8aba2db0e889e576f9d00505cbe1 -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- dr_libs (Fase 7-8: file audio; pubblico dominio / MIT-0) ----------------
@@ -139,6 +158,7 @@ FetchContent_Declare(httplib
     GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
     GIT_TAG        v0.70.0
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=1f59c57662156cc07bd7638b68534d90b430dff1 -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- QR Code generator di Nayuki (QR dell'indirizzo per il telefono; MIT) ---
@@ -146,6 +166,7 @@ FetchContent_Declare(qrcodegen
     GIT_REPOSITORY https://github.com/nayuki/QR-Code-generator.git
     GIT_TAG        v1.8.0
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=720f62bddb7226106071d4728c292cb1df519ceb -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- pugixml (spartiti MusicXML; licenza MIT) --------------------------------
@@ -153,6 +174,7 @@ FetchContent_Declare(pugixml
     GIT_REPOSITORY https://github.com/zeux/pugixml.git
     GIT_TAG        v1.15
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=ee86beb30e4973f5feffe3ce63bfa4fbadf72f38 -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- miniz (spartiti compressi .mxl = zip; licenza MIT) ----------------------
@@ -298,6 +320,7 @@ endif()
 add_library(zl8_core STATIC
     src/MixerModel.cpp
     src/AudioEngine.cpp
+    src/MixerCatalog.cpp
     src/DSPProcessor.cpp
     src/EffectsProcessor.cpp
     src/RecordingEngine.cpp
@@ -360,6 +383,13 @@ if(ZL8_FLUID_REGENERATE)
         COMMENT "FLUID: rigenerazione di ui/ZoomL8Panels.cxx/.h")
 endif()
 
+# Windows: icona e versione nelle proprietà dell'eseguibile.
+if(WIN32)
+    set(ZL8_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/zoom-l8-advanced.ico)
+    configure_file(packaging/windows/risorse.rc.in ${CMAKE_CURRENT_BINARY_DIR}/zl8_risorse.rc @ONLY)
+    target_sources(ZoomL8Advanced PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/zl8_risorse.rc)
+endif()
+
 # Commit e branch compilati (verifica degli aggiornamenti da GitHub).
 set(ZL8_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # Subito alla configurazione (il file esiste prima della prima compilazione),
@@ -373,11 +403,19 @@ add_custom_target(zl8_gitinfo
     COMMENT "Commit dei sorgenti per la verifica degli aggiornamenti")
 add_dependencies(ZoomL8Advanced zl8_gitinfo)
 target_include_directories(ZoomL8Advanced PRIVATE ${ZL8_GENERATED_DIR})
-target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-    # Per ricompilarsi dopo un aggiornamento (SETTINGS > AGGIORNAMENTI).
-    ZL8_BINARY_DIR="${CMAKE_BINARY_DIR}"
-    ZL8_BUILD_CONFIG="$<CONFIG>"
-    ZL8_CMAKE_COMMAND="${CMAKE_COMMAND}")
+if(ZL8_PACKAGE)
+    target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_PACKAGED=1 ZL8_SOURCE_DIR="" ZL8_BINARY_DIR=""
+        ZL8_BUILD_CONFIG="" ZL8_CMAKE_COMMAND="")
+    if(MSVC)  # programma a finestre con la normale main()
+        target_link_options(ZoomL8Advanced PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+    endif()
+else()
+    target_compile_definitions(ZoomL8Advanced PRIVATE ZL8_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        # Per ricompilarsi dopo un aggiornamento (SETTINGS > AGGIORNAMENTI).
+        ZL8_BINARY_DIR="${CMAKE_BINARY_DIR}"
+        ZL8_BUILD_CONFIG="$<CONFIG>"
+        ZL8_CMAKE_COMMAND="${CMAKE_COMMAND}")
+endif()
 
 # Copia config/ e le cartelle dati accanto all'eseguibile.
 add_custom_command(TARGET ZoomL8Advanced POST_BUILD
@@ -468,4 +506,12 @@ if(UNIX AND NOT APPLE)
             COMPONENT ZoomL8Advanced)
     install(FILES packaging/linux/zoom-l8-advanced.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
             COMPONENT ZoomL8Advanced)
+endif()
+
+# --- Installazione (Windows) -------------------------------------------------
+# cmake --install <build> --config Release --component ZoomL8Advanced --prefix <cartella>
+# Contenuto dell'installer (packaging/windows/ZoomL8Advanced.iss).
+if(WIN32)
+    install(TARGETS ZoomL8Advanced zl8_diag RUNTIME DESTINATION . COMPONENT ZoomL8Advanced)
+    install(FILES config/default.json DESTINATION config COMPONENT ZoomL8Advanced)
 endif()

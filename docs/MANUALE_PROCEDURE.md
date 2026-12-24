@@ -5,8 +5,9 @@ procedura dice cosa fare **nel programma** e cosa fare **sul mixer L-8**.
 Per la descrizione completa delle schermate vedi il [README](../README.md);
 per i limiti hardware dello L-8 vedi [PIANO_DI_LAVORO.md](PIANO_DI_LAVORO.md).
 
-> Le procedure 3 e 4 (ritorno su CH7/CH8) non sono ancora state provate con
-> lo L-8 reale: alla prima prova controlla i livelli con volumi bassi.
+> Il ritorno su CH7 (procedura 3) è stato usato con lo L-8 reale per sentire gli
+> effetti; il ritorno su CH8 e le tre spie insieme (procedura 4) non ancora:
+> alla prima prova controlla i livelli con volumi bassi.
 
 ## Indice
 
@@ -25,6 +26,10 @@ per i limiti hardware dello L-8 vedi [PIANO_DI_LAVORO.md](PIANO_DI_LAVORO.md).
 13. [Accordare uno strumento (ACCORDATORE)](#13-accordare-uno-strumento-accordatore)
 14. [Leggere la scheda SD dello L-8 (SCHEDA SD)](#14-leggere-la-scheda-sd-dello-l-8-scheda-sd)
 15. [Usare un secondo monitor (SCHERMO 2)](#15-usare-un-secondo-monitor-schermo-2)
+16. [Dare un nome ai canali e disegnare il palco (STAGE)](#16-dare-un-nome-ai-canali-e-disegnare-il-palco-stage)
+17. [Suonare con le basi e il click (BACKING TRACK)](#17-suonare-con-le-basi-e-il-click-backing-track)
+18. [Leggere lo spettro di un canale (SPECTRUM)](#18-leggere-lo-spettro-di-un-canale-spectrum)
+19. [Chiudere il programma e salvare le impostazioni](#19-chiudere-il-programma-e-salvare-le-impostazioni)
 
 ## Come viaggia l'audio
 
@@ -183,7 +188,7 @@ Se chiudi il programma durante una registrazione, scegli **Salva e chiudi**.
 
 ## 7. Preparare una serata: profili, scene e scaletta
 
-1. Per ogni brano: regola mixer, monitor, EQ, basi e click, poi in
+1. Per ogni brano: regola mixer, monitor, EQ, basi e click (procedura 17), poi in
    **SONG PROFILES** premi **NUOVO** (o **SALVA**).
 2. In **SCENES** crea le parti del brano (intro, strofa, ritornello) con
    **NUOVA**; **AGGIORNA** per correggerle.
@@ -204,7 +209,7 @@ Se chiudi il programma durante una registrazione, scegli **Salva e chiudi**.
 ## 8. Far regolare la spia ai musicisti dal telefono
 
 1. Metti PC e telefoni sulla stessa rete (hotspot del PC o stesso Wi-Fi).
-2. Schermata **REMOTE**: scegli un **PIN** e premi **Avvia** (su Windows
+2. Schermata **REMOTE**: tieni il **PIN** proposto (o scegline uno) e premi **Avvia** (su Windows
    consenti il firewall per le reti private).
 3. Ogni musicista inquadra il **QR code**, inserisce il PIN e regola le
    mandate del proprio monitor (MONITOR 1 = spia su CH7, MONITOR 2 = spia
@@ -234,9 +239,7 @@ aperte e mostra cosa ha recuperato (si perdono al massimo gli ultimi
    fuori dalla cartella del programma. I file `config/...` citati in questo
    manuale sono lì.
 5. Se hai cambiato mixer o configurazione, prima del riavvio (e a ogni
-   chiusura) il programma chiede **Salva / Non salvare**: con *Non salvare* al
-   prossimo avvio tornano le ultime impostazioni salvate. Dopo una chiusura
-   forzata chiede se recuperare le modifiche.
+   chiusura) il programma chiede **Salva / Non salvare** (procedura 19).
 
 ![Riquadro AGGIORNAMENTI in SETTINGS](img/aggiornamenti.png)
 
@@ -314,10 +317,19 @@ tempo attuale, più la prossima indicazione (lettera, dinamica, *rit.*).
      mentre taci: **Silenzio dB** va fra i due valori (es. -48).
      **Fermo dopo** = quanto silenzio, dove lo spartito ha note, vuol dire
      "si sono fermati" (0,6 s).
+     **Tolleranza** (semitoni, 0-3, predefinita 1): quanto una nota suonata
+     può essere lontana da quella scritta e contare ancora. Il direttore
+     serve a far andare avanti, non a controllare l'intonazione: con una
+     tolleranza alta conta di più il tempo e meno le singole note, quindi
+     stonature e note sbagliate non lo fermano. Abbassala solo se il
+     direttore "salta" fra passaggi simili.
    - *Base (BACKING TRACK)*: segue la base che sta suonando; **Base:
      inizio** = secondo della base in cui cade la battuta 1.
-   - *Libero*: va da solo al tempo scritto (**Libero %**): per provare il
-     display senza suonare.
+   - *Tempo fisso (non ascolta)*: l'ascolto è spento e il direttore va ai
+     **BPM fissi** impostati (movimenti al minuto, come li mostra il
+     direttore: in 6/8 il movimento è la semiminima puntata), senza seguire
+     il suonato. **BPM fissi** = 0 usa il tempo scritto nello spartito.
+     Serve anche per provare il display senza suonare.
 4. **AVVIA**: in Ascolto aspetta il primo suono e parte con i musicisti.
    **Dall'inizio**, **Battuta** + **Vai**, o un clic sul rullo in basso
    fanno ripartire da un punto (es. una prova dalla lettera B).
@@ -460,3 +472,79 @@ La schermata **SCHEDA SD** li elenca, li copia sul PC e li carica nelle basi.
 > Lo spettrogramma mostra gli ultimi ~17 secondi: una riga verticale chiara
 > che non se ne va è una risonanza o l'inizio di un Larsen.
 
+
+## 16. Dare un nome ai canali e disegnare il palco (STAGE)
+
+Serve per sapere a colpo d'occhio cosa è collegato a ogni canale.
+
+1. In **MIXER**, vista **MASTER**, clicca il riquadro **+ etichetta** sotto il
+   nome di un canale: scrivi a cosa è collegato (es. *Voce Marco - SM58*) e
+   scegli il tipo di sorgente.
+2. Apri **STAGE**: in alto c'è il fondo del palco, in basso il pubblico.
+   Scegli un canale nella lista e clicca un'icona della **LIBRERIA**, oppure
+   **Sul palco** se il tipo è già scelto: il canale compare sulla mappa.
+3. **Trascina** ogni sorgente dove si trova davvero.
+4. **Clic** su una sorgente: si apre un mini mixer con fader, pan, SOLO, MUTE
+   ed etichetta. **Clic destro**: la toglie dalla mappa (il canale resta nel
+   MIXER).
+
+![STAGE: sei sorgenti con etichetta, livello e volume](img/stage.png)
+
+Ogni riquadro mostra il volume del fader e il livello d'ingresso. Etichette e
+posizioni si salvano con il mixer e nei profili; cambiare scena non le tocca.
+
+## 17. Suonare con le basi e il click (BACKING TRACK)
+
+1. Apri **BACKING TRACK**. **Carica base...** per un file stereo,
+   **Carica tracce...** per più file che partono insieme (fino a 8 canali).
+   Formati: WAV, AIFF, FLAC, MP3, OGG.
+2. **PLAY** parte e mette in pausa, **STOP** torna all'inizio; un clic sulla
+   forma d'onda sposta la posizione. **Inizio** e **Fine** delimitano la parte
+   da suonare (*qui* = posizione attuale), **LOOP** la ripete.
+3. **CLICK**: scrivi i **BPM** o batti il tempo su **TAP**, scegli la
+   **Metrica**, poi accendi **CLICK**. Con **SEGUE LA BASE** resta a tempo anche
+   dopo spostamenti e loop; se il primo battito non cade all'inizio del file
+   correggi con **Offset**.
+4. Decidi chi sente cosa in **MIXER**: i canali azzurri BASE L/R, TRACCIA 1-8 e
+   CLICK hanno volume e pan nella vista **MASTER** e una mandata per ogni
+   **MONITOR**. Il click parte in **MUTE** nel Master: alzalo solo nei monitor
+   dei musicisti che lo vogliono.
+5. Salva il profilo del brano (procedura 7): basi, punti, loop e click tornano
+   da soli quando lo richiami.
+
+![BACKING TRACK: base in riproduzione, forma d'onda e click](img/backing.png)
+
+> **Se PLAY è acceso ma il tempo resta a 00:00** (può succedere appena aperto
+> un profilo) premi **STOP** e poi **PLAY**. Prima del concerto fai partire e
+> fermare una volta la base del primo brano.
+
+## 18. Leggere lo spettro di un canale (SPECTRUM)
+
+1. Apri **SPECTRUM**: ogni ingresso ha il suo grafico. **ON** accende
+   l'analisi, **FRZ** congela il grafico, **HOLD** mostra i picchi (linea gialla).
+2. In **Vista** scegli un solo ingresso per vederlo grande.
+3. Passa il **mouse** sul grafico: leggi frequenza, nota più vicina e livello.
+   Un clic lascia un segnaposto, il clic destro lo toglie.
+4. **FFT** alta (8192) distingue meglio i bassi, bassa (1024) è più rapida;
+   **Media** alta rende il grafico più stabile.
+
+![SPECTRUM: gli analizzatori dei 12 ingressi](img/spectrum.png)
+
+Per correggere ciò che vedi usa l'EQ dell'uscita (procedura 5): SPECTRUM mostra
+il segnale diretto degli ingressi, prima degli effetti.
+
+## 19. Chiudere il programma e salvare le impostazioni
+
+1. Chiudi con la **X** o Alt+F4 (Esc non chiude).
+2. Con una registrazione in corso scegli **Salva e chiudi**: i file vengono
+   completati prima di uscire.
+3. Se hai cambiato il mixer o la configurazione il programma chiede:
+   - **Salva**: al prossimo avvio ritrovi tutto com'è adesso;
+   - **Non salvare**: al prossimo avvio tornano le ultime impostazioni salvate;
+   - **Annulla**: resti nel programma.
+
+![Domanda alla chiusura: Non salvare, Salva, Annulla](img/salva-impostazioni.png)
+
+Se il programma si è chiuso male, all'avvio scegli tra **Recupera le modifiche**
+e **Ultime salvate**. Per una copia di sicurezza di tutto copia la cartella dati
+(`%APPDATA%\ZoomL8Advanced` su Windows, `~/.local/share/ZoomL8Advanced` su Linux).

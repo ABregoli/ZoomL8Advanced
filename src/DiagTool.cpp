@@ -7,7 +7,7 @@
 //   zl8_diag --list                      elenca API e dispositivi
 //   zl8_diag [opzioni]                   diagnosi completa (default)
 //     --api NOME          asio | wasapi | alsa | pulse | jack | auto (default auto)
-//     --device NOME       dispositivo (default: Zoom L-8 se trovato)
+//     --device NOME       dispositivo (default: il mixer Zoom, se trovato)
 //     --rate HZ           44100 | 48000 (default 48000)
 //     --buffer N          campioni per buffer (default 256)
 //     --seconds S         durata della misura dei livelli (default 10)
@@ -45,18 +45,34 @@ json listAll() {
         for (const auto& d : devs) {
             std::string rates;
             for (unsigned r : d.sampleRates) rates += std::to_string(r) + " ";
-            std::cout << "  [" << d.id << "] " << d.name << (d.isZoomL8 ? "   <-- Zoom L-8" : "") << "\n"
+            std::cout << "  [" << d.id << "] " << d.name << (d.mixer ? std::string("   <-- ") + d.mixer->name : std::string()) << "\n"
                       << "      ingressi " << d.inputs << ", uscite " << d.outputs
                       << (d.defaultInput ? ", predefinito ingresso" : "") << (d.defaultOutput ? ", predefinito uscita" : "")
                       << "\n      frequenze: " << rates << "\n";
             ja["devices"].push_back({{"id", d.id}, {"name", d.name}, {"inputs", d.inputs}, {"outputs", d.outputs},
                                      {"sampleRates", d.sampleRates}, {"preferredRate", d.preferredSampleRate},
                                      {"defaultInput", d.defaultInput}, {"defaultOutput", d.defaultOutput},
-                                     {"looksLikeZoomL8", d.isZoomL8}});
+                                     {"model", d.mixer ? std::string(d.mixer->id) : std::string()}});
         }
         apis.push_back(ja);
     }
     return apis;
+}
+
+// Catalogo dei mixer e delle interfacce conosciute.
+int listModels() {
+    zl8::DeviceKind kind{};
+    bool first = true;
+    for (const auto& p : zl8::mixerCatalog()) {
+        if (first || p.kind != kind) std::cout << "\n" << zl8::deviceKindName(p.kind) << "\n";
+        first = false;
+        kind = p.kind;
+        std::cout << "  " << std::left << std::setw(20) << p.id << std::setw(44) << p.name << std::right;
+        if (p.inputs) std::cout << std::setw(2) << p.inputs << " in / " << std::setw(2) << p.outputs << " out";
+        else std::cout << "canali USB non verificati";
+        std::cout << (*p.rates ? "  " : "") << p.rates << "\n";
+    }
+    return 0;
 }
 
 bool writeReport(const std::string& path, const json& report) {
@@ -88,6 +104,8 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         auto arg = [&](const char* n) { return !std::strcmp(argv[i], n) && i + 1 < argc; };
         if (!std::strcmp(argv[i], "--list")) listOnly = true;
+        else if (!std::strcmp(argv[i], "--models")) return listModels();
+        else if (arg("--model")) s.mixerModel = argv[++i];
         else if (!std::strcmp(argv[i], "--demo")) s.demoMode = true;
         else if (arg("--api")) s.api = argv[++i];
         else if (arg("--device")) s.inputDevice = argv[++i];
@@ -103,7 +121,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
         } else {
-            std::cout << "Uso: zl8_diag [--list] [--demo] [--api NOME] [--device NOME] [--rate HZ] [--buffer N]\n"
+            std::cout << "Uso: zl8_diag [--list] [--models] [--model ID] [--demo] [--api NOME] [--device NOME] [--rate HZ] [--buffer N]\n"
                          "                [--seconds S] [--latency OUT IN] [--report FILE]\n";
             return std::strcmp(argv[i], "--help") ? 2 : 0;
         }
@@ -123,7 +141,7 @@ int main(int argc, char** argv) {
     report["apis"] = listAll();
     if (listOnly) return 0;
 
-    // Prova di apertura alle due frequenze supportate dallo L-8 via USB (H5).
+    // Prova di apertura alle due frequenze dei mixer LiveTrak via USB (H5).
     json rates = json::object();
     if (!s.demoMode) {
         for (unsigned r : zl8::ZoomL8Device::kUsbSampleRates) {
@@ -151,7 +169,7 @@ int main(int argc, char** argv) {
     }
     auto st = engine.status();
     std::cout << "\nMotore: " << zl8::engineStateName(st.state) << ", API " << st.api << "\n"
-              << "Ingresso: " << st.inputDevice << (st.zoomL8 ? " (riconosciuto come L-8)" : "") << "\n"
+              << "Ingresso: " << st.inputDevice << (st.mixer ? std::string(" (") + st.mixer->name + ")" : std::string(" (modello generico)")) << "\n"
               << "Uscita  : " << st.outputDevice << "\n"
               << st.inputs << " ingressi, " << st.outputs << " uscite, " << st.sampleRate << " Hz, buffer "
               << st.bufferFrames << ", latenza dichiarata " << std::fixed << std::setprecision(2)
@@ -227,7 +245,7 @@ int main(int argc, char** argv) {
               << ", underflow uscita: " << st.outputUnderflows << ", carico DSP: " << std::setprecision(1)
               << st.dspLoad * 100.0f << " %\n";
     report["engine"] = {{"state", zl8::engineStateName(st.state)}, {"api", st.api}, {"inputDevice", st.inputDevice},
-                        {"outputDevice", st.outputDevice}, {"zoomL8", st.zoomL8}, {"sampleRate", st.sampleRate},
+                        {"outputDevice", st.outputDevice}, {"model", st.mixer ? std::string(st.mixer->id) : std::string()}, {"sampleRate", st.sampleRate},
                         {"bufferFrames", st.bufferFrames}, {"inputs", st.inputs}, {"outputs", st.outputs},
                         {"streamLatencyMs", st.streamLatencyMs}, {"callbacks", st.callbacks},
                         {"inputOverflows", st.inputOverflows}, {"outputUnderflows", st.outputUnderflows},
