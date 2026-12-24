@@ -2,6 +2,21 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## Prossima versione
+- **SPARTITO, tolleranza sulle note**: nuovo valore *Tolleranza* (semitoni,
+  0-3, predefinito 1). Una nota calante, crescente o sbagliata non ferma più
+  il direttore: le note che non somigliano a nessuna di quelle scritte lì
+  attorno non spostano la posizione, che va avanti al tempo stimato; se il
+  cursore resta indietro, le note giuste che seguono lo riportano avanti
+  (fino a 4 quarti). Il tempo stimato cambia a piccoli passi, così una nota
+  sbagliata non lo fa crollare. Prova: strumento quasi mezzo semitono
+  crescente e una nota sbagliata ogni 4, errore medio 0,3 quarti (prima il
+  direttore si bloccava).
+- **SPARTITO, tempo fisso**: la modalità *Libero* diventa *Tempo fisso (non
+  ascolta)*: l'ascolto è spento e il direttore va ai *BPM fissi* impostati
+  (movimenti al minuto; 0 = tempo scritto).
+- Tolleranza e BPM fissi si salvano nel profilo del brano.
+
 ## 1.3.1 – 22/12/2026
 Controllo di sicurezza del programma.
 - **Controllo da telefono**: le richieste che partono da altri siti aperti nel
