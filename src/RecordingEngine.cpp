@@ -1090,9 +1090,13 @@ struct BackingPlayer::Impl {
 
 void BackingPlayer::Impl::decoderLoop() {
     constexpr size_t kChunk = 1024;
-    uint32_t myGen = reqGen.load(std::memory_order_acquire);
+    // Si parte sempre dallo stato lasciato da load() (generazione 0, inizio del
+    // file), non da quello attuale: uno spostamento chiesto prima che questo
+    // thread parta deve passare dal ciclo qui sotto come ogni altro, altrimenti il
+    // callback aspetta una conferma che non arriva e la base resta ferma.
+    uint32_t myGen = 0;
     uint32_t myRange = rangeGen.load(std::memory_order_acquire);
-    int64_t pos = reqPos.load(std::memory_order_acquire);
+    int64_t pos = 0;
     seekDecoders(pos);
     bool ended = false;
     auto sleepFor = [&](int ms) {

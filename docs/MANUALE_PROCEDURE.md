@@ -514,10 +514,6 @@ posizioni si salvano con il mixer e nei profili; cambiare scena non le tocca.
 
 ![BACKING TRACK: base in riproduzione, forma d'onda e click](img/backing.png)
 
-> **Se PLAY è acceso ma il tempo resta a 00:00** (può succedere appena aperto
-> un profilo) premi **STOP** e poi **PLAY**. Prima del concerto fai partire e
-> fermare una volta la base del primo brano.
-
 ## 18. Leggere lo spettro di un canale (SPECTRUM)
 
 1. Apri **SPECTRUM**: ogni ingresso ha il suo grafico. **ON** accende

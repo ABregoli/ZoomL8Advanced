@@ -3247,8 +3247,7 @@ void MainWindow::updateRecording() {
         recFreeKnown_ = !ec;
         recFreeBytes_ = ec ? 0 : sp.available;
     }
-    if (tabs_->value() != screens_[static_cast<size_t>(Screen::Recording)]) return;
-
+    // Il tempo serve anche a LIVE, al telefono e al secondo monitor: sempre aggiornato.
     const double secs = st.sampleRate ? static_cast<double>(st.frames) / st.sampleRate : 0.0;
     const std::string t = hms(recording_ ? secs : 0.0);
     if (t != recTimeText_) {
@@ -3256,6 +3255,8 @@ void MainWindow::updateRecording() {
         recTime_->label(recTimeText_.c_str());
         recTime_->redraw();
     }
+    if (tabs_->value() != screens_[static_cast<size_t>(Screen::Recording)]) return;
+
     // REC lampeggia in pausa.
     if (recording_ && st.state == Recorder::State::Paused) {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
