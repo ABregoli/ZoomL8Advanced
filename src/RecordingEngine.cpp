@@ -622,6 +622,15 @@ bool repairWav(const fs::path& file, uint64_t& frames, std::string& error) {
     return true;
 }
 
+namespace {
+// Testo di un campo JSON; vuoto se manca o non è un testo (json::value lancerebbe
+// un'eccezione: un file rovinato non deve chiudere il programma).
+std::string textField(const nlohmann::json& j, const char* key) {
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+} // namespace
+
 std::vector<fs::path> findInterruptedSessions(const fs::path& root) {
     std::vector<fs::path> out;
     std::error_code ec;
@@ -630,8 +639,8 @@ std::vector<fs::path> findInterruptedSessions(const fs::path& root) {
         std::ifstream in(it->path() / "InfoSessione.json", std::ios::binary);
         if (!in) continue;
         const auto j = json::parse(in, nullptr, false);
-        if (j.is_object() && j.value("format", std::string()) == "ZoomL8Advanced.Session" &&
-            j.value("stopped", std::string()).empty() && !j.value("recovered", false))
+        if (j.is_object() && textField(j, "format") == "ZoomL8Advanced.Session" && textField(j, "stopped").empty() &&
+            !(j.contains("recovered") && j["recovered"] == true))
             out.push_back(it->path());
     }
     std::sort(out.begin(), out.end());
@@ -668,7 +677,7 @@ bool recoverSession(const fs::path& dir, uint64_t& frames, std::string& error) {
     j["stopped"] = "interrotta (recuperata il " + localTimeIso() + ")";
     j["recovered"] = true;
     j["frames"] = frames;
-    const unsigned rate = j.value("sampleRate", 0u);
+    const unsigned rate = j.contains("sampleRate") && j["sampleRate"].is_number_unsigned() ? j["sampleRate"].get<unsigned>() : 0u;
     j["durationSec"] = rate ? static_cast<double>(frames) / rate : 0.0;
     std::ofstream out(infoFile, std::ios::binary | std::ios::trunc);
     out << j.dump(2, ' ', false, json::error_handler_t::replace) << "\n";

@@ -36,7 +36,72 @@ const char* kExeSuffix = "";
 #endif
 } // namespace
 
+// File e risposte costruiti male o apposta: rifiutati senza eccezioni.
+static void testHostileInput() {
+    std::string err;
+    zl8::SongProfile p;
+    zl8::Setlist sl;
+    zl8::FxSettings fx;
+    zl8::TunerSettings ts;
+    zl8::UpdateInfo info;
+    CHECK(!zl8::profileFromJson(R"({"format":1})", {}, p, err));
+    CHECK(!zl8::profileFromJson(R"({"format":"ZoomL8Advanced.SongProfile","version":"x"})", {}, p, err));
+    CHECK(!zl8::setlistFromJson(R"({"format":1})", sl, err));
+    CHECK(!zl8::fxPresetFromJson(R"({"format":1})", fx, err));
+    CHECK(!zl8::tunerSettingsFromJson(R"({"format":1})", ts));
+    CHECK(zl8::parseCompareResponse(R"({"status":1,"ahead_by":"x"})", info, err) && !info.available);
+    CHECK(zl8::parseCompareResponse(R"({"status":"ahead","ahead_by":2,"commits":[{"commit":3}],"html_url":5})", info, err) &&
+          info.aheadBy == 2 && info.commits.empty());
+    CHECK(zl8::compareVersions("v99999999999999999999.0", "1.0") > 0);
+
+    const fs::path root = fs::temp_directory_path() /
+                          ("zl8_ostili_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root / "s");
+    writeFile(root / "s" / "InfoSessione.json", R"({"format":1,"recovered":"x"})");
+    CHECK(zl8::findInterruptedSessions(root).empty());
+
+    // Spartiti: testo non UTF-8, durate infinite, numeri enormi, ripetizioni senza fine.
+    auto score = [&](const std::string& measures, zl8::Score& s) {
+        return zl8::parseMusicXml("<score-partwise><part-list><score-part id=\"P\"/></part-list><part id=\"P\">" + measures +
+                                      "</part></score-partwise>", s, err);
+    };
+    const std::string pitch = "<note><pitch><step>C</step><octave>4</octave></pitch><duration>";
+    zl8::Score s;
+    CHECK(score("<measure number=\"1\"><direction><direction-type><rehearsal>A\xFF\xC3\xA8</rehearsal></direction-type></direction>" +
+                    pitch + "1</duration></note></measure>", s));
+    CHECK(s.marks.size() == 1 && s.marks[0].text == "A?\xC3\xA8");
+    for (const char* d : {"1e300", "inf", "nan", "-5", "100000000"}) {
+        CHECK(score("<measure number=\"1\">" + pitch + d + "</duration></note></measure>", s));
+        CHECK(s.length() > 0 && s.length() <= 1024);
+    }
+    CHECK(score("<measure number=\"1\"><attributes><time><beats>99999999999</beats><beat-type>4</beat-type></time></attributes>"
+                "<note><pitch><step>C</step><octave>2000000000</octave></pitch><duration>1</duration></note></measure>", s));
+    CHECK(s.notes.size() == 1 && s.notes[0].midi < 200);
+    std::string many;
+    for (int i = 0; i < 400; ++i) many += pitch + "900</duration></note>";
+    std::string rep;
+    for (int i = 0; i < 40; ++i) rep += "<measure>" + many + "<barline><repeat direction=\"backward\" times=\"16\"/></barline></measure>";
+    CHECK(score(rep, s) && s.length() <= 200000 && s.notes.size() <= 2000000);
+
+    // Nomi fuori dalla codifica di Windows (path::string() lancerebbe un'eccezione).
+    const fs::path odd = root / fs::path(u8"\U0001F3BB \u30D0\u30A4\u30AA\u30EA\u30F3");
+    fs::create_directories(odd / "PROJECT" / fs::path(u8"\u97F3\u697D \U0001F3BB"));
+    writeFile(odd / "PROJECT" / fs::path(u8"\u97F3\u697D \U0001F3BB") / "TRACK01.WAV", "x");
+    zl8::scanSdCard(root);
+    const auto card = zl8::scanSdCard(odd);
+    CHECK(card.l8 && card.projects.size() == 1 && card.projects[0].name == "\xE9\x9F\xB3\xE6\xA5\xBD \xF0\x9F\x8E\xBB");
+    if (!card.projects.empty()) CHECK(zl8::sdCopyPlan(card.projects[0], root / "copie").size() == 1);
+#ifndef _WIN32
+    zl8::AppConfig cfg;
+    CHECK(zl8::saveConfig(root / "user.json", cfg, err));
+    CHECK((fs::status(root / "user.json").permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+#endif
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 void testRebuildProgram() {
+    testHostileInput();
     zl8::AppConfig cfg;
     CHECK(cfg.updates.autoInstall);
     CHECK(zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,"updates":{"autoInstall":false}})", cfg).ok);

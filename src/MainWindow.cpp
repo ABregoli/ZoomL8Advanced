@@ -5127,6 +5127,11 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h) {
 }
 
 void MainWindow::openWebPage(const std::string& url) {
+    // L'indirizzo può arrivare da una risposta di rete: si aprono solo pagine di GitHub.
+    if (url.rfind("https://github.com/", 0) != 0) {
+        setStatus("Indirizzo non valido: pagina non aperta");
+        return;
+    }
     char msg[256] = "";
     if (!fl_open_uri(url.c_str(), msg, sizeof msg)) setStatus("Impossibile aprire il browser: " + std::string(msg));
 }
@@ -5453,7 +5458,7 @@ void MainWindow::recoverInterruptedSessions() {
         {
             std::ifstream in(dir / "InfoSessione.json", std::ios::binary);
             const auto j = nlohmann::json::parse(in, nullptr, false);
-            if (j.is_object()) rate = j.value("sampleRate", 0u);
+            if (j.is_object() && j.contains("sampleRate") && j["sampleRate"].is_number_unsigned()) rate = j["sampleRate"].get<unsigned>();
         }
         if (recoverSession(dir, frames, err)) {
             report += "\n- " + dir.filename().string() + "  (" + hms(rate ? static_cast<double>(frames) / rate : 0.0) + ")";
@@ -5855,7 +5860,9 @@ Fl_Group* MainWindow::buildRemote(int x, int y, int w, int h) {
     remPort_->value(std::to_string(cfg_.remote.port).c_str());
     remPort_->tooltip("1024..65535 (8080 di solito va bene)");
     remPin_ = new Fl_Input(lx + 400, yy, 120, 28, "Codice PIN");
-    remPin_->value(cfg_.remote.pin.c_str());
+    // Chi non ha mai usato il controllo da telefono parte con un codice casuale;
+    // chi vuole il server aperto può svuotare il campo.
+    remPin_->value(cfg_.remote.pin.empty() && !cfg_.remote.enabled ? randomRemotePin().c_str() : cfg_.remote.pin.c_str());
     remPin_->tooltip("Da 4 a 8 cifre, chiesto dal telefono al primo accesso. Vuoto = nessun codice (sconsigliato)");
     yy += 42;
     remStart_ = new Fl_Button(lx + 150, yy, 130, 32, "Avvia");
@@ -5964,7 +5971,12 @@ void MainWindow::readRemoteControls() {
 }
 
 void MainWindow::startRemote() {
+    const std::string oldPin = cfg_.remote.pin;
     readRemoteControls();
+    if (remError_.empty() && cfg_.remote.pin != oldPin) {  // lo stesso codice anche al prossimo avvio
+        std::string err;
+        if (!saveConfig(paths_.userConfig, cfg_, err)) setStatus("PIN non salvato: " + err);
+    }
     if (remError_.empty()) {
         std::string err;
         if (!remote_.start("0.0.0.0", cfg_.remote.port, cfg_.remote.pin, err)) remError_ = "Server non avviato: " + err;
@@ -6178,7 +6190,8 @@ std::string MainWindow::remoteStateJson() const {
                       {"player", trim(lt[3])},
                       {"rec", recording_ ? trim(lt[5]) : std::string()},
                       {"playing", playing}}}};
-    return j.dump();
+    // Un nome non in UTF-8 (es. file copiato da un altro sistema) non deve fermare il programma.
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 // ---------------------------------------------------------------------------
@@ -6524,7 +6537,7 @@ std::string MainWindow::scoreStateJson(const FollowState& s) const {
                     {"next", s.nextMark},
                     {"nextBeats", std::ceil(s.nextMarkBeats)},
                     {"pos", r3(s.pos)}};
-    return j.dump();
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 
@@ -6729,7 +6742,7 @@ Fl_Group* MainWindow::buildSdCard(int x, int y, int w, int h) {
         Fl_Native_File_Chooser fc;
         fc.title("Cartella della scheda SD o di un progetto del mixer");
         fc.type(Fl_Native_File_Chooser::BROWSE_DIRECTORY);
-        if (!self->sdRoot_.empty()) fc.directory(self->sdRoot_.string().c_str());
+        if (!self->sdRoot_.empty()) fc.directory(pathText(self->sdRoot_).c_str());
         if (fc.show() != 0 || !fc.filename() || !*fc.filename()) return;
         self->sdCustom_ = fc.filename();
         self->refreshSdSources();
@@ -6837,13 +6850,13 @@ void MainWindow::refreshSdSources() {
     sdSource_->clear();
     for (const auto& c : sdCards_) {
         sdSourcePaths_.push_back(c);
-        sdSource_->add(menuText("Scheda del mixer  (" + c.string() + ")").c_str());
+        sdSource_->add(menuText("Scheda del mixer  (" + pathText(c) + ")").c_str());
     }
     sdSourcePaths_.push_back(sdCopiesRoot());
-    sdSource_->add(menuText("Copie sul PC  (" + sdCopiesRoot().string() + ")").c_str());
+    sdSource_->add(menuText("Copie sul PC  (" + pathText(sdCopiesRoot()) + ")").c_str());
     if (!sdCustom_.empty() && std::find(sdSourcePaths_.begin(), sdSourcePaths_.end(), sdCustom_) == sdSourcePaths_.end()) {
         sdSourcePaths_.push_back(sdCustom_);
-        sdSource_->add(menuText("Cartella: " + sdCustom_.string()).c_str());
+        sdSource_->add(menuText("Cartella: " + pathText(sdCustom_)).c_str());
     }
     const auto it = std::find(sdSourcePaths_.begin(), sdSourcePaths_.end(), sdRoot_);
     sdSource_->value(it != sdSourcePaths_.end() ? static_cast<int>(it - sdSourcePaths_.begin()) : -1);
@@ -6921,7 +6934,7 @@ void MainWindow::refreshSdFiles() {
             }
             sdFiles_->add((f.label() + "\t" + f.name + "\t" + fmt + "\t" + dur + "\t" + sdFormatBytes(f.bytes) + "\t" + note).c_str());
         }
-        sdDetailText_ = p.dir.string();
+        sdDetailText_ = pathText(p.dir);
         if (p.soundPad) sdDetailText_ += "\nSuoni registrati o importati per i SOUND PAD.";
         else {
             sdDetailText_ += "\n" + (p.dateText.empty() ? std::string("Progetto rinominato") : "Registrato il " + p.dateText);
@@ -6989,7 +7002,7 @@ void MainWindow::sdCopy(bool all) {
     sdCopy_.start(std::move(items));
     sdCopyWasRunning_ = true;
     sdProgressText_ = "Copia di " + what + "...";
-    setStatus("Copia dalla scheda SD: " + what + " -> " + sdCopiesRoot().string());
+    setStatus("Copia dalla scheda SD: " + what + " -> " + pathText(sdCopiesRoot()));
     refreshSdFiles();
 }
 
@@ -7063,7 +7076,7 @@ void MainWindow::updateSdCard() {
         }
         if (!pg.running) {
             sdCopyWasRunning_ = false;
-            setStatus(sdProgressText_ + (pg.finished ? "  -> " + sdCopiesRoot().string() : std::string()));
+            setStatus(sdProgressText_ + (pg.finished ? "  -> " + pathText(sdCopiesRoot()) : std::string()));
             refreshSdFiles();
         }
     }
@@ -7081,7 +7094,7 @@ void MainWindow::updateSdCard() {
                       std::find(cards.begin(), cards.end(), sdRoot_) == cards.end();
     sdCards_ = std::move(cards);
     if (!added.empty()) {
-        setStatus("Scheda SD del mixer trovata: " + added.front().string());
+        setStatus("Scheda SD del mixer trovata: " + pathText(added.front()));
         sdScan(added.front());
     } else if (lost) {
         setStatus("Scheda SD del mixer scollegata");

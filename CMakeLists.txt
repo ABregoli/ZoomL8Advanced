@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ZoomL8Advanced
-    VERSION 1.3.0
+    VERSION 1.3.1
     DESCRIPTION "Sistema audio live per Zoom LiveTrak L-8"
     LANGUAGES C CXX)
 
@@ -43,6 +43,10 @@ endif()
 
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
+# Un tag di git si può spostare su altro codice: dopo il download si controlla
+# che ogni libreria sia esattamente al commit verificato. Aggiornando una
+# libreria vanno cambiati insieme GIT_TAG e ATTESO.
+set(ZL8_VERIFICA_COMMIT ${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerificaCommit.cmake)
 
 # --- FLTK 1.4 (GUI) -----------------------------------------------------------
 # Due possibilità:
@@ -100,12 +104,14 @@ else()
     FetchContent_Declare(fltk
         GIT_REPOSITORY https://github.com/fltk/fltk.git
         GIT_TAG        release-1.4.5
-        GIT_SHALLOW    TRUE)
+        GIT_SHALLOW    TRUE
+        PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=a9b1113516ffd15fc7602a6d425a317df30f4720 -P ${ZL8_VERIFICA_COMMIT})
 endif()
 
 # --- nlohmann/json (configurazioni, profili, scene, scalette) ----------------
 FetchContent_Declare(nlohmann_json
     URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
     FIND_PACKAGE_ARGS 3.11 CONFIG)
 
 # --- RtAudio 6 (I/O audio) -----------------------------------------------------
@@ -118,6 +124,7 @@ FetchContent_Declare(rtaudio
     GIT_REPOSITORY https://github.com/thestk/rtaudio.git
     GIT_TAG        6.0.1
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=b4f04903312e0e0efffbe77655172e0f060dc085 -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- KissFFT (Fase 4, analizzatori; licenza BSD-3) ---------------------------
@@ -127,6 +134,7 @@ FetchContent_Declare(kissfft
     GIT_REPOSITORY https://github.com/mborgerding/kissfft.git
     GIT_TAG        131.2.0
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=7bce4153c6bc8aba2db0e889e576f9d00505cbe1 -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- dr_libs (Fase 7-8: file audio; pubblico dominio / MIT-0) ----------------
@@ -150,6 +158,7 @@ FetchContent_Declare(httplib
     GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
     GIT_TAG        v0.70.0
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=1f59c57662156cc07bd7638b68534d90b430dff1 -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- QR Code generator di Nayuki (QR dell'indirizzo per il telefono; MIT) ---
@@ -157,6 +166,7 @@ FetchContent_Declare(qrcodegen
     GIT_REPOSITORY https://github.com/nayuki/QR-Code-generator.git
     GIT_TAG        v1.8.0
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=720f62bddb7226106071d4728c292cb1df519ceb -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- pugixml (spartiti MusicXML; licenza MIT) --------------------------------
@@ -164,6 +174,7 @@ FetchContent_Declare(pugixml
     GIT_REPOSITORY https://github.com/zeux/pugixml.git
     GIT_TAG        v1.15
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DATTESO=ee86beb30e4973f5feffe3ce63bfa4fbadf72f38 -P ${ZL8_VERIFICA_COMMIT}
     SOURCE_SUBDIR  zl8-no-cmake)
 
 # --- miniz (spartiti compressi .mxl = zip; licenza MIT) ----------------------
