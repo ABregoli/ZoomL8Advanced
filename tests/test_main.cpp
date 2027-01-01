@@ -56,16 +56,28 @@ constexpr double kPi = 3.14159265358979323846;
 static std::atomic<bool> g_countAllocs{false};
 static std::atomic<long> g_allocs{0};
 
-// Sostituisce tutte le forme di new/delete (semplici, array, allineate) in
-// modo coerente, così anche gli strumenti come AddressSanitizer non segnalano
-// accoppiamenti errati.
-static void* countedAlloc(std::size_t n, std::size_t align) {
-    if (g_countAllocs.load(std::memory_order_relaxed)) g_allocs.fetch_add(1);
-    if (n == 0) n = 1;
+/**
+ * @brief Alloca memoria allineata contando le richieste.
+ *
+ * Sostituisce tutte le forme di new/delete (semplici, array, allineate) in modo coerente, così
+ * anche gli strumenti come AddressSanitizer non segnalano accoppiamenti errati.
+ * @param n Numero di byte.
+ * @param align Allineamento richiesto, 0 per quello predefinito.
+ * @return Memoria allocata.
+ */
+static void* countedAlloc(std::size_t n, std::size_t align)
+{
+    if(g_countAllocs.load(std::memory_order_relaxed)){
+        g_allocs.fetch_add(1);
+    }
+    if(n == 0){
+        n = 1;
+    }
     void* p = nullptr;
-    if (align <= alignof(std::max_align_t)) {
+    if(align <= alignof(std::max_align_t)){
         p = std::malloc(n);
-    } else {
+    }
+    else{
 #if defined(_MSC_VER)
         p = _aligned_malloc(n, align);
 #else
@@ -73,51 +85,196 @@ static void* countedAlloc(std::size_t n, std::size_t align) {
         p = std::aligned_alloc(align, n);
 #endif
     }
-    if (!p) throw std::bad_alloc();
+    if(!p){
+        throw std::bad_alloc();
+    }
     return p;
 }
-static void countedFree(void* p, std::size_t align) noexcept {
+/**
+ * @brief Libera la memoria ottenuta da countedAlloc.
+ * @param p Memoria da liberare.
+ * @param align Allineamento richiesto, 0 per quello predefinito.
+ */
+static void countedFree(void* p, std::size_t align) noexcept
+{
 #if defined(_MSC_VER)
-    if (align > alignof(std::max_align_t)) { _aligned_free(p); return; }
+    if(align > alignof(std::max_align_t)){
+        _aligned_free(p);
+        return;
+    }
 #else
     (void)align;
 #endif
     std::free(p);
 }
-void* operator new(std::size_t n) { return countedAlloc(n, 0); }
-void* operator new[](std::size_t n) { return countedAlloc(n, 0); }
-void* operator new(std::size_t n, std::align_val_t a) { return countedAlloc(n, static_cast<std::size_t>(a)); }
-void* operator new[](std::size_t n, std::align_val_t a) { return countedAlloc(n, static_cast<std::size_t>(a)); }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
-    try { return countedAlloc(n, 0); } catch (...) { return nullptr; }
+/**
+ * @brief Alloca memoria contando le richieste.
+ * @param n Numero di byte.
+ * @return Memoria allocata.
+ */
+void* operator new(std::size_t n)
+{
+    return countedAlloc(n, 0);
 }
-void* operator new[](std::size_t n, const std::nothrow_t&) noexcept {
-    try { return countedAlloc(n, 0); } catch (...) { return nullptr; }
+/**
+ * @brief Alloca memoria per un array contando le richieste.
+ * @param n Numero di byte.
+ * @return Memoria allocata.
+ */
+void* operator new[](std::size_t n)
+{
+    return countedAlloc(n, 0);
 }
-void operator delete(void* p, const std::nothrow_t&) noexcept { countedFree(p, 0); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { countedFree(p, 0); }
-void operator delete(void* p) noexcept { countedFree(p, 0); }
-void operator delete[](void* p) noexcept { countedFree(p, 0); }
-void operator delete(void* p, std::size_t) noexcept { countedFree(p, 0); }
-void operator delete[](void* p, std::size_t) noexcept { countedFree(p, 0); }
-void operator delete(void* p, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
-void operator delete[](void* p, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
-void operator delete(void* p, std::size_t, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
-void operator delete[](void* p, std::size_t, std::align_val_t a) noexcept { countedFree(p, static_cast<std::size_t>(a)); }
+/**
+ * @brief Alloca memoria allineata contando le richieste.
+ * @param n Numero di byte.
+ * @param a Allineamento richiesto.
+ * @return Memoria allocata.
+ */
+void* operator new(std::size_t n, std::align_val_t a)
+{
+    return countedAlloc(n, static_cast<std::size_t>(a));
+}
+/**
+ * @brief Alloca memoria allineata per un array contando le richieste.
+ * @param n Numero di byte.
+ * @param a Allineamento richiesto.
+ * @return Memoria allocata.
+ */
+void* operator new[](std::size_t n, std::align_val_t a)
+{
+    return countedAlloc(n, static_cast<std::size_t>(a));
+}
+/**
+ * @brief Alloca memoria senza eccezioni contando le richieste.
+ * @param n Numero di byte.
+ * @return Memoria allocata, nullptr se non disponibile.
+ */
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept
+{
+    try{
+        return countedAlloc(n, 0);
+    }
+    catch(...){
+        return nullptr;
+    }
+}
+/**
+ * @brief Alloca memoria per un array senza eccezioni contando le richieste.
+ * @param n Numero di byte.
+ * @return Memoria allocata, nullptr se non disponibile.
+ */
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept
+{
+    try{
+        return countedAlloc(n, 0);
+    }
+    catch(...){
+        return nullptr;
+    }
+}
+/**
+ * @brief Libera la memoria allocata senza eccezioni.
+ * @param p Memoria da liberare.
+ */
+void operator delete(void* p, const std::nothrow_t&) noexcept
+{
+    countedFree(p, 0);
+}
+/**
+ * @brief Libera la memoria di un array allocata senza eccezioni.
+ * @param p Memoria da liberare.
+ */
+void operator delete[](void* p, const std::nothrow_t&) noexcept
+{
+    countedFree(p, 0);
+}
+/**
+ * @brief Libera la memoria.
+ * @param p Memoria da liberare.
+ */
+void operator delete(void* p) noexcept
+{
+    countedFree(p, 0);
+}
+/**
+ * @brief Libera la memoria di un array.
+ * @param p Memoria da liberare.
+ */
+void operator delete[](void* p) noexcept
+{
+    countedFree(p, 0);
+}
+/**
+ * @brief Libera la memoria di dimensione nota.
+ * @param p Memoria da liberare.
+ */
+void operator delete(void* p, std::size_t) noexcept
+{
+    countedFree(p, 0);
+}
+/**
+ * @brief Libera la memoria di un array di dimensione nota.
+ * @param p Memoria da liberare.
+ */
+void operator delete[](void* p, std::size_t) noexcept
+{
+    countedFree(p, 0);
+}
+/**
+ * @brief Libera la memoria allineata.
+ * @param p Memoria da liberare.
+ * @param a Allineamento richiesto.
+ */
+void operator delete(void* p, std::align_val_t a) noexcept
+{
+    countedFree(p, static_cast<std::size_t>(a));
+}
+/**
+ * @brief Libera la memoria allineata di un array.
+ * @param p Memoria da liberare.
+ * @param a Allineamento richiesto.
+ */
+void operator delete[](void* p, std::align_val_t a) noexcept
+{
+    countedFree(p, static_cast<std::size_t>(a));
+}
+/**
+ * @brief Libera la memoria allineata di dimensione nota.
+ * @param p Memoria da liberare.
+ * @param a Allineamento richiesto.
+ */
+void operator delete(void* p, std::size_t, std::align_val_t a) noexcept
+{
+    countedFree(p, static_cast<std::size_t>(a));
+}
+/**
+ * @brief Libera la memoria allineata di un array di dimensione nota.
+ * @param p Memoria da liberare.
+ * @param a Allineamento richiesto.
+ */
+void operator delete[](void* p, std::size_t, std::align_val_t a) noexcept
+{
+    countedFree(p, static_cast<std::size_t>(a));
+}
 
 int g_failures = 0;  // usati anche da test_remote.cpp
 int g_checks = 0;
 
 #define CHECK(cond)                                                                 \
-    do {                                                                            \
+    do{                                                                            \
         ++g_checks;                                                                 \
-        if (!(cond)) {                                                              \
+        if(!(cond)){                                                               \
             ++g_failures;                                                           \
             std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << "  " #cond "\n"; \
         }                                                                           \
-    } while (0)
+    } while(0)
 
-static void testDefaults() {
+/**
+ * @brief Verifica i valori predefiniti della configurazione.
+ */
+static void testDefaults()
+{
     zl8::AppConfig cfg;
     CHECK(cfg.version == zl8::kConfigVersion);
     CHECK(cfg.audio.sampleRate == 48000);
@@ -125,7 +282,11 @@ static void testDefaults() {
     CHECK(zl8::sanitizeConfig(cfg).empty());
 }
 
-static void testRoundTrip() {
+/**
+ * @brief Verifica che la configurazione si rilegga identica.
+ */
+static void testRoundTrip()
+{
     zl8::AppConfig cfg;
     cfg.audio.api = "asio";
     cfg.audio.inputDevice = "ZOOM L-8";
@@ -148,7 +309,11 @@ static void testRoundTrip() {
     CHECK(back.ui.startScreen == "LIVE");
 }
 
-static void testVersioning() {
+/**
+ * @brief Verifica le versioni dei file di configurazione.
+ */
+static void testVersioning()
+{
     zl8::AppConfig cfg;
     CHECK(!zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":99})", cfg).ok);
     CHECK(!zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config"})", cfg).ok);
@@ -161,17 +326,22 @@ static void testVersioning() {
     CHECK(cfg.audio.bufferFrames == 256);
 }
 
-static void testSanitize() {
+/**
+ * @brief Verifica la correzione dei valori non validi.
+ */
+static void testSanitize()
+{
     zl8::AppConfig cfg;
     auto r = zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,
         "audio":{"api":"boh","sampleRate":22050,"bufferFrames":300,"demoMode":"si"},
-        "ui":{"width":100,"height":100}})", cfg);
+        "ui":{"width":100,"height":100}})",
+                              cfg);
     CHECK(r.ok);
-    CHECK(r.warnings.size() == 5); // tipo demoMode, api, sampleRate, buffer, ui
+    CHECK(r.warnings.size() == 5);  // tipo demoMode, api, sampleRate, buffer, ui
     CHECK(cfg.audio.api == "auto");
     CHECK(cfg.audio.sampleRate == 48000);
     CHECK(cfg.audio.bufferFrames == 512);
-    CHECK(cfg.audio.demoMode); // tipo errato -> predefinito
+    CHECK(cfg.audio.demoMode);  // tipo errato -> predefinito
     CHECK(cfg.ui.width == 1920);
 
     zl8::AppConfig big;
@@ -180,18 +350,32 @@ static void testSanitize() {
     CHECK(big.audio.bufferFrames == zl8::kMaxBufferFrames);
 }
 
-static std::string readAll(const fs::path& p) {
+/**
+ * @brief Restituisce il contenuto di un file.
+ * @param p Percorso del file.
+ * @return Il contenuto di un file.
+ */
+static std::string readAll(const fs::path& p)
+{
     std::ifstream in(p, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
-static void testSettingsSession() {
+/**
+ * @brief Verifica le sessioni di impostazioni.
+ */
+static void testSettingsSession()
+{
     const fs::path cfg = fs::temp_directory_path() / "zl8_test_sessione" / "config";
     std::error_code ec;
     fs::remove_all(cfg.parent_path(), ec);
     fs::create_directories(cfg);
-    { std::ofstream(cfg / "user.json") << "A"; }
-    { std::ofstream(cfg / "mixer.json") << "M1"; }
+    {
+        std::ofstream(cfg / "user.json") << "A";
+    }
+    {
+        std::ofstream(cfg / "mixer.json") << "M1";
+    }
 
     // Avvio regolare: nessuna modifica.
     CHECK(!zl8::settingsSessionInterrupted(cfg));
@@ -200,7 +384,9 @@ static void testSettingsSession() {
     CHECK(!zl8::userSettingsChanged(cfg));
 
     // Modifiche durante l'uso e chiusura con "Non salvare": si torna alle salvate.
-    { std::ofstream(cfg / "user.json") << "B"; }
+    {
+        std::ofstream(cfg / "user.json") << "B";
+    }
     CHECK(zl8::autosaveMixer(cfg, "M2"));
     CHECK(zl8::userSettingsChanged(cfg));
     zl8::revertSettings(cfg);
@@ -212,18 +398,24 @@ static void testSettingsSession() {
 
     // "Salva": le modifiche diventano le salvate.
     zl8::beginSettingsSession(cfg);
-    { std::ofstream(cfg / "user.json") << "C"; }
+    {
+        std::ofstream(cfg / "user.json") << "C";
+    }
     CHECK(zl8::commitSettings(cfg, "M3"));
     CHECK(!zl8::userSettingsChanged(cfg));
     CHECK(readAll(cfg / "mixer.json") == "M3");
-    { std::ofstream(cfg / "user.json") << "D"; }
+    {
+        std::ofstream(cfg / "user.json") << "D";
+    }
     zl8::revertSettings(cfg);
     CHECK(readAll(cfg / "user.json") == "C");
     zl8::endSettingsSession(cfg);
 
     // Chiusura forzata: al riavvio le modifiche si possono recuperare...
     zl8::beginSettingsSession(cfg);
-    { std::ofstream(cfg / "user.json") << "E"; }
+    {
+        std::ofstream(cfg / "user.json") << "E";
+    }
     CHECK(zl8::autosaveMixer(cfg, "M4"));
     CHECK(zl8::settingsSessionInterrupted(cfg));
     CHECK(zl8::interruptedSessionHasChanges(cfg));
@@ -244,7 +436,9 @@ static void testSettingsSession() {
     fs::remove_all(cfg, ec);
     fs::create_directories(cfg);
     zl8::beginSettingsSession(cfg);
-    { std::ofstream(cfg / "user.json") << "F"; }
+    {
+        std::ofstream(cfg / "user.json") << "F";
+    }
     CHECK(zl8::userSettingsChanged(cfg));
     zl8::revertSettings(cfg);
     CHECK(!fs::exists(cfg / "user.json"));
@@ -252,7 +446,11 @@ static void testSettingsSession() {
     fs::remove_all(cfg.parent_path(), ec);
 }
 
-static void testFilesAndPaths() {
+/**
+ * @brief Verifica file e cartelle dei dati.
+ */
+static void testFilesAndPaths()
+{
     const fs::path tmp = fs::temp_directory_path() / "zl8_test_paths";
     std::error_code ec;
     fs::remove_all(tmp, ec);
@@ -273,11 +471,21 @@ static void testFilesAndPaths() {
         fs::create_directories(prog / "Profiles" / "Effetti");
         fs::create_directories(prog / "Recordings" / "Sessione_1");
         fs::copy_file(tmp / "config" / "default.json", prog / "config" / "default.json");
-        { std::ofstream(prog / "config" / "user.json") << "{\"vecchio\":1}"; }
-        { std::ofstream(prog / "config" / "mixer.json") << "{\"mixer\":1}"; }
-        { std::ofstream(prog / "config" / "chiusura.log") << "log"; }
-        { std::ofstream(prog / "Profiles" / "Effetti" / "mio.json") << "{}"; }
-        { std::ofstream(prog / "Recordings" / "Sessione_1" / "a.wav") << "x"; }
+        {
+            std::ofstream(prog / "config" / "user.json") << "{\"vecchio\":1}";
+        }
+        {
+            std::ofstream(prog / "config" / "mixer.json") << "{\"mixer\":1}";
+        }
+        {
+            std::ofstream(prog / "config" / "chiusura.log") << "log";
+        }
+        {
+            std::ofstream(prog / "Profiles" / "Effetti" / "mio.json") << "{}";
+        }
+        {
+            std::ofstream(prog / "Recordings" / "Sessione_1" / "a.wav") << "x";
+        }
         CHECK(zl8::findDataRoot(prog / "ZoomL8Advanced", glob) == glob);
         CHECK(fs::exists(glob / "config" / "default.json"));
         CHECK(fs::exists(glob / "config" / "user.json"));
@@ -289,9 +497,15 @@ static void testFilesAndPaths() {
         CHECK(fs::exists(glob / "config" / "migrazione.log"));
         // Nuova versione con impostazioni diverse accanto all'eseguibile:
         // quelle globali restano, il modello default.json si aggiorna.
-        { std::ofstream(glob / "config" / "user.json") << "{\"nuovo\":1}"; }
-        { std::ofstream(prog / "config" / "user.json") << "{\"vecchio\":2}"; }
-        { std::ofstream(prog / "config" / "default.json") << "{\"modello\":2}"; }
+        {
+            std::ofstream(glob / "config" / "user.json") << "{\"nuovo\":1}";
+        }
+        {
+            std::ofstream(prog / "config" / "user.json") << "{\"vecchio\":2}";
+        }
+        {
+            std::ofstream(prog / "config" / "default.json") << "{\"modello\":2}";
+        }
         CHECK(zl8::findDataRoot(prog / "ZoomL8Advanced", glob) == glob);
         std::ifstream u(glob / "config" / "user.json");
         std::string us((std::istreambuf_iterator<char>(u)), std::istreambuf_iterator<char>());
@@ -300,7 +514,9 @@ static void testFilesAndPaths() {
         std::string ds((std::istreambuf_iterator<char>(d)), std::istreambuf_iterator<char>());
         CHECK(ds == "{\"modello\":2}");
         // Modalità portabile: file "portable" accanto all'eseguibile.
-        { std::ofstream(prog / "portable") << ""; }
+        {
+            std::ofstream(prog / "portable") << "";
+        }
         CHECK(zl8::findDataRoot(prog / "ZoomL8Advanced", glob) == prog);
         fs::remove(prog / "portable");
         CHECK(!zl8::migrateUserData(prog, glob));  // già migrato: nessuna copia
@@ -322,8 +538,12 @@ static void testFilesAndPaths() {
         fs::current_path(cwd);
         CHECK(root == tmp / "xdg" / "ZoomL8Advanced");
         CHECK(fs::exists(root / "config" / "default.json"));
-        if (old) setenv("XDG_DATA_HOME", saved.c_str(), 1);
-        else unsetenv("XDG_DATA_HOME");
+        if(old){
+            setenv("XDG_DATA_HOME", saved.c_str(), 1);
+        }
+        else{
+            unsetenv("XDG_DATA_HOME");
+        }
     }
 #endif
 
@@ -356,7 +576,9 @@ static void testFilesAndPaths() {
     CHECK(eff.audio.bufferFrames == 1024);
 
     // user.json corrotto: ripiego su default.json con avviso.
-    { std::ofstream(paths.userConfig) << "{ rotto"; }
+    {
+        std::ofstream(paths.userConfig) << "{ rotto";
+    }
     auto r = zl8::loadEffectiveConfig(paths, eff);
     CHECK(r.ok);
     CHECK(!r.warnings.empty());
@@ -375,14 +597,19 @@ static void testFilesAndPaths() {
 
 // =========================== FASE 2 ======================================
 
-static void testSpscRing() {
+/**
+ * @brief Verifica la coda a singolo produttore e consumatore.
+ */
+static void testSpscRing()
+{
     bool threw = false;
-    try {
+    try{
         zl8::SpscRing<char> huge(static_cast<size_t>(-1));
-    } catch (const std::length_error&) {
+    }
+    catch(const std::length_error&){
         threw = true;
     }
-    CHECK(threw); // capacità impossibile: errore, non un ciclo infinito
+    CHECK(threw);  // capacità impossibile: errore, non un ciclo infinito
     zl8::SpscRing<int> r(5);
     CHECK(r.capacity() >= 5);
     int in[8] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -402,20 +629,24 @@ static void testSpscRing() {
     constexpr int N = 200000;
     std::thread prod([&] {
         int v = 0;
-        while (v < N) {
+        while(v < N){
             int chunk[64];
             int k = 0;
-            for (; k < 64 && v + k < N; ++k) chunk[k] = v + k;
+            for(; k < 64 && v + k < N; ++k){
+                chunk[k] = v + k;
+            }
             v += static_cast<int>(q.push(chunk, static_cast<size_t>(k)));
         }
     });
     int expected = 0;
     bool ordered = true;
-    while (expected < N) {
+    while(expected < N){
         int buf[100];
         const size_t n = q.pop(buf, 100);
-        for (size_t i = 0; i < n; ++i) {
-            if (buf[i] != expected) ordered = false; // nessun corto circuito: expected avanza sempre
+        for(size_t i = 0; i < n; ++i){
+            if(buf[i] != expected){
+                ordered = false;  // nessun corto circuito: expected avanza sempre
+            }
             ++expected;
         }
     }
@@ -425,7 +656,11 @@ static void testSpscRing() {
 
 static const zl8::MixerProfile* const kL8 = &zl8::referenceMixer();
 
-static void testDeviceRecognition() {
+/**
+ * @brief Verifica il riconoscimento dei dispositivi.
+ */
+static void testDeviceRecognition()
+{
     using D = zl8::ZoomL8Device;
     auto id = [](const char* name) {
         const auto* p = zl8::detectMixer(name);
@@ -438,10 +673,10 @@ static void testDeviceRecognition() {
     CHECK(id("Ingresso (L-8)") == "zoom-l8");
     CHECK(id("Focusrite USB ASIO").empty());
     CHECK(id("Realtek High Definition Audio").empty());
-    CHECK(id("Vol-8 Mixer").empty());            // "l-8" dentro un'altra parola
+    CHECK(id("Vol-8 Mixer").empty());  // "l-8" dentro un'altra parola
     CHECK(id("ZOOM L-80").empty());
-    CHECK(id("Model L8").empty());               // "L8" senza Zoom/LiveTrak
-    CHECK(id("ZoomAudioDevice").empty());        // l'app di videoconferenza
+    CHECK(id("Model L8").empty());         // "L8" senza Zoom/LiveTrak
+    CHECK(id("ZoomAudioDevice").empty());  // l'app di videoconferenza
     // Altri modelli: i nomi simili non si confondono.
     CHECK(id("ZOOM L6 Driver") == "zoom-l6" && id("ZOOM L6max Driver") == "zoom-l6max");
     CHECK(id("ZOOM L-12 ASIO") == "zoom-l12" && id("ZOOM L12next Driver") == "zoom-l12next");
@@ -453,22 +688,34 @@ static void testDeviceRecognition() {
     CHECK(id("Soundcraft Signature 12 MTK") == "soundcraft-12mtk" && id("Model 12") == "tascam-model12");
 
     std::vector<zl8::AudioDeviceInfo> devs(3);
-    devs[0].name = "Realtek"; devs[0].inputs = 2; devs[0].outputs = 2; devs[0].defaultInput = true; devs[0].defaultOutput = true;
-    devs[1].name = "ZOOM L-8"; devs[1].inputs = 12; devs[1].outputs = 4; devs[1].mixer = kL8;
-    devs[2].name = "Solo uscita"; devs[2].outputs = 8;
+    devs[0].name = "Realtek";
+    devs[0].inputs = 2;
+    devs[0].outputs = 2;
+    devs[0].defaultInput = true;
+    devs[0].defaultOutput = true;
+    devs[1].name = "ZOOM L-8";
+    devs[1].inputs = 12;
+    devs[1].outputs = 4;
+    devs[1].mixer = kL8;
+    devs[2].name = "Solo uscita";
+    devs[2].outputs = 8;
     auto l8 = D::findMixer(devs);
     CHECK(l8 && l8->name == "ZOOM L-8");
     auto def = D::findByName(devs, "", true);
     CHECK(def && def->name == "Realtek");
     auto part = D::findByName(devs, "zoom", true);
     CHECK(part && part->name == "ZOOM L-8");
-    CHECK(!D::findByName(devs, "Solo uscita", true));     // nessun ingresso
+    CHECK(!D::findByName(devs, "Solo uscita", true));  // nessun ingresso
     CHECK(D::findByName(devs, "Solo uscita", false).has_value());
     {
         // Ricerca parziale per parola intera: "L-8" non trova "USB L-80 Interface".
         std::vector<zl8::AudioDeviceInfo> d2(2);
-        d2[0].name = "USB L-80 Interface"; d2[0].inputs = 2; d2[0].outputs = 2;
-        d2[1].name = "ZOOM L-8 ASIO"; d2[1].inputs = 12; d2[1].outputs = 4;
+        d2[0].name = "USB L-80 Interface";
+        d2[0].inputs = 2;
+        d2[0].outputs = 2;
+        d2[1].name = "ZOOM L-8 ASIO";
+        d2[1].inputs = 12;
+        d2[1].outputs = 4;
         auto f = D::findByName(d2, "L-8", true);
         CHECK(f && f->name == "ZOOM L-8 ASIO");
         CHECK(!D::findByName(d2, "L-", true));
@@ -496,30 +743,48 @@ static void testDeviceRecognition() {
     CHECK(zl8::returnRoutingLabel(kL8) == "RITORNO CH7 / CH8");
 }
 
-static std::vector<std::string> inputNames(const zl8::MixerProfile* p) {
+/**
+ * @brief Restituisce i nomi degli ingressi di un modello.
+ * @param p Modello di mixer.
+ * @return I nomi degli ingressi di un modello.
+ */
+static std::vector<std::string> inputNames(const zl8::MixerProfile* p)
+{
     std::vector<std::string> v;
-    for (unsigned i = 0; i < p->inputs; ++i) v.push_back(zl8::mixerInputName(p, i));
+    for(unsigned i = 0; i < p->inputs; ++i){
+        v.push_back(zl8::mixerInputName(p, i));
+    }
     return v;
 }
 
-// Catalogo dei modelli e mixer con disposizioni di canali diverse.
-static void testMixerModels() {
+/**
+ * @brief Verifica il catalogo dei modelli e le diverse disposizioni di canali.
+ *
+ * Catalogo dei modelli e mixer con disposizioni di canali diverse.
+ */
+static void testMixerModels()
+{
     using zl8::findMixerProfile;
     std::vector<std::string_view> ids;
-    for (const auto& p : zl8::mixerCatalog()) {
+    for(const auto& p : zl8::mixerCatalog()){
         CHECK(std::find(ids.begin(), ids.end(), p.id) == ids.end());
         ids.push_back(p.id);
         CHECK(findMixerProfile(p.id) == &p);
         CHECK(p.inputs <= zl8::kPhysicalMaxChannels);
         CHECK((p.kind == zl8::DeviceKind::LiveTrak) == (p.layout != nullptr));
-        if (!p.layout) continue;
+        if(!p.layout){
+            continue;
+        }
         const auto& l = *p.layout;
         CHECK(l.inputs.size() == p.inputs);
         CHECK(std::string(l.inputs[l.masterLeft]) == "MASTER L" && std::string(l.inputs[l.masterLeft + 1]) == "MASTER R");
         // Nessun nome doppio; i ritorni sono coppie L/R con il nome del loro canale.
-        for (size_t i = 0; i < l.inputs.size(); ++i)
-            for (size_t k = 0; k < i; ++k) CHECK(std::string(l.inputs[i]) != l.inputs[k]);
-        for (const auto& r : l.returns) {
+        for(size_t i = 0; i < l.inputs.size(); ++i){
+            for(size_t k = 0; k < i; ++k){
+                CHECK(std::string(l.inputs[i]) != l.inputs[k]);
+            }
+        }
+        for(const auto& r : l.returns){
             const auto first = static_cast<size_t>(r.firstInput);
             CHECK(l.side(first) == -1 && l.side(first + 1) == 1);
             const std::string ch(r.channel);
@@ -529,12 +794,14 @@ static void testMixerModels() {
         zl8::MixerModel m;
         m.setChannels(inputNames(&p), &p);
         CHECK(m.size() == p.inputs);
-        for (size_t i = 0; i < m.size(); ++i) CHECK(m.channel(i).mute == l.isMaster(i));
+        for(size_t i = 0; i < m.size(); ++i){
+            CHECK(m.channel(i).mute == l.isMaster(i));
+        }
         CHECK(m.applyReturnRouting(p.outputs) == 2);
-        for (unsigned b = 0; b < 2; ++b) {
+        for(unsigned b = 0; b < 2; ++b){
             CHECK(m.monitorLoopWarning(b).empty());
             unsigned open = 0;
-            for (size_t i = 0; i < m.size(); ++i) {
+            for(size_t i = 0; i < m.size(); ++i){
                 const bool on = m.monitor(b).sends[i].levelDb > zl8::kFaderMinDb;
                 CHECK(on == !(l.isMaster(i) || l.isReturn(i)));
                 open += on;
@@ -554,12 +821,12 @@ static void testMixerModels() {
     const auto* l6 = findMixerProfile("zoom-l6");
     CHECK(zl8::chooseMixer("auto", l12, 14) == l12);
     CHECK(zl8::chooseMixer("zoom-l12-master12", l12, 14) == l12mf);
-    CHECK(zl8::chooseMixer("zoom-l12", kL8, 12) == kL8);            // collegato un altro mixer
-    CHECK(zl8::chooseMixer("zoom-l12", nullptr, 14) == l12);        // nome sconosciuto, canali giusti
-    CHECK(zl8::chooseMixer("zoom-l12", nullptr, 2) == nullptr);     // scheda del PC
+    CHECK(zl8::chooseMixer("zoom-l12", kL8, 12) == kL8);         // collegato un altro mixer
+    CHECK(zl8::chooseMixer("zoom-l12", nullptr, 14) == l12);     // nome sconosciuto, canali giusti
+    CHECK(zl8::chooseMixer("zoom-l12", nullptr, 2) == nullptr);  // scheda del PC
     CHECK(zl8::chooseMixer("generic", kL8, 12) == nullptr);
     CHECK(zl8::chooseMixer("auto", l6, 2)->id == "zoom-stereo-mix");
-    CHECK(zl8::chooseMixer("auto", l12, 2) == l12);                 // L-12 su WASAPI: CH1 e CH2
+    CHECK(zl8::chooseMixer("auto", l12, 2) == l12);  // L-12 su WASAPI: CH1 e CH2
     {
         zl8::MixerModel m;
         const auto* st = zl8::chooseMixer("auto", l6, 2);
@@ -572,11 +839,11 @@ static void testMixerModels() {
     // MASTER restano in MUTE; tornando indietro si ritrova tutto.
     zl8::MixerModel m;
     m.setChannels(inputNames(kL8), kL8);
-    m.channel(2).faderDb = -7.0f;              // CH1
+    m.channel(2).faderDb = -7.0f;  // CH1
     m.channel(2).label = "Voce";
-    m.channel(9).faderDb = -9.0f;              // CH7 R: non esiste sullo L-12
-    m.channel(0).mute = false;                 // scelta dell'utente sullo L-8
-    m.monitor(1).sends[3].levelDb = -4.0f;     // CH2
+    m.channel(9).faderDb = -9.0f;           // CH7 R: non esiste sullo L-12
+    m.channel(0).mute = false;              // scelta dell'utente sullo L-8
+    m.monitor(1).sends[3].levelDb = -4.0f;  // CH2
     const std::string l8File = m.toJson();
     m.setChannels(inputNames(l12), l12);
     CHECK(m.size() == 14 && m.channel(0).name == "CH1" && m.channel(0).faderDb == -7.0f && m.channel(0).label == "Voce");
@@ -584,7 +851,7 @@ static void testMixerModels() {
     CHECK(m.monitor(1).sends[1].levelDb == -4.0f && m.monitor(1).sends[3].levelDb == zl8::kFaderMinDb);
     m.channel(4).faderDb = -11.0f;
     const std::string both = m.toJson();
-    m.setChannels({}, nullptr);                // motore fermo: nessun cambio di modello
+    m.setChannels({}, nullptr);  // motore fermo: nessun cambio di modello
     CHECK(m.mixer() == l12);
     m.setChannels(inputNames(kL8), kL8);
     CHECK(m.size() == 12 && m.channel(9).faderDb == -9.0f && !m.channel(0).mute && m.channel(6).faderDb == 0.0f);
@@ -594,12 +861,12 @@ static void testMixerModels() {
     // File salvato con un altro mixer: mai i MASTER aperti al posto sbagliato.
     std::string err;
     zl8::MixerModel n;
-    n.setChannels(inputNames(l6), l6);         // 12 ingressi come lo L-8, ma MASTER in fondo
+    n.setChannels(inputNames(l6), l6);  // 12 ingressi come lo L-8, ma MASTER in fondo
     CHECK(n.fromJson(l8File, err));
     CHECK(n.mixer() == l6 && n.size() == 12);
     CHECK(n.channel(0).name == "CH1" && n.channel(0).faderDb == -7.0f && !n.channel(0).mute);
     CHECK(n.channel(10).name == "MASTER L" && n.channel(10).mute && n.channel(11).mute);
-    n.setChannels(inputNames(kL8), kL8);       // le impostazioni dello L-8 non sono andate perse
+    n.setChannels(inputNames(kL8), kL8);  // le impostazioni dello L-8 non sono andate perse
     CHECK(n.channel(9).faderDb == -9.0f);
     // Lo stesso per un file precedente ai modelli (senza "mixerModel").
     auto old = nlohmann::json::parse(l8File);
@@ -660,12 +927,16 @@ static void testMixerModels() {
     CHECK(!zl8::sanitizeConfig(cfg).empty() && cfg.audio.mixerModel == "auto");
 }
 
-static void testLimiter() {
+/**
+ * @brief Verifica il limiter di uscita.
+ */
+static void testLimiter()
+{
     zl8::OutputLimiter lim;
     lim.prepare(48000, -0.3f);
     const float ceiling = std::pow(10.0f, -0.3f / 20.0f);
     std::vector<float> a(4800), b(4800);
-    for (size_t i = 0; i < a.size(); ++i) {
+    for(size_t i = 0; i < a.size(); ++i){
         a[i] = 4.0f * std::sin(0.05f * static_cast<float>(i));
         b[i] = (i == 100) ? 1e9f : 0.1f;
     }
@@ -673,8 +944,9 @@ static void testLimiter() {
     float* ch[2] = {a.data(), b.data()};
     lim.process(ch, 2, 4800);
     bool within = true;
-    for (size_t i = 0; i < a.size(); ++i)
+    for(size_t i = 0; i < a.size(); ++i){
         within = within && std::fabs(a[i]) <= ceiling + 1e-6f && std::fabs(b[i]) <= ceiling + 1e-6f && b[i] == b[i];
+    }
     CHECK(within);
     CHECK(lim.lastReductionDb() < -6.0f);
 
@@ -687,35 +959,56 @@ static void testLimiter() {
     CHECK(std::fabs(q[479] - 0.5f) < 1e-6f);
 }
 
-// Esegue il motore offline con un loopback a ritardo noto (uscita 0 -> ingresso 0).
-struct OfflineRig {
+/**
+ * @brief Motore di prova offline con loopback a ritardo noto.
+ *
+ * Esegue il motore offline con un loopback a ritardo noto (uscita 0 -> ingresso 0).
+ */
+typedef struct OfflineRig
+{
     zl8::AudioEngine e;
     unsigned nIn = 12, nOut = 4, frames = 256;
     std::vector<float> in, out, delayLine;
     size_t delay = 0, pos = 0;
-    OfflineRig(size_t loopDelay) : delay(loopDelay) {
+    /**
+     * @brief Crea un oggetto OfflineRig.
+     * @param loopDelay Ritardo del loopback in campioni.
+     */
+    OfflineRig(size_t loopDelay)
+        : delay(loopDelay)
+    {
         e.prepare(48000, 4096, nIn, nOut);
         in.assign(nIn * frames, 0.0f);
         out.assign(nOut * frames, 0.0f);
         delayLine.assign(loopDelay + 1, 0.0f);
     }
-    // sig(ch, frameIndex) genera l'ingresso; l'uscita 0 rientra su in 0 con ritardo.
+    /**
+     * @brief Elabora una serie di blocchi con l'ingresso generato.
+     *
+     * sig(ch, frameIndex) genera l'ingresso; l'uscita 0 rientra su in 0 con ritardo.
+     * @param blocks Numero di blocchi da elaborare.
+     * @param sig Funzione che genera l'ingresso.
+     */
     template <typename F>
-    void run(unsigned blocks, F sig) {
-        for (unsigned b = 0; b < blocks; ++b) {
-            for (unsigned c = 0; c < nIn; ++c)
-                for (unsigned i = 0; i < frames; ++i) in[c * frames + i] = sig(c, pos + i);
-            if (delay) {
+    void run(unsigned blocks, F sig)
+    {
+        for(unsigned b = 0; b < blocks; ++b){
+            for(unsigned c = 0; c < nIn; ++c){
+                for(unsigned i = 0; i < frames; ++i){
+                    in[c * frames + i] = sig(c, pos + i);
+                }
+            }
+            if(delay){
                 // Il ritardo è applicato campione per campione al blocco
                 // precedente: inserisce l'uscita già prodotta nella linea.
-                for (unsigned i = 0; i < frames; ++i) {
+                for(unsigned i = 0; i < frames; ++i){
                     const size_t idx = (pos + i) % delayLine.size();
                     in[i] += delayLine[idx];
                 }
             }
             e.process(in.data(), out.data(), frames, false, false);
-            if (delay) {
-                for (unsigned i = 0; i < frames; ++i) {
+            if(delay){
+                for(unsigned i = 0; i < frames; ++i){
                     const size_t idx = (pos + i + delay) % delayLine.size();
                     delayLine[idx] = out[i];
                 }
@@ -723,9 +1016,13 @@ struct OfflineRig {
             pos += frames;
         }
     }
-};
+} OfflineRig;
 
-static void testMetersAndTone() {
+/**
+ * @brief Verifica i misuratori e il tono di prova.
+ */
+static void testMetersAndTone()
+{
     OfflineRig rig(0);
     const double w = 6.283185307179586 * 1000.0 / 48000.0;
     rig.run(200, [&](unsigned c, size_t n) { return c == 2 ? 0.5f * static_cast<float>(std::sin(w * n)) : 0.0f; });
@@ -734,7 +1031,7 @@ static void testMetersAndTone() {
     CHECK(std::fabs(m.rms - 0.35355f) < 0.01f);
     CHECK(!m.clip);
     CHECK(rig.e.readInputMeter(3).peak == 0.0f);
-    CHECK(rig.e.readInputMeter(2).peak == 0.0f); // il picco si azzera alla lettura
+    CHECK(rig.e.readInputMeter(2).peak == 0.0f);  // il picco si azzera alla lettura
 
     rig.run(2, [&](unsigned c, size_t) { return c == 5 ? 1.0f : 0.0f; });
     CHECK(rig.e.readInputMeter(5).clip);
@@ -750,16 +1047,20 @@ static void testMetersAndTone() {
     rig.e.setTestTone(-1, 1000.0f, -20.0f);
 }
 
-static void testLatencyMeasurement() {
+/**
+ * @brief Verifica la misura di latenza.
+ */
+static void testLatencyMeasurement()
+{
     // Loopback offline con ritardo noto: la misura deve restituirlo esatto.
-    for (size_t delay : {256u, 300u, 1000u, 4000u}) {
+    for(size_t delay : {256u, 300u, 1000u, 4000u}){
         OfflineRig rig(delay);
         std::string err;
         CHECK(rig.e.startLatencyMeasurement(0, 0, err));
         double ms = 0;
         unsigned frames = 0;
         auto ls = zl8::AudioEngine::LatencyState::Running;
-        for (int b = 0; b < 400 && ls == zl8::AudioEngine::LatencyState::Running; ++b) {
+        for(int b = 0; b < 400 && ls == zl8::AudioEngine::LatencyState::Running; ++b){
             rig.run(1, [](unsigned c, size_t n) { return c == 3 ? 0.3f * static_cast<float>(std::sin(0.02 * n)) : 0.0f; });
             ls = rig.e.pollLatency(ms, frames);
         }
@@ -774,11 +1075,11 @@ static void testLatencyMeasurement() {
         std::string err;
         int buffers[2] = {0, 0};
         unsigned got[2] = {0, 0};
-        for (int k = 0; k < 2; ++k) {
+        for(int k = 0; k < 2; ++k){
             CHECK(rig.e.startLatencyMeasurement(0, 0, err));
             double ms = 0;
             auto ls = zl8::AudioEngine::LatencyState::Running;
-            while (buffers[k] < 400 && ls == zl8::AudioEngine::LatencyState::Running) {
+            while(buffers[k] < 400 && ls == zl8::AudioEngine::LatencyState::Running){
                 rig.run(1, [](unsigned, size_t) { return 0.0f; });
                 ++buffers[k];
                 ls = rig.e.pollLatency(ms, got[k]);
@@ -796,7 +1097,7 @@ static void testLatencyMeasurement() {
         double lms = 0;
         unsigned lfr = 0;
         auto st = zl8::AudioEngine::LatencyState::Running;
-        for (int b = 0; b < 100 && st == zl8::AudioEngine::LatencyState::Running; ++b) {
+        for(int b = 0; b < 100 && st == zl8::AudioEngine::LatencyState::Running; ++b){
             noisy.run(1, [](unsigned c, size_t n) { return c == 4 ? 0.9f * static_cast<float>(std::sin(0.05 * n)) : 0.0f; });
             st = noisy.e.pollLatency(lms, lfr);
         }
@@ -806,20 +1107,20 @@ static void testLatencyMeasurement() {
     OfflineRig rig(0);
     std::string err;
     CHECK(rig.e.startLatencyMeasurement(0, 0, err));
-    CHECK(!rig.e.startLatencyMeasurement(0, 0, err)); // già in corso
+    CHECK(!rig.e.startLatencyMeasurement(0, 0, err));  // già in corso
     double ms = 0;
     unsigned frames = 0;
     auto ls = zl8::AudioEngine::LatencyState::Running;
-    for (int b = 0; b < 600 && ls == zl8::AudioEngine::LatencyState::Running; ++b) {
+    for(int b = 0; b < 600 && ls == zl8::AudioEngine::LatencyState::Running; ++b){
         rig.run(1, [](unsigned, size_t) { return 0.0f; });
         ls = rig.e.pollLatency(ms, frames);
     }
     CHECK(ls == zl8::AudioEngine::LatencyState::TimedOut);
-    CHECK(!rig.e.startLatencyMeasurement(9, 0, err)); // uscita inesistente
+    CHECK(!rig.e.startLatencyMeasurement(9, 0, err));  // uscita inesistente
     {
         // Avvio hardware fallito (dispositivo inesistente): nessuna misura accettata.
         zl8::AudioEngine hw;
-        hw.prepare(48000, 512, 2, 2); // canali rimasti da una preparazione precedente
+        hw.prepare(48000, 512, 2, 2);  // canali rimasti da una preparazione precedente
         zl8::AudioSettings hs;
         hs.demoMode = false;
         hs.api = "auto";
@@ -830,8 +1131,13 @@ static void testLatencyMeasurement() {
     }
 }
 
-// Accesso alla misura senza stream: un motore DEMO reale.
-static void testDemoEngine() {
+/**
+ * @brief Verifica la misura di latenza con un motore DEMO reale.
+ *
+ * Accesso alla misura senza stream: un motore DEMO reale.
+ */
+static void testDemoEngine()
+{
     {
         // Frequenza o buffer impossibili: rifiutati senza far partire la DEMO.
         zl8::AudioEngine bad;
@@ -844,7 +1150,7 @@ static void testDemoEngine() {
         CHECK(!bad.start(b, berr) && !bad.isActive());
         b.bufferFrames = 0;
         CHECK(!bad.start(b, berr));
-        CHECK(!bad.analyzer().threadRunning()); // nessun thread lasciato attivo
+        CHECK(!bad.analyzer().threadRunning());  // nessun thread lasciato attivo
     }
     zl8::AudioEngine e;
     zl8::AudioSettings s;
@@ -866,7 +1172,7 @@ static void testDemoEngine() {
     double ms = 0;
     unsigned frames = 0;
     auto ls = zl8::AudioEngine::LatencyState::Running;
-    for (int i = 0; i < 300 && ls == zl8::AudioEngine::LatencyState::Running; ++i) {
+    for(int i = 0; i < 300 && ls == zl8::AudioEngine::LatencyState::Running; ++i){
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         ls = e.pollLatency(ms, frames);
     }
@@ -876,7 +1182,7 @@ static void testDemoEngine() {
     // Ingresso troppo rumoroso (CH1 della DEMO è una sinusoide forte).
     CHECK(e.startLatencyMeasurement(0, 2, err));
     ls = zl8::AudioEngine::LatencyState::Running;
-    for (int i = 0; i < 300 && ls == zl8::AudioEngine::LatencyState::Running; ++i) {
+    for(int i = 0; i < 300 && ls == zl8::AudioEngine::LatencyState::Running; ++i){
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         ls = e.pollLatency(ms, frames);
     }
@@ -893,7 +1199,11 @@ static void testDemoEngine() {
 
 // =========================== FASE 3 ======================================
 
-static void testGainsAndPan() {
+/**
+ * @brief Verifica guadagni, pan e scala dei fader.
+ */
+static void testGainsAndPan()
+{
     CHECK(zl8::dbToGain(0.0f) == 1.0f);
     CHECK(std::fabs(zl8::dbToGain(-6.0206f) - 0.5f) < 1e-4f);
     CHECK(zl8::dbToGain(zl8::kFaderMinDb) == 0.0f);
@@ -907,10 +1217,10 @@ static void testGainsAndPan() {
     CHECK(std::fabs(l - 1.0f) < 1e-6f && std::fabs(r) < 1e-6f);
     zl8::panGains(1.0f, l, r);
     CHECK(std::fabs(l) < 1e-6f && std::fabs(r - 1.0f) < 1e-6f);
-    zl8::panGains(5.0f, l, r); // fuori range: limitato
+    zl8::panGains(5.0f, l, r);  // fuori range: limitato
     CHECK(std::fabs(r - 1.0f) < 1e-6f);
     bool constantPower = true;
-    for (float p = -1.0f; p <= 1.0f; p += 0.1f) {
+    for(float p = -1.0f; p <= 1.0f; p += 0.1f){
         zl8::panGains(p, l, r);
         constantPower = constantPower && std::fabs(l * l + r * r - 1.0f) < 1e-5f;
     }
@@ -926,7 +1236,7 @@ static void testGainsAndPan() {
     CHECK(std::fabs(zl8::faderDbToPos(zl8::kFaderMaxDb) - 1.0f) < 1e-6f);
     bool roundTrip = true, monotonic = true;
     float prev = -1000.0f;
-    for (float p = 0.01f; p <= 1.0f; p += 0.01f) {
+    for(float p = 0.01f; p <= 1.0f; p += 0.01f){
         const float db = zl8::faderPosToDb(p);
         roundTrip = roundTrip && std::fabs(zl8::faderDbToPos(db) - p) < 1e-4f;
         monotonic = monotonic && db > prev;
@@ -936,21 +1246,27 @@ static void testGainsAndPan() {
     CHECK(monotonic);
 }
 
-static void testMixerModel() {
+/**
+ * @brief Verifica il modello del mixer.
+ */
+static void testMixerModel()
+{
     std::vector<std::string> names;
-    for (unsigned i = 0; i < 12; ++i) names.push_back(zl8::mixerInputName(kL8, i));
+    for(unsigned i = 0; i < 12; ++i){
+        names.push_back(zl8::mixerInputName(kL8, i));
+    }
     zl8::MixerModel m;
     m.setChannels(names, kL8);
     CHECK(m.size() == 12);
-    CHECK(m.channel(0).mute && m.channel(1).mute);      // MASTER L/R: protezione dall'anello
+    CHECK(m.channel(0).mute && m.channel(1).mute);  // MASTER L/R: protezione dall'anello
     CHECK(!m.channel(2).mute);
     CHECK(m.channel(8).pan == -1.0f && m.channel(9).pan == 1.0f);
     CHECK(m.channel(2).name == "CH1");
 
     auto s = m.snapshot();
     CHECK(s.channels == 12);
-    CHECK(s.gainL[0] == 0.0f && s.gainR[0] == 0.0f);    // in mute
-    CHECK(std::fabs(s.gainL[2] - 0.70711f) < 1e-4f);    // 0 dB, centro
+    CHECK(s.gainL[0] == 0.0f && s.gainR[0] == 0.0f);  // in mute
+    CHECK(std::fabs(s.gainL[2] - 0.70711f) < 1e-4f);  // 0 dB, centro
     CHECK(s.outLeft == 0 && s.outRight == 1);
 
     m.channel(3).faderDb = -6.0206f;
@@ -1012,7 +1328,8 @@ static void testMixerModel() {
     // Un valore errato in un canale: errore e modello invariato.
     const float before = back.channel(1).faderDb;
     CHECK(!back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,
-        "channels":[{"faderDb":-3},{"faderDb":"alto"}]})", err));
+        "channels":[{"faderDb":-3},{"faderDb":"alto"}]})",
+                         err));
     CHECK(back.channel(0).faderDb == zl8::kFaderMaxDb && back.channel(1).faderDb == before);
 
     // Canali in più nel file (altro dispositivo): non usati, ma conservati nel
@@ -1028,12 +1345,12 @@ static void testMixerModel() {
     {
         zl8::MixerModel again;
         again.setChannels(std::vector<std::string>(8, "n"), nullptr);
-        CHECK(again.fromJson(small.toJson(), err)); // il file riscritto ha ancora 8 canali
+        CHECK(again.fromJson(small.toJson(), err));  // il file riscritto ha ancora 8 canali
         CHECK(again.channel(6).faderDb == -17.0f && again.channel(6).name == "Tastiera");
         zl8::MixerModel grow = small;
         grow.setChannels(std::vector<std::string>(8, "n"), nullptr);
         CHECK(grow.channel(6).faderDb == -17.0f && grow.channel(7).name == "z");
-        grow.setChannels({"a"}, nullptr);               // ridotto e poi di nuovo grande
+        grow.setChannels({"a"}, nullptr);  // ridotto e poi di nuovo grande
         grow.setChannels(std::vector<std::string>(8, "n"), nullptr);
         CHECK(grow.channel(6).name == "Tastiera" && grow.channel(1).name == "z");
     }
@@ -1062,45 +1379,65 @@ static void testMixerModel() {
     CHECK(small.master().outLeft == 1 && small.master().outRight == 3);
 }
 
-static void testTripleBuffer() {
+/**
+ * @brief Verifica il triplo buffer.
+ */
+static void testTripleBuffer()
+{
     zl8::TripleBuffer<int> tb;
     int v = -1;
     CHECK(!tb.read(v));
     tb.write(1);
     tb.write(2);
-    CHECK(tb.read(v) && v == 2);   // sempre l'ultimo valore
+    CHECK(tb.read(v) && v == 2);  // sempre l'ultimo valore
     CHECK(!tb.read(v));
     tb.write(3);
     CHECK(tb.read(v) && v == 3);
 
-    struct Pair { long a = 0, b = 0; };
+    /**
+     * @brief Coppia di valori che devono restare uguali.
+     */
+    typedef struct Pair
+    {
+        long a = 0, b = 0;
+    } Pair;
     zl8::TripleBuffer<Pair> pb;
     std::atomic<bool> done{false};
     std::thread writer([&] {
-        for (long i = 1; i <= 200000; ++i) pb.write(Pair{i, i * 2});
+        for(long i = 1; i <= 200000; ++i){
+            pb.write(Pair{i, i * 2});
+        }
         done = true;
     });
     bool consistent = true, monotonic = true;
     long last = 0;
     Pair p;
-    while (!done) {
-        if (pb.read(p)) {
+    while(!done){
+        if(pb.read(p)){
             consistent = consistent && p.b == p.a * 2;
             monotonic = monotonic && p.a > last;
             last = p.a;
         }
     }
     writer.join();
-    if (pb.read(p)) last = p.a;
+    if(pb.read(p)){
+        last = p.a;
+    }
     CHECK(consistent);
     CHECK(monotonic);
     CHECK(last == 200000);
 }
 
-static void testEngineMixing() {
+/**
+ * @brief Verifica il mixaggio del motore.
+ */
+static void testEngineMixing()
+{
     zl8::MixerModel m;
     m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
-    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
+    for(size_t i = 0; i < 12; ++i){
+        m.channel(i).mute = (i != 2);
+    }
     OfflineRig rig(0);
     rig.e.setMixer(m.snapshot());
     rig.run(10, [](unsigned c, size_t) { return c == 2 ? 0.5f : 0.0f; });
@@ -1126,7 +1463,7 @@ static void testEngineMixing() {
     m.channel(2).faderDb = 0.0f;
     rig.e.setMixer(m.snapshot());
     rig.run(10, [](unsigned c, size_t) { return c == 2 ? 0.5f : 0.0f; });
-    CHECK(std::fabs(rig.out[3 * 256 + 100] - 0.70711f) < 1e-4f); // L + R sommati
+    CHECK(std::fabs(rig.out[3 * 256 + 100] - 0.70711f) < 1e-4f);  // L + R sommati
     CHECK(std::fabs(rig.out[100]) < 1e-6f);
     m.master().mute = true;
     rig.e.setMixer(m.snapshot());
@@ -1143,36 +1480,54 @@ static void testEngineMixing() {
     rig.e.setMixer(m.snapshot());
     float maxStep = 0.0f, prev = rig.out[255];
     std::vector<float> trace;
-    for (int b = 0; b < 4; ++b) {
+    for(int b = 0; b < 4; ++b){
         rig.run(1, [](unsigned c, size_t) { return c == 2 ? 1.0f : 0.0f; });
-        for (unsigned i = 0; i < 256; ++i) {
+        for(unsigned i = 0; i < 256; ++i){
             maxStep = std::max(maxStep, std::fabs(rig.out[i] - prev));
             prev = rig.out[i];
         }
     }
-    CHECK(maxStep < 0.0025f);           // 0,707 in 480 campioni = 0,0015 per campione
-    CHECK(std::fabs(prev) < 1e-6f);     // dopo 10 ms il canale è muto
+    CHECK(maxStep < 0.0025f);        // 0,707 in 480 campioni = 0,0015 per campione
+    CHECK(std::fabs(prev) < 1e-6f);  // dopo 10 ms il canale è muto
     // Avvio: il mixer sale in rampa dal silenzio (snapshot pubblicato prima di prepare).
     zl8::AudioEngine e;
     m.channel(2).mute = false;
     e.setMixer(m.snapshot());
     e.prepare(48000, 4096, 12, 4);
     std::vector<float> in(12 * 256, 0.0f), out(4 * 256, 0.0f);
-    for (unsigned i = 0; i < 256; ++i) in[2 * 256 + i] = 1.0f;
+    for(unsigned i = 0; i < 256; ++i){
+        in[2 * 256 + i] = 1.0f;
+    }
     e.process(in.data(), out.data(), 256, false, false);
-    CHECK(out[0] < 0.01f);              // primo campione quasi muto
-    CHECK(out[255] > out[0]);           // poi sale
+    CHECK(out[0] < 0.01f);     // primo campione quasi muto
+    CHECK(out[255] > out[0]);  // poi sale
 }
 
 // --- Fase 4: analizzatori ----------------------------------------------------
-static std::vector<float> sineBlock(unsigned n, double hz, double amp, unsigned sr, double phase = 0.3) {
+/**
+ * @brief Genera un blocco di sinusoide.
+ * @param n Numero di campioni.
+ * @param hz Frequenza in Hz.
+ * @param amp Ampiezza del segnale.
+ * @param sr Frequenza di campionamento in Hz.
+ * @param phase Fase iniziale in radianti.
+ * @return Campioni generati.
+ */
+static std::vector<float> sineBlock(unsigned n, double hz, double amp, unsigned sr, double phase = 0.3)
+{
     std::vector<float> v(n);
-    for (unsigned i = 0; i < n; ++i) v[i] = static_cast<float>(amp * std::sin(2.0 * 3.14159265358979 * hz * i / sr + phase));
+    for(unsigned i = 0; i < n; ++i){
+        v[i] = static_cast<float>(amp * std::sin(2.0 * 3.14159265358979 * hz * i / sr + phase));
+    }
     return v;
 }
 
-static void testSpectrumCore() {
-    for (unsigned n : zl8::kFftSizes) {
+/**
+ * @brief Verifica la FFT.
+ */
+static void testSpectrumCore()
+{
+    for(unsigned n : zl8::kFftSizes){
         zl8::SpectrumCore core;
         core.prepare(n);
         CHECK(core.size() == n && core.bins() == n / 2 + 1);
@@ -1180,21 +1535,27 @@ static void testSpectrumCore() {
         // Sinusoide centrata su un bin: livello esatto (0 dBFS e -12 dBFS).
         const unsigned sr = 48000, k = n / 16;
         const double binHz = static_cast<double>(sr) / n;
-        for (double ampDb : {0.0, -12.0}) {
+        for(double ampDb : {0.0, -12.0}){
             auto x = sineBlock(n, k * binHz, std::pow(10.0, ampDb / 20.0), sr);
             core.compute(x.data(), p.data());
             CHECK(std::fabs(zl8::powerToDb(p[k]) - ampDb) < 0.01);
             unsigned best = 0;
-            for (unsigned i = 1; i < core.bins(); ++i) if (p[i] > p[best]) best = i;
+            for(unsigned i = 1; i < core.bins(); ++i){
+                if(p[i] > p[best]){
+                    best = i;
+                }
+            }
             CHECK(best == k);
         }
         // Sinusoide fra due bin (1 kHz): frequenza e livello dall'interpolazione.
         auto x = sineBlock(n, 1000.0, 0.5, sr);
         core.compute(x.data(), p.data());
-        for (unsigned i = 0; i < core.bins(); ++i) db[i] = zl8::powerToDb(p[i]);
+        for(unsigned i = 0; i < core.bins(); ++i){
+            db[i] = zl8::powerToDb(p[i]);
+        }
         auto peaks = zl8::findSpectrumPeaks(db.data(), core.bins(), n, sr, 3, -80.0f);
         CHECK(!peaks.empty());
-        if (!peaks.empty()) {
+        if(!peaks.empty()){
             CHECK(std::fabs(peaks[0].hz - 1000.0f) < binHz * 0.1);
             CHECK(std::fabs(peaks[0].db - (-6.02f)) < 0.5f);
         }
@@ -1209,13 +1570,17 @@ static void testSpectrumCore() {
         zl8::SpectrumCore core;
         core.prepare(n);
         auto a = sineBlock(n, 220.0, 0.5, sr), b = sineBlock(n, 3150.0, 0.1, sr, 1.1);
-        for (unsigned i = 0; i < n; ++i) a[i] += b[i];
+        for(unsigned i = 0; i < n; ++i){
+            a[i] += b[i];
+        }
         std::vector<float> p(core.bins()), db(core.bins());
         core.compute(a.data(), p.data());
-        for (unsigned i = 0; i < core.bins(); ++i) db[i] = zl8::powerToDb(p[i]);
+        for(unsigned i = 0; i < core.bins(); ++i){
+            db[i] = zl8::powerToDb(p[i]);
+        }
         auto peaks = zl8::findSpectrumPeaks(db.data(), core.bins(), n, sr, 5, -60.0f);
         CHECK(peaks.size() >= 2);
-        if (peaks.size() >= 2) {
+        if(peaks.size() >= 2){
             CHECK(std::fabs(peaks[0].hz - 220.0f) < 1.0f);
             CHECK(std::fabs(peaks[1].hz - 3150.0f) < 2.0f);
             CHECK(std::fabs(peaks[1].db - (-20.0f)) < 0.6f);
@@ -1223,13 +1588,17 @@ static void testSpectrumCore() {
     }
 }
 
-static void testSpectrumAnalyzer() {
+/**
+ * @brief Verifica l'analizzatore di spettro.
+ */
+static void testSpectrumAnalyzer()
+{
     const unsigned sr = 48000;
     zl8::SpectrumAnalyzer an;
     zl8::AnalyzerSettings st;
     st.fftSize = 4096;
-    st.averagingMs = 0;     // nessuna media: lo spettro segue subito l'ingresso
-    st.peakHoldSec = 0;     // tenuta infinita
+    st.averagingMs = 0;  // nessuna media: lo spettro segue subito l'ingresso
+    st.peakHoldSec = 0;  // tenuta infinita
     an.setSettings(st);
     an.prepare(sr, 12);
     zl8::SpectrumFrame f;
@@ -1242,7 +1611,9 @@ static void testSpectrumAnalyzer() {
     CHECK(!an.read(3, f));
 
     an.setEnabled(3, true);
-    for (unsigned off = 0; off + 256 <= blk.size(); off += 256) an.push(3, blk.data() + off, 256);
+    for(unsigned off = 0; off + 256 <= blk.size(); off += 256){
+        an.push(3, blk.data() + off, 256);
+    }
     CHECK(an.analyzeNow() > 0);
     CHECK(an.read(3, f));
     CHECK(f.valid && f.fftSize == 4096 && f.sampleRate == sr && f.avgDb.size() == 2049);
@@ -1253,14 +1624,18 @@ static void testSpectrumAnalyzer() {
 
     // Il segnale cessa: la media scende, il peak hold (infinito) resta.
     std::vector<float> zero(sr / 2, 0.0f);
-    for (unsigned off = 0; off + 256 <= zero.size(); off += 256) an.push(3, zero.data() + off, 256);
+    for(unsigned off = 0; off + 256 <= zero.size(); off += 256){
+        an.push(3, zero.data() + off, 256);
+    }
     an.analyzeNow();
     CHECK(an.read(3, f) && f.serial > serial);
     CHECK(f.avgDb[k2k] < -100.0f);
     CHECK(f.holdDb[k2k] > -10.0f);
     // Reset del peak hold.
     an.resetPeakHold(3);
-    for (unsigned off = 0; off + 256 <= 8192; off += 256) an.push(3, zero.data() + off, 256);
+    for(unsigned off = 0; off + 256 <= 8192; off += 256){
+        an.push(3, zero.data() + off, 256);
+    }
     an.analyzeNow();
     CHECK(an.read(3, f) && f.holdDb[k2k] < -100.0f);
 
@@ -1268,7 +1643,9 @@ static void testSpectrumAnalyzer() {
     st.averagingMs = 1000;
     an.setSettings(st);
     an.analyzeNow();
-    for (unsigned off = 0; off + 256 <= 4800; off += 256) an.push(3, blk.data() + off, 256);
+    for(unsigned off = 0; off + 256 <= 4800; off += 256){
+        an.push(3, blk.data() + off, 256);
+    }
     an.analyzeNow();
     CHECK(an.read(3, f) && f.avgDb[k2k] < -6.5f && f.avgDb[k2k] > -60.0f);
 
@@ -1277,7 +1654,9 @@ static void testSpectrumAnalyzer() {
     an.setSettings(st);
     an.analyzeNow();
     CHECK(!an.read(3, f));
-    for (unsigned off = 0; off + 256 <= blk.size(); off += 256) an.push(3, blk.data() + off, 256);
+    for(unsigned off = 0; off + 256 <= blk.size(); off += 256){
+        an.push(3, blk.data() + off, 256);
+    }
     an.analyzeNow();
     CHECK(an.read(3, f) && f.fftSize == 1024 && f.avgDb.size() == 513);
 
@@ -1289,9 +1668,11 @@ static void testSpectrumAnalyzer() {
     // Thread di analisi reale.
     an.setEnabled(5, true);
     an.startThread();
-    for (unsigned off = 0; off + 256 <= blk.size(); off += 256) an.push(5, blk.data() + off, 256);
+    for(unsigned off = 0; off + 256 <= blk.size(); off += 256){
+        an.push(5, blk.data() + off, 256);
+    }
     bool got = false;
-    for (int i = 0; i < 200 && !got; ++i) {
+    for(int i = 0; i < 200 && !got; ++i){
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
         got = an.read(5, f);
     }
@@ -1310,7 +1691,11 @@ static void testSpectrumAnalyzer() {
     CHECK(zl8::parseConfig(zl8::configToJson(cfg), back).ok && back.analyzer.fftSize == 8192);
 }
 
-static void testEngineAnalyzer() {
+/**
+ * @brief Verifica l'analizzatore nel motore.
+ */
+static void testEngineAnalyzer()
+{
     OfflineRig rig(0);
     rig.e.analyzer().setEnabled(2, true);
     rig.run(40, [](unsigned c, size_t n) { return c == 2 ? 0.25f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 440.0 * n / 48000.0)) : 0.0f; });
@@ -1318,7 +1703,7 @@ static void testEngineAnalyzer() {
     zl8::SpectrumFrame f;
     CHECK(rig.e.analyzer().read(2, f));
     CHECK(!f.peaks.empty() && std::fabs(f.peaks[0].hz - 440.0f) < 2.0f);
-    CHECK(!rig.e.analyzer().read(3, f)); // ingresso non attivo
+    CHECK(!rig.e.analyzer().read(3, f));  // ingresso non attivo
 
     // Avvio fallito: il thread di analisi non resta attivo.
     zl8::AudioEngine e;
@@ -1337,7 +1722,11 @@ static void testEngineAnalyzer() {
 
 
 // --- Secondo monitor: spettro del Master, spettrogramma, impostazioni -------
-static void testSecondScreen() {
+/**
+ * @brief Verifica spettro, spettrogramma e impostazioni del secondo monitor.
+ */
+static void testSecondScreen()
+{
     // Impostazioni: predefinite, andata e ritorno, valori fuori range.
     zl8::AppConfig cfg;
     CHECK(!cfg.secondScreen.enabled && cfg.secondScreen.screen == -1 && cfg.secondScreen.gpu);
@@ -1369,9 +1758,9 @@ static void testSecondScreen() {
     const unsigned expect = static_cast<unsigned>(300.0 * std::log10(1000.0 / 20.0) / std::log10(1000.0));
     CHECK(best + 2 >= expect && best <= expect + 2);
     CHECK(std::fabs(row[best] - 0.9f) < 0.02f);
-    CHECK(row[0] == 0.0f && row[299] == 0.0f);   // sotto minDb = 0
+    CHECK(row[0] == 0.0f && row[299] == 0.0f);  // sotto minDb = 0
     zl8::spectrogramRow({}, sr, n, 10, -100.0f, 0.0f, row);
-    CHECK(row.size() == 10 && row[5] == 0.0f);   // nessun dato: riga vuota
+    CHECK(row.size() == 10 && row[5] == 0.0f);  // nessun dato: riga vuota
     unsigned char cr = 1, cg = 1, cb = 1;
     zl8::heatColor(0.0f, cr, cg, cb);
     CHECK(cr == 0 && cg == 0 && cb == 0);
@@ -1383,13 +1772,15 @@ static void testSecondScreen() {
     // Spettro del Master: segue il mixer (canale 2 a 440 Hz nel Master).
     zl8::MixerModel m;
     m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
-    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
+    for(size_t i = 0; i < 12; ++i){
+        m.channel(i).mute = (i != 2);
+    }
     OfflineRig rig(0);
     rig.e.setMixer(m.snapshot());
     zl8::SpectrumFrame f;
     rig.run(40, [](unsigned c, size_t k) { return c == 2 ? 0.25f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 440.0 * k / 48000.0)) : 0.0f; });
     rig.e.analyzer().analyzeNow();
-    CHECK(!rig.e.analyzer().read(zl8::kMasterAnalyzerSource, f));   // spento finché il secondo monitor non lo chiede
+    CHECK(!rig.e.analyzer().read(zl8::kMasterAnalyzerSource, f));  // spento finché il secondo monitor non lo chiede
     rig.e.analyzer().setEnabled(zl8::kMasterAnalyzerSource, true);
     rig.run(40, [](unsigned c, size_t k) { return c == 2 ? 0.25f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 440.0 * k / 48000.0)) : 0.0f; });
     rig.e.analyzer().analyzeNow();
@@ -1398,13 +1789,26 @@ static void testSecondScreen() {
 }
 
 // --- Fase 5: EQ e bus monitor --------------------------------------------------
-static double rmsOf(const float* x, size_t n) {
+/**
+ * @brief Restituisce il valore efficace di un blocco.
+ * @param x Campioni da elaborare.
+ * @param n Numero di campioni.
+ * @return Il valore efficace di un blocco.
+ */
+static double rmsOf(const float* x, size_t n)
+{
     double a = 0;
-    for (size_t i = 0; i < n; ++i) a += static_cast<double>(x[i]) * x[i];
+    for(size_t i = 0; i < n; ++i){
+        a += static_cast<double>(x[i]) * x[i];
+    }
     return std::sqrt(a / static_cast<double>(n));
 }
 
-static void testBiquadDesign() {
+/**
+ * @brief Verifica i coefficienti dei filtri.
+ */
+static void testBiquadDesign()
+{
     using zl8::EqType;
     const double sr = 48000;
     auto mag = [&](EqType t, double f, double g, double q, double hz) {
@@ -1415,10 +1819,10 @@ static void testBiquadDesign() {
     CHECK(std::fabs(mag(EqType::Peak, 1000, 6, 1, 18000)) < 0.2);
     CHECK(std::fabs(mag(EqType::Peak, 1000, -9, 2, 1000) + 9.0) < 0.01);
     CHECK(std::fabs(mag(EqType::Notch, 2500, -30, 20, 2500) + 30.0) < 0.01);
-    CHECK(std::fabs(mag(EqType::Notch, 2500, +6, 20, 2500)) < 0.01);       // notch non amplifica mai
-    CHECK(std::fabs(mag(EqType::Notch, 2500, -30, 20, 1500)) < 0.5);       // stretto
+    CHECK(std::fabs(mag(EqType::Notch, 2500, +6, 20, 2500)) < 0.01);  // notch non amplifica mai
+    CHECK(std::fabs(mag(EqType::Notch, 2500, -30, 20, 1500)) < 0.5);  // stretto
     CHECK(std::fabs(mag(EqType::HighPass, 100, 0, 0.7071, 100) + 3.01) < 0.05);
-    CHECK(mag(EqType::HighPass, 100, 0, 0.7071, 25) < -22.0);              // 12 dB/ottava
+    CHECK(mag(EqType::HighPass, 100, 0, 0.7071, 25) < -22.0);  // 12 dB/ottava
     CHECK(std::fabs(mag(EqType::HighPass, 100, 0, 0.7071, 2000)) < 0.05);
     CHECK(std::fabs(mag(EqType::LowPass, 5000, 0, 0.7071, 5000) + 3.01) < 0.05);
     CHECK(mag(EqType::LowPass, 5000, 0, 0.7071, 20000) < -20.0);
@@ -1434,7 +1838,7 @@ static void testBiquadDesign() {
     CHECK(eq.bands[zl8::kEqBandLpf].type == EqType::LowPass);
     CHECK(eq.bands[zl8::kEqBandFirstNotch].type == EqType::Notch);
     CHECK(eq.bands[zl8::kEqBandFirstPeak + 4].freq == 1000.0f);
-    CHECK(std::fabs(zl8::eqResponseDb(eq, 1000, sr)) < 1e-9); // tutto spento = piatto
+    CHECK(std::fabs(zl8::eqResponseDb(eq, 1000, sr)) < 1e-9);  // tutto spento = piatto
     eq.bands[3].type = EqType::LowPass;
     eq.bands[3].freq = 1e9f;
     eq.bands[3].q = 0.0f;
@@ -1455,8 +1859,12 @@ static void testBiquadDesign() {
     CHECK(zl8::eqResponseDb(eq, 1000, sr) == 0.0);
 }
 
-static void testEqProcessor() {
-    const unsigned sr = 48000, n = sr; // 1 s
+/**
+ * @brief Verifica l'equalizzatore.
+ */
+static void testEqProcessor()
+{
+    const unsigned sr = 48000, n = sr;  // 1 s
     auto eq = zl8::EqSettings::defaults();
     auto& pk = eq.bands[zl8::kEqBandFirstPeak + 4];
     pk.enabled = true;
@@ -1496,13 +1904,25 @@ static void testEqProcessor() {
     auto& b3 = e3.bands[zl8::kEqBandFirstPeak + 2];
     float maxStep = 0, maxAbs = 0;
     bool finite = true;
-    for (unsigned off = 0; off < n; off += 256) {
-        if (off == 4096) { b3.enabled = true; b3.gainDb = 12.0f; b3.freq = 440.0f; p3.setTarget(e3); }
-        if (off == 16384) { b3.freq = 3000.0f; b3.q = 8.0f; p3.setTarget(e3); }
-        if (off == 32768) { b3.enabled = false; p3.setTarget(e3); }
+    for(unsigned off = 0; off < n; off += 256){
+        if(off == 4096){
+            b3.enabled = true;
+            b3.gainDb = 12.0f;
+            b3.freq = 440.0f;
+            p3.setTarget(e3);
+        }
+        if(off == 16384){
+            b3.freq = 3000.0f;
+            b3.q = 8.0f;
+            p3.setTarget(e3);
+        }
+        if(off == 32768){
+            b3.enabled = false;
+            p3.setTarget(e3);
+        }
         p3.process(sig.data() + off, nullptr, 256);
     }
-    for (unsigned i = 1; i < n; ++i) {
+    for(unsigned i = 1; i < n; ++i){
         finite = finite && std::isfinite(sig[i]);
         maxStep = std::max(maxStep, std::fabs(sig[i] - sig[i - 1]));
         maxAbs = std::max(maxAbs, std::fabs(sig[i]));
@@ -1514,7 +1934,11 @@ static void testEqProcessor() {
     CHECK(p3.idle());
 }
 
-static void testMonitorModel() {
+/**
+ * @brief Verifica il modello dei monitor.
+ */
+static void testMonitorModel()
+{
     zl8::MixerModel m;
     std::vector<std::string> names = {"MASTER L", "MASTER R", "CH1", "CH2", "CH3", "CH4", "CH5", "CH6",
                                       "CH7 L", "CH7 R", "CH8 L", "CH8 R"};
@@ -1525,8 +1949,8 @@ static void testMonitorModel() {
     auto snap = m.monitorSnapshot();
     CHECK(snap.channels == 12 && snap.bus[0].gainL[2] == 0.0f);
 
-    m.monitor(0).sends[2].levelDb = 0.0f;           // CH1 a 0 dB, centro
-    m.monitor(1).sends[2].levelDb = -6.0206f;       // CH1 a -6 dB nel monitor 2, mono
+    m.monitor(0).sends[2].levelDb = 0.0f;      // CH1 a 0 dB, centro
+    m.monitor(1).sends[2].levelDb = -6.0206f;  // CH1 a -6 dB nel monitor 2, mono
     m.monitor(1).mono = true;
     snap = m.monitorSnapshot();
     CHECK(std::fabs(snap.bus[0].gainL[2] - 0.70711f) < 1e-4f && std::fabs(snap.bus[0].gainR[2] - 0.70711f) < 1e-4f);
@@ -1540,13 +1964,13 @@ static void testMonitorModel() {
     m.channel(3).solo = true;
     auto snap2 = m.monitorSnapshot();
     // Campo per campo: memcmp confronterebbe anche i byte di riempimento, indefiniti.
-    for (unsigned b = 0; b < zl8::kMonitorBuses; ++b) {
+    for(unsigned b = 0; b < zl8::kMonitorBuses; ++b){
         const auto &p = snap.bus[b], &q = snap2.bus[b];
         CHECK(std::equal(std::begin(p.gainL), std::end(p.gainL), std::begin(q.gainL)));
         CHECK(std::equal(std::begin(p.gainR), std::end(p.gainR), std::begin(q.gainR)));
         CHECK(p.outLeft == q.outLeft && p.outRight == q.outRight && p.mono == q.mono);
         CHECK(p.eq.bypass == q.eq.bypass);
-        for (size_t k = 0; k < p.eq.bands.size(); ++k) {
+        for(size_t k = 0; k < p.eq.bands.size(); ++k){
             const auto &x = p.eq.bands[k], &y = q.eq.bands[k];
             CHECK(x.type == y.type && x.enabled == y.enabled && x.freq == y.freq && x.gainDb == y.gainDb && x.q == y.q);
         }
@@ -1566,7 +1990,9 @@ static void testMonitorModel() {
     CHECK(snap.bus[0].gainL[4] == 0.0f);
     m.monitor(0).mute = true;
     snap = m.monitorSnapshot();
-    for (unsigned c = 0; c < 12; ++c) CHECK(snap.bus[0].gainL[c] == 0.0f && snap.bus[0].gainR[c] == 0.0f);
+    for(unsigned c = 0; c < 12; ++c){
+        CHECK(snap.bus[0].gainL[c] == 0.0f && snap.bus[0].gainR[c] == 0.0f);
+    }
 
     // Avviso di anello (solo con lo L-8).
     zl8::MixerModel w;
@@ -1575,12 +2001,12 @@ static void testMonitorModel() {
     w.monitor(0).outRight = 1;
     w.monitor(0).sends[2].levelDb = 0.0f;
     CHECK(w.monitorLoopWarning(0).empty());
-    w.monitor(0).sends[8].levelDb = -10.0f;       // CH7 L contiene USB 1-2
+    w.monitor(0).sends[8].levelDb = -10.0f;  // CH7 L contiene USB 1-2
     CHECK(!w.monitorLoopWarning(0).empty());
-    w.monitor(0).outLeft = 2;                      // USB 3-4 -> CH8: CH7 ok
+    w.monitor(0).outLeft = 2;  // USB 3-4 -> CH8: CH7 ok
     w.monitor(0).outRight = 3;
     CHECK(w.monitorLoopWarning(0).empty());
-    w.monitor(0).sends[0].levelDb = 0.0f;          // MASTER L: anello su qualunque uscita
+    w.monitor(0).sends[0].levelDb = 0.0f;  // MASTER L: anello su qualunque uscita
     CHECK(!w.monitorLoopWarning(0).empty());
     w.monitor(0).sends[0].mute = true;
     CHECK(w.monitorLoopWarning(0).empty());
@@ -1589,7 +2015,7 @@ static void testMonitorModel() {
     generic.monitor(0).outLeft = 0;
     generic.monitor(0).sends[8].levelDb = 0.0f;
     CHECK(generic.monitorLoopWarning(0).empty());
-    CHECK(generic.applyReturnRouting(4) == 0);       // solo con lo L-8
+    CHECK(generic.applyReturnRouting(4) == 0);  // solo con lo L-8
 
     // Ritorno su CH7/CH8: MONITOR 1 -> USB 1-2, MONITOR 2 -> USB 3-4.
     {
@@ -1597,21 +2023,23 @@ static void testMonitorModel() {
         r.setChannels(names, kL8);
         r.master().outLeft = 0;
         r.master().outRight = 1;
-        r.monitor(1).sends[4].levelDb = -6.0f;       // mix già impostato: si conserva
-        r.monitor(1).sends[10].levelDb = 0.0f;       // CH8 L: anello, va tolto
+        r.monitor(1).sends[4].levelDb = -6.0f;  // mix già impostato: si conserva
+        r.monitor(1).sends[10].levelDb = 0.0f;  // CH8 L: anello, va tolto
         r.monitor(2).outLeft = 2;
-        r.monitor(3).outLeft = 6;                    // fuori dai ritorni: resta
+        r.monitor(3).outLeft = 6;  // fuori dai ritorni: resta
         CHECK(r.applyReturnRouting(4) == 2);
         CHECK(r.monitor(0).outLeft == 0 && r.monitor(0).outRight == 1);
         CHECK(r.monitor(1).outLeft == 2 && r.monitor(1).outRight == 3);
         CHECK(r.monitor(0).name == "RITORNO CH7" && r.monitor(1).name == "RITORNO CH8");
-        for (size_t i = 2; i <= 7; ++i) CHECK(r.monitor(0).sends[i].levelDb == -6.0f);
+        for(size_t i = 2; i <= 7; ++i){
+            CHECK(r.monitor(0).sends[i].levelDb == -6.0f);
+        }
         CHECK(r.monitor(1).sends[4].levelDb == -6.0f && r.monitor(1).sends[2].levelDb == zl8::kFaderMinDb);
         CHECK(r.monitor(1).sends[10].levelDb == zl8::kFaderMinDb);
         CHECK(r.monitorLoopWarning(0).empty() && r.monitorLoopWarning(1).empty());
         CHECK(r.monitor(2).outLeft == -1 && r.monitor(3).outLeft == 6);
         CHECK(r.master().outLeft == -1 && r.master().outRight == -1);
-        r.fitOutputs(4);                             // il Master resta senza uscita
+        r.fitOutputs(4);  // il Master resta senza uscita
         CHECK(r.master().outLeft == -1 && r.monitor(1).outRight == 3);
         const auto snap = r.monitorSnapshot();
         CHECK(snap.bus[0].gainL[2] > 0.3f && snap.bus[0].gainL[8] == 0.0f);
@@ -1661,9 +2089,9 @@ static void testMonitorModel() {
     CHECK(d.monitorFromJson(0, preset, err));
     CHECK(d.monitor(0).name == "Batteria" && d.monitor(0).sends[6].levelDb == -12.0f);
     CHECK(d.monitor(2).name == "MONITOR 3");
-    CHECK(!d.monitorFromJson(1, a.toJson(), err)); // file del mixer, non un preset
+    CHECK(!d.monitorFromJson(1, a.toJson(), err));  // file del mixer, non un preset
     CHECK(!d.monitorFromJson(1, R"({"format":"ZoomL8Advanced.MonitorPreset","version":1,"bus":{"name":"X","faderDb":"x"}})", err));
-    CHECK(d.monitor(1).name == "MONITOR 2"); // preset rifiutato: bus invariato
+    CHECK(d.monitor(1).name == "MONITOR 2");  // preset rifiutato: bus invariato
 
     // Mandate di canali che il dispositivo non ha: conservate e ripristinate.
     {
@@ -1688,37 +2116,46 @@ static void testMonitorModel() {
     d.monitor(0).outLeft = 7;
     d.fitOutputs(4);
     CHECK(d.monitor(0).outLeft == -1);
-    d.fitOutputs(8); // dispositivo di nuovo con 8 uscite: torna la scelta
+    d.fitOutputs(8);  // dispositivo di nuovo con 8 uscite: torna la scelta
     CHECK(d.monitor(0).outLeft == 7);
 }
 
-static void testEngineMonitors() {
+/**
+ * @brief Verifica i monitor nel motore.
+ */
+static void testEngineMonitors()
+{
     zl8::MixerModel m;
     m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
-    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = true; // Master muto
-    m.monitor(0).sends[2].levelDb = 0.0f;   // ch 2 -> monitor 1 su uscite 3-4
+    for(size_t i = 0; i < 12; ++i){
+        m.channel(i).mute = true;  // Master muto
+    }
+    m.monitor(0).sends[2].levelDb = 0.0f;  // ch 2 -> monitor 1 su uscite 3-4
     m.monitor(0).outLeft = 2;
     m.monitor(0).outRight = 3;
-    m.monitor(1).sends[5].levelDb = 0.0f;   // ch 5 -> monitor 2 mono su uscita 2
+    m.monitor(1).sends[5].levelDb = 0.0f;  // ch 5 -> monitor 2 mono su uscita 2
     m.monitor(1).mono = true;
     m.monitor(1).outLeft = 1;
     OfflineRig rig(0);
     rig.e.setMixer(m.snapshot());
     rig.e.setMonitors(m.monitorSnapshot());
     rig.e.analyzer().setEnabled(zl8::kMonitorSourceBase, true);
-    auto sig = [](unsigned c, size_t) { return c == 2 ? 0.5f : c == 5 ? 0.25f : 0.0f; };
+    auto sig = [](unsigned c, size_t) { return c == 2 ? 0.5f : c == 5 ? 0.25f
+                                                                      : 0.0f; };
     rig.run(10, sig);
-    CHECK(std::fabs(rig.out[0 * 256 + 100]) < 1e-6f);                 // Master muto
-    CHECK(std::fabs(rig.out[2 * 256 + 100] - 0.35355f) < 1e-4f);      // monitor 1 L
-    CHECK(std::fabs(rig.out[3 * 256 + 100] - 0.35355f) < 1e-4f);      // monitor 1 R
-    CHECK(std::fabs(rig.out[1 * 256 + 100] - 0.25f) < 1e-4f);         // monitor 2 mono
+    CHECK(std::fabs(rig.out[0 * 256 + 100]) < 1e-6f);             // Master muto
+    CHECK(std::fabs(rig.out[2 * 256 + 100] - 0.35355f) < 1e-4f);  // monitor 1 L
+    CHECK(std::fabs(rig.out[3 * 256 + 100] - 0.35355f) < 1e-4f);  // monitor 1 R
+    CHECK(std::fabs(rig.out[1 * 256 + 100] - 0.25f) < 1e-4f);     // monitor 2 mono
     auto mm = rig.e.readMonitorMeter(0, 1);
     CHECK(std::fabs(mm.peak - 0.35355f) < 1e-3f);
-    CHECK(std::fabs(rig.e.readMonitorMeter(1, 1).peak - 0.25f) < 1e-3f); // mono: anche R
+    CHECK(std::fabs(rig.e.readMonitorMeter(1, 1).peak - 0.25f) < 1e-3f);  // mono: anche R
     CHECK(rig.e.readMonitorMeter(2, 0).peak == 0.0f);
 
     // Il Master cambia (riattivato, fader e mute): i monitor no.
-    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = false;
+    for(size_t i = 0; i < 12; ++i){
+        m.channel(i).mute = false;
+    }
     m.master().faderDb = -20.0f;
     rig.e.setMixer(m.snapshot());
     rig.run(10, sig);
@@ -1730,7 +2167,9 @@ static void testEngineMonitors() {
     rig.e.setMonitors(m.monitorSnapshot());
     rig.run(1, sig);
     float maxStep = 0;
-    for (unsigned i = 1; i < 256; ++i) maxStep = std::max(maxStep, std::fabs(rig.out[2 * 256 + i] - rig.out[2 * 256 + i - 1]));
+    for(unsigned i = 1; i < 256; ++i){
+        maxStep = std::max(maxStep, std::fabs(rig.out[2 * 256 + i] - rig.out[2 * 256 + i - 1]));
+    }
     CHECK(maxStep < 0.01f);
     rig.run(4, sig);
     CHECK(std::fabs(rig.out[2 * 256 + 200]) < 1e-6f);
@@ -1745,7 +2184,7 @@ static void testEngineMonitors() {
     rig.e.setMonitors(m.monitorSnapshot());
     const double w = 6.283185307179586 * 1000.0 / 48000.0;
     rig.run(100, [&](unsigned c, size_t n) { return c == 2 ? 0.5f * static_cast<float>(std::sin(w * n)) : 0.0f; });
-    CHECK(rmsOf(&rig.out[2 * 256], 256) < 0.35355 * 0.0316); // < -30 dB
+    CHECK(rmsOf(&rig.out[2 * 256], 256) < 0.35355 * 0.0316);  // < -30 dB
 
     // Analisi del bus monitor.
     rig.e.analyzer().analyzeNow();
@@ -1753,24 +2192,32 @@ static void testEngineMonitors() {
     CHECK(rig.e.analyzer().read(zl8::kMonitorSourceBase, f));
 }
 
-static void testNoAllocationInProcess() {
+/**
+ * @brief Verifica che l'elaborazione non allochi memoria.
+ */
+static void testNoAllocationInProcess()
+{
     OfflineRig rig(0);
     rig.e.setTestTone(0, 440.0f, -12.0f);
-    for (unsigned c = 0; c < 12; ++c) rig.e.analyzer().setEnabled(c, true); // push nel callback
+    for(unsigned c = 0; c < 12; ++c){
+        rig.e.analyzer().setEnabled(c, true);  // push nel callback
+    }
     {
         zl8::MixerModel mm;
         mm.setChannels(std::vector<std::string>(12, "ch"), nullptr);
         mm.channel(3).faderDb = -6.0f;
         rig.e.setMixer(mm.snapshot());
-        for (size_t b = 0; b < zl8::kMonitorBuses; ++b) {
+        for(size_t b = 0; b < zl8::kMonitorBuses; ++b){
             mm.monitor(b).sends[3].levelDb = -3.0f;
             mm.monitor(b).outLeft = static_cast<int>(b % 4);
-            for (auto& band : mm.monitor(b).eq.bands) band.enabled = true;
+            for(auto& band : mm.monitor(b).eq.bands){
+                band.enabled = true;
+            }
         }
         mm.monitor(1).mono = true;
         rig.e.setMonitors(mm.monitorSnapshot());
         // Effetti: tutti i blocchi accesi su due canali.
-        for (size_t c : {3u, 5u}) {
+        for(size_t c : {3u, 5u}){
             auto& fx = mm.channel(c).fx;
             fx = zl8::builtinFxPresets().back().fx;
             fx.comp.on = fx.body.on = fx.drive.on = fx.tone.on = true;
@@ -1778,7 +2225,7 @@ static void testNoAllocationInProcess() {
         rig.e.setEffects(mm.fxSnapshot());
         rig.e.analyzer().setEnabled(zl8::kMonitorSourceBase + 1, true);
     }
-    rig.run(2, [](unsigned, size_t) { return 0.1f; }); // riscaldamento
+    rig.run(2, [](unsigned, size_t) { return 0.1f; });  // riscaldamento
     g_allocs = 0;
     g_countAllocs = true;
     rig.run(500, [](unsigned c, size_t n) { return 0.2f * static_cast<float>(std::sin(0.01 * n * (c + 1))); });
@@ -1788,10 +2235,16 @@ static void testNoAllocationInProcess() {
 
 // --- Fase 6: anti-Larsen ---------------------------------------------------
 namespace {
-// Analizza un segnale generato a blocchi e passa gli spettri (mediati come
-// nell'analizzatore, ~300 ms) al rilevatore. gen(n) restituisce il campione n.
+/**
+ * @brief Analizza un segnale generato a blocchi e passa gli spettri (mediati come nell'analizzatore, ~300 ms) al rilevatore. gen(n) restituisce il campione n.
+ * @param gen Funzione che genera il segnale.
+ * @param seconds Durata in secondi.
+ * @param sensitivity Sensibilità del rilevatore, 0..1.
+ * @return Rilevatore dopo l'analisi.
+ */
 template <class Gen>
-zl8::FeedbackDetector runDetector(Gen gen, double seconds, float sensitivity = 0.5f) {
+zl8::FeedbackDetector runDetector(Gen gen, double seconds, float sensitivity = 0.5f)
+{
     const unsigned sr = 48000, n = 4096, hop = 1600;
     zl8::SpectrumCore core;
     core.prepare(n);
@@ -1800,10 +2253,12 @@ zl8::FeedbackDetector runDetector(Gen gen, double seconds, float sensitivity = 0
     std::vector<float> win(n), power(core.bins()), avg(core.bins(), 0.0f), db(core.bins()), raw(core.bins());
     const float a = 1.0f - std::exp(-static_cast<float>(hop) / (0.3f * sr));
     bool first = true;
-    for (size_t start = 0; start + n < static_cast<size_t>(seconds * sr); start += hop) {
-        for (unsigned i = 0; i < n; ++i) win[i] = gen(start + i);
+    for(size_t start = 0; start + n < static_cast<size_t>(seconds * sr); start += hop){
+        for(unsigned i = 0; i < n; ++i){
+            win[i] = gen(start + i);
+        }
         core.compute(win.data(), power.data());
-        for (unsigned k = 0; k < core.bins(); ++k) {
+        for(unsigned k = 0; k < core.bins(); ++k){
             avg[k] = first ? power[k] : avg[k] + a * (power[k] - avg[k]);
             db[k] = zl8::powerToDb(avg[k]);
             raw[k] = zl8::powerToDb(power[k]);
@@ -1814,35 +2269,59 @@ zl8::FeedbackDetector runDetector(Gen gen, double seconds, float sensitivity = 0
     return det;
 }
 
-struct Noise {
+/**
+ * @brief Generatore di rumore riproducibile.
+ */
+typedef struct Noise
+{
     uint32_t s = 12345;
-    float next() {
+    /**
+     * @brief Genera il campione successivo.
+     * @return Campione fra -1 e 1.
+     */
+    float next()
+    {
         s = s * 1664525u + 1013904223u;
         return static_cast<float>(s >> 8) / 8388608.0f - 1.0f;
     }
-};
+} Noise;
 
-// Nota "musicale" con 5 armoniche decrescenti.
-float note(double f, double t, float amp) {
+/**
+ * @brief Genera un campione di una nota con 5 armoniche decrescenti.
+ *
+ * Nota "musicale" con 5 armoniche decrescenti.
+ * @param f Frequenza in Hz.
+ * @param t Istante in secondi.
+ * @param amp Ampiezza della fondamentale.
+ * @return Campione della nota.
+ */
+float note(double f, double t, float amp)
+{
     float v = 0;
-    for (int h = 1; h <= 5; ++h) v += amp / static_cast<float>(h) * static_cast<float>(std::sin(2 * kPi * f * h * t));
+    for(int h = 1; h <= 5; ++h){
+        v += amp / static_cast<float>(h) * static_cast<float>(std::sin(2 * kPi * f * h * t));
+    }
     return v;
 }
-} // namespace
+}  // namespace
 
-static void testAntiLarsen() {
+/**
+ * @brief Verifica il rilevamento del Larsen e i notch automatici.
+ */
+static void testAntiLarsen()
+{
     constexpr double sr = 48000.0;
     // 1. Musica che cambia ogni 0,4 s + rumore + Larsen a 2637 Hz che cresce.
     {
         static const double notes[] = {110.0, 146.83, 164.81, 196.0, 220.0, 261.63, 293.66, 329.63};
         std::vector<float> sig(static_cast<size_t>(6 * sr));
         Noise nz;
-        for (size_t i = 0; i < sig.size(); ++i) {
+        for(size_t i = 0; i < sig.size(); ++i){
             const double t = i / sr;
             const size_t seg = static_cast<size_t>(t / 0.4);
             float v = 0.002f * nz.next();
             v += note(notes[seg % 8], t, 0.08f) + note(notes[(seg * 3 + 2) % 8] * 2, t, 0.05f);
-            if (t > 1.0) {
+            if(t > 1.0){
                 const float amp = 0.003f * std::pow(10.0f, static_cast<float>(std::min(t - 1.0, 3.0)) / 3.0f * 1.5f);
                 v += amp * static_cast<float>(std::sin(2 * kPi * 2637.0 * t));
             }
@@ -1852,12 +2331,16 @@ static void testAntiLarsen() {
         const auto sus = det.suspects();
         CHECK(!sus.empty());
         bool found = false, music = false;
-        for (const auto& c : sus) {
-            if (std::fabs(c.hz - 2637.0f) < 2637.0f * 0.01f) found = true;
-            else music = true;
+        for(const auto& c : sus){
+            if(std::fabs(c.hz - 2637.0f) < 2637.0f * 0.01f){
+                found = true;
+            }
+            else{
+                music = true;
+            }
         }
         CHECK(found);
-        CHECK(!music); // nessuna nota della musica scambiata per Larsen
+        CHECK(!music);  // nessuna nota della musica scambiata per Larsen
     }
     // 2. Accordo d'organo tenuto 5 s (Do-Mi-Sol con armoniche): non è Larsen.
     {
@@ -1865,9 +2348,10 @@ static void testAntiLarsen() {
         auto det = runDetector([&](size_t i) {
             const double t = i / sr;
             return 0.002f * nz.next() + note(261.63, t, 0.06f) + note(329.63, t, 0.06f) + note(392.0, t, 0.06f);
-        }, 5.0);
+        },
+                               5.0);
         CHECK(det.suspects().empty());
-        CHECK(!det.candidates().empty()); // i picchi ci sono, ma esclusi come armoniche
+        CHECK(!det.candidates().empty());  // i picchi ci sono, ma esclusi come armoniche
     }
     // 3. Nota senza armoniche che si spegne (10 dB/s): non è Larsen.
     {
@@ -1876,27 +2360,31 @@ static void testAntiLarsen() {
             const double t = i / sr;
             return 0.0005f * nz.next() +
                    0.3f * std::pow(10.0f, static_cast<float>(-10.0 * t / 20.0)) * static_cast<float>(std::sin(2 * kPi * 880.0 * t));
-        }, 4.0, 1.0f);
+        },
+                               4.0, 1.0f);
         CHECK(det.suspects().empty());
     }
     // 3b. Larsen reale (microfono davanti alla cassa): cresce in fretta e poi
     // satura, quindi la distorsione aggiunge armoniche dispari (3a, 5a). Prima
     // veniva scambiato per una nota musicale ed escluso.
-    for (const double fb : {1250.0, 3150.0}) {
+    for(const double fb : {1250.0, 3150.0}){
         Noise nz;
         auto det = runDetector([&](size_t i) {
             const double t = i / sr;
             float v = 0.003f * nz.next();
-            if (t > 0.5) {
+            if(t > 0.5){
                 const float drive = 0.02f * std::pow(10.0f, static_cast<float>(std::min(t - 0.5, 0.8)) * 2.5f);
                 v += 0.9f * std::tanh(drive * static_cast<float>(std::sin(2 * kPi * fb * t)));
             }
             return v;
-        }, 4.0);
+        },
+                               4.0);
         const auto sus = det.suspects();
         CHECK(!sus.empty());
         CHECK(!sus.empty() && std::fabs(sus[0].hz - fb) < fb * 0.01);
-        for (const auto& c : sus) CHECK(std::fabs(c.hz - fb) < fb * 0.01); // le armoniche non sono Larsen a sé
+        for(const auto& c : sus){
+            CHECK(std::fabs(c.hz - fb) < fb * 0.01);  // le armoniche non sono Larsen a sé
+        }
     }
     // 3c. Larsen in basso (160 Hz): la mediana attorno al picco va presa su
     // abbastanza bin anche dove 1/3 di ottava è più stretto della finestra FFT.
@@ -1905,10 +2393,13 @@ static void testAntiLarsen() {
         auto det = runDetector([&](size_t i) {
             const double t = i / sr;
             float v = 0.003f * nz.next();
-            if (t > 0.5) v += std::min(0.5f, 0.01f * std::pow(10.0f, static_cast<float>(t - 0.5) * 1.5f)) *
-                             static_cast<float>(std::sin(2 * kPi * 160.0 * t));
+            if(t > 0.5){
+                v += std::min(0.5f, 0.01f * std::pow(10.0f, static_cast<float>(t - 0.5) * 1.5f)) *
+                     static_cast<float>(std::sin(2 * kPi * 160.0 * t));
+            }
             return v;
-        }, 4.0);
+        },
+                               4.0);
         const auto sus = det.suspects();
         CHECK(!sus.empty() && std::fabs(sus[0].hz - 160.0f) < 3.0f);
     }
@@ -1925,28 +2416,37 @@ static void testAntiLarsen() {
         std::vector<float> win(n), power(core.bins()), avg(core.bins(), 0.0f), db(core.bins());
         const float a = 1.0f - std::exp(-static_cast<float>(hop) / (0.3f * srI));
         std::vector<float> sig(static_cast<size_t>(5 * sr));
-        for (size_t i = 0; i < sig.size(); ++i) {
+        for(size_t i = 0; i < sig.size(); ++i){
             const double t = i / sr;
             float v = 0.002f * nz.next() + note(notes[static_cast<size_t>(t / 0.5) % 4], t, 0.05f);
-            if (t > 1.0) v += std::min(0.6f, 0.002f * std::pow(10.0f, static_cast<float>(t - 1.0) * 2.0f)) *
-                             static_cast<float>(std::sin(2 * kPi * 2000.0 * t));
+            if(t > 1.0){
+                v += std::min(0.6f, 0.002f * std::pow(10.0f, static_cast<float>(t - 1.0) * 2.0f)) *
+                     static_cast<float>(std::sin(2 * kPi * 2000.0 * t));
+            }
             sig[i] = v;
         }
-        for (size_t start = 0; start + n < sig.size(); start += hop) {
-            for (unsigned i = 0; i < n; ++i) win[i] = sig[start + i];
+        for(size_t start = 0; start + n < sig.size(); start += hop){
+            for(unsigned i = 0; i < n; ++i){
+                win[i] = sig[start + i];
+            }
             core.compute(win.data(), power.data());
-            for (unsigned k = 0; k < core.bins(); ++k) {
+            for(unsigned k = 0; k < core.bins(); ++k){
                 avg[k] = start == 0 ? power[k] : avg[k] + a * (power[k] - avg[k]);
                 db[k] = zl8::powerToDb(avg[k]);
             }
             const double t = static_cast<double>(start + n) / sr;
             d.update(db.data(), core.bins(), n, srI, t);
-            for (const auto& c : d.suspects())
-                if (firstAt < 0 && std::fabs(c.hz - 2000.0f) < 20.0f) firstAt = t;
+            for(const auto& c : d.suspects()){
+                if(firstAt < 0 && std::fabs(c.hz - 2000.0f) < 20.0f){
+                    firstAt = t;
+                }
+            }
         }
         // Il Larsen supera la musica verso 1,6 s.
         CHECK(firstAt > 0 && firstAt < 3.2);
-        for (const auto& c : d.suspects()) CHECK(std::fabs(c.hz - 2000.0f) < 20.0f); // nessuna nota scambiata per Larsen
+        for(const auto& c : d.suspects()){
+            CHECK(std::fabs(c.hz - 2000.0f) < 20.0f);  // nessuna nota scambiata per Larsen
+        }
     }
     // 3e. Voce tenuta con vibrato (±30 cent, 5 Hz): non è Larsen.
     {
@@ -1957,7 +2457,8 @@ static void testAntiLarsen() {
             const double f = 440.0 * std::pow(2.0, 0.3 / 12.0 * std::sin(2 * kPi * 5.0 * t));
             ph += 2 * kPi * f / sr;
             return 0.002f * nz.next() + 0.2f * static_cast<float>(std::sin(ph));
-        }, 4.0, 1.0f);
+        },
+                               4.0, 1.0f);
         CHECK(det.suspects().empty());
     }
     // 3f. Unione dei sospetti di un'uscita e dei suoi ingressi.
@@ -1987,10 +2488,11 @@ static void testAntiLarsen() {
         CHECK(zl8::applyFeedbackNotch(eq, 2650.0f, -6.0f, 20.0f, -3.0f, -12.0f) == i);
         CHECK(eq.bands[static_cast<size_t>(i)].gainDb == -9.0f);
         zl8::applyFeedbackNotch(eq, 2650.0f, -6.0f, 20.0f, -3.0f, -10.0f);
-        CHECK(eq.bands[static_cast<size_t>(i)].gainDb == -10.0f); // limite
-        for (unsigned k = 1; k < zl8::kEqNotches; ++k)
+        CHECK(eq.bands[static_cast<size_t>(i)].gainDb == -10.0f);  // limite
+        for(unsigned k = 1; k < zl8::kEqNotches; ++k){
             CHECK(zl8::applyFeedbackNotch(eq, 100.0f * (k + 1) * 1.3f, -6, 20, -3, -12) == static_cast<int>(zl8::kEqBandFirstNotch + k));
-        CHECK(zl8::applyFeedbackNotch(eq, 15000.0f, -6, 20, -3, -12) == -1); // nessuna banda libera
+        }
+        CHECK(zl8::applyFeedbackNotch(eq, 15000.0f, -6, 20, -3, -12) == -1);  // nessuna banda libera
     }
     // 6. Modalità automatica: limiti di numero e attenuazione, notch dell'utente intatti.
     {
@@ -2005,19 +2507,24 @@ static void testAntiLarsen() {
         s.maxCutDb = -9.0f;
         auto sus = [](std::initializer_list<float> hz) {
             std::vector<zl8::FeedbackCandidate> v;
-            for (float h : hz) { zl8::FeedbackCandidate c; c.hz = h; c.feedback = true; v.push_back(c); }
+            for(float h : hz){
+                zl8::FeedbackCandidate c;
+                c.hz = h;
+                c.feedback = true;
+                v.push_back(c);
+            }
             return v;
         };
         zl8::FeedbackAutoNotcher an;
         CHECK(an.step(eq, sus({1000.0f, 2500.0f, 3500.0f, 5000.0f}), s, 0.0));
-        CHECK(user.gainDb == -4.0f);                 // notch dell'utente non toccato
-        CHECK(an.ownedBands().size() == 2);          // massimo 2 automatici
+        CHECK(user.gainDb == -4.0f);         // notch dell'utente non toccato
+        CHECK(an.ownedBands().size() == 2);  // massimo 2 automatici
         const auto b = an.ownedBands()[0];
         CHECK(eq.bands[b].enabled && eq.bands[b].gainDb == -6.0f && eq.bands[b].q == zl8::kSuggestedNotchQ);
-        CHECK(!an.step(eq, sus({2500.0f}), s, 0.5)); // meno di 1 s: non scende
+        CHECK(!an.step(eq, sus({2500.0f}), s, 0.5));  // meno di 1 s: non scende
         CHECK(an.step(eq, sus({2500.0f}), s, 1.0));
         CHECK(eq.bands[b].gainDb == -9.0f);
-        CHECK(!an.step(eq, sus({2500.0f}), s, 3.0)); // già al massimo
+        CHECK(!an.step(eq, sus({2500.0f}), s, 3.0));  // già al massimo
         s.mode = zl8::AntiLarsenMode::Assist;
         CHECK(!an.step(eq, sus({7000.0f}), s, 4.0));  // in modalità assistita non cambia nulla
         an.clear(eq);
@@ -2027,14 +2534,16 @@ static void testAntiLarsen() {
     {
         zl8::AppConfig c;
         auto r = zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,
-            "antiLarsen":{"mode":"auto","sensitivity":0.8,"maxAutoFilters":6,"maxCutDb":-18}})", c);
+            "antiLarsen":{"mode":"auto","sensitivity":0.8,"maxAutoFilters":6,"maxCutDb":-18}})",
+                                  c);
         CHECK(r.ok && r.warnings.empty());
         CHECK(c.antiLarsen.mode == zl8::AntiLarsenMode::Auto && c.antiLarsen.maxAutoFilters == 6 &&
               c.antiLarsen.maxCutDb == -18.0f && std::fabs(c.antiLarsen.sensitivity - 0.8f) < 1e-6f);
         zl8::AppConfig back;
         CHECK(zl8::parseConfig(zl8::configToJson(c), back).ok && back.antiLarsen.mode == zl8::AntiLarsenMode::Auto);
         r = zl8::parseConfig(R"({"format":"ZoomL8Advanced.Config","version":1,
-            "antiLarsen":{"mode":"boh","sensitivity":3,"maxAutoFilters":0,"maxCutDb":-90}})", c);
+            "antiLarsen":{"mode":"boh","sensitivity":3,"maxAutoFilters":0,"maxCutDb":-90}})",
+                             c);
         CHECK(r.ok && r.warnings.size() == 4);
         CHECK(c.antiLarsen.mode == zl8::AntiLarsenMode::Assist && c.antiLarsen.sensitivity == 0.5f &&
               c.antiLarsen.maxAutoFilters == 4 && c.antiLarsen.maxCutDb == -12.0f);
@@ -2043,23 +2552,47 @@ static void testAntiLarsen() {
 
 // --- Fase 7: registrazione ---------------------------------------------------
 namespace {
-struct TempDir {
+/**
+ * @brief Cartella temporanea eliminata alla distruzione.
+ */
+typedef struct TempDir
+{
     fs::path path;
-    explicit TempDir(const char* tag) {
+    /**
+     * @brief Crea un oggetto TempDir.
+     * @param tag Testo inserito nel nome della cartella.
+     */
+    explicit TempDir(const char* tag)
+    {
         path = fs::temp_directory_path() /
                (std::string("zl8_") + tag + "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         fs::create_directories(path);
     }
-    ~TempDir() {
+    /**
+     * @brief Libera le risorse dell'oggetto.
+     */
+    ~TempDir()
+    {
         std::error_code ec;
         fs::remove_all(path, ec);
     }
-};
+} TempDir;
 
-std::vector<float> readWav(const fs::path& file, unsigned& channels, unsigned& rate, unsigned& bits) {
+/**
+ * @brief Legge un file WAV.
+ * @param file Percorso del file.
+ * @param channels Numero di canali letti dal file.
+ * @param rate Frequenza di campionamento letta dal file.
+ * @param bits Bit per campione letti dal file.
+ * @return Campioni interlacciati.
+ */
+std::vector<float> readWav(const fs::path& file, unsigned& channels, unsigned& rate, unsigned& bits)
+{
     drwav wav;
     std::vector<float> data;
-    if (!drwav_init_file(&wav, file.string().c_str(), nullptr)) return data;
+    if(!drwav_init_file(&wav, file.string().c_str(), nullptr)){
+        return data;
+    }
     channels = wav.channels;
     rate = wav.sampleRate;
     bits = wav.bitsPerSample;
@@ -2070,30 +2603,54 @@ std::vector<float> readWav(const fs::path& file, unsigned& channels, unsigned& r
     return data;
 }
 
-// Segnale di prova: ogni ingresso ha una sinusoide diversa e riconoscibile.
-float recSig(unsigned c, size_t n) {
+/**
+ * @brief Segnale di prova: ogni ingresso ha una sinusoide diversa e riconoscibile.
+ * @param c Indice del canale.
+ * @param n Indice del campione.
+ * @return Campione del segnale.
+ */
+float recSig(unsigned c, size_t n)
+{
     return 0.25f * static_cast<float>(std::sin(0.013 * static_cast<double>(n) * (c + 1) + 0.1 * c));
 }
 
-std::vector<zl8::RecordSource> recSources() {
+/**
+ * @brief Restituisce le sorgenti usate nei test di registrazione.
+ * @return Le sorgenti usate nei test di registrazione.
+ */
+std::vector<zl8::RecordSource> recSources()
+{
     using K = zl8::TapKind;
     return {{K::Input, 0, 1, "In 1"}, {K::Input, 2, 1, "In/3"}, {K::Master, 0, 2, "Master"}, {K::Monitor, 0, 2, "Monitor 1"}};
 }
 
-void setupRecMixer(OfflineRig& rig) {
+/**
+ * @brief Imposta mixer e monitor per i test di registrazione.
+ * @param rig Motore di prova.
+ */
+void setupRecMixer(OfflineRig& rig)
+{
     zl8::MixerModel m;
     m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
-    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
+    for(size_t i = 0; i < 12; ++i){
+        m.channel(i).mute = (i != 2);
+    }
     m.monitor(0).sends[0].levelDb = 0.0f;  // monitor 1: solo l'ingresso 1, pan centro
-    for (size_t i = 1; i < 12; ++i) m.monitor(0).sends[i].mute = true;
+    for(size_t i = 1; i < 12; ++i){
+        m.monitor(0).sends[i].mute = true;
+    }
     rig.e.setMixer(m.snapshot());
     rig.e.setMonitors(m.monitorSnapshot());
     rig.run(4, [](unsigned, size_t) { return 0.0f; });  // rampe completate
     rig.pos = 0;
 }
-} // namespace
+}  // namespace
 
-static void testSessionHelpers() {
+/**
+ * @brief Verifica nomi, cartelle e descrizioni delle sessioni.
+ */
+static void testSessionHelpers()
+{
     CHECK(zl8::sanitizeSessionName("Prova: a/b*c?") == "Prova_ a_b_c_");
     CHECK(zl8::sanitizeSessionName("..").empty());
     CHECK(zl8::sanitizeSessionName("con") == "_con");
@@ -2102,7 +2659,9 @@ static void testSessionHelpers() {
     CHECK(zl8::sanitizeSessionName("Conte") == "Conte" && zl8::sanitizeSessionName("COM10") == "COM10");
     // Il taglio a 100 byte non spezza una lettera accentata.
     std::string accents;
-    for (int i = 0; i < 80; ++i) accents += "\xC3\xA8";  // è
+    for(int i = 0; i < 80; ++i){
+        accents += "\xC3\xA8";  // è
+    }
     CHECK(zl8::sanitizeSessionName("x" + accents) == "x" + accents.substr(0, 98));
     CHECK(zl8::utf8Prefix("citt\xC3\xA0", 5) == "citt" && zl8::utf8Prefix("citt\xC3\xA0", 6) == "citt\xC3\xA0");
     const auto def = zl8::defaultSessionName();
@@ -2115,7 +2674,9 @@ static void testSessionHelpers() {
     CHECK(zl8::createSessionFolders(tmp.path, "Concerto", s1, err));
     CHECK(zl8::createSessionFolders(tmp.path, "Concerto", s2, err));
     CHECK(s1.filename() == "Concerto" && s2.filename() == "Concerto_2");
-    for (const char* sub : {"Audio", "Preset", "Configurazione"}) CHECK(fs::is_directory(s2 / sub));
+    for(const char* sub : {"Audio", "Preset", "Configurazione"}){
+        CHECK(fs::is_directory(s2 / sub));
+    }
     CHECK(!zl8::createSessionFolders(tmp.path, "///", s2, err) || !s2.empty());
 
     zl8::SessionInfo info;
@@ -2136,9 +2697,13 @@ static void testSessionHelpers() {
     CHECK(j["tracks"][0].value("file", "") == "Audio/01_In 1.wav");
 }
 
-static void testRecordingFormats() {
+/**
+ * @brief Verifica i formati di registrazione.
+ */
+static void testRecordingFormats()
+{
     using F = zl8::SampleFormat;
-    for (F fmt : {F::Pcm16, F::Pcm24, F::Pcm32, F::Float32}) {
+    for(F fmt : {F::Pcm16, F::Pcm24, F::Pcm32, F::Float32}){
         TempDir tmp("rec");
         OfflineRig rig(0);
         setupRecMixer(rig);
@@ -2155,26 +2720,31 @@ static void testRecordingFormats() {
         CHECK(st.tracks == 4);
         const auto files = rec.files();
         CHECK(files.size() == 4);
-        if (files.size() != 4) continue;
+        if(files.size() != 4){
+            continue;
+        }
         CHECK(files[0].filename() == "01_In 1.wav");
         CHECK(files[1].filename() == "02_In_3.wav");
-        const float tol = fmt == F::Pcm16 ? 1.0f / 32767.0f + 1e-6f : fmt == F::Pcm24 ? 2e-7f : 1e-7f;
+        const float tol = fmt == F::Pcm16 ? 1.0f / 32767.0f + 1e-6f : fmt == F::Pcm24 ? 2e-7f
+                                                                                      : 1e-7f;
         unsigned ch = 0, rate = 0, bits = 0;
         // Ingressi: identici al segnale (a meno della quantizzazione).
-        for (unsigned t = 0; t < 2; ++t) {
+        for(unsigned t = 0; t < 2; ++t){
             const unsigned src = t == 0 ? 0 : 2;
             auto d = readWav(files[t], ch, rate, bits);
             CHECK(ch == 1 && rate == 48000 && bits == zl8::sampleFormatBits(fmt));
             CHECK(d.size() == 40u * 256u);
             float maxErr = 0;
-            for (size_t n = 0; n < d.size(); ++n) maxErr = std::max(maxErr, std::fabs(d[n] - recSig(src, n)));
+            for(size_t n = 0; n < d.size(); ++n){
+                maxErr = std::max(maxErr, std::fabs(d[n] - recSig(src, n)));
+            }
             CHECK(maxErr <= tol);
         }
         // Master: ingresso 3 a 0 dB con pan al centro, sullo stesso campione.
         auto mst = readWav(files[2], ch, rate, bits);
         CHECK(ch == 2 && mst.size() == 2u * 40u * 256u);
         float errM = 0;
-        for (size_t n = 0; n < mst.size() / 2; ++n) {
+        for(size_t n = 0; n < mst.size() / 2; ++n){
             const float x = 0.70710678f * recSig(2, n);
             errM = std::max({errM, std::fabs(mst[2 * n] - x), std::fabs(mst[2 * n + 1] - x)});
         }
@@ -2183,13 +2753,18 @@ static void testRecordingFormats() {
         auto mon = readWav(files[3], ch, rate, bits);
         CHECK(ch == 2 && mon.size() == 2u * 40u * 256u);
         float errMon = 0;
-        for (size_t n = 0; n < mon.size() / 2; ++n)
+        for(size_t n = 0; n < mon.size() / 2; ++n){
             errMon = std::max(errMon, std::fabs(mon[2 * n] - 0.70710678f * recSig(0, n)));
+        }
         CHECK(errMon <= tol + 2e-6f);
     }
 }
 
-static void testRecordingPauseAndLimits() {
+/**
+ * @brief Verifica pausa e limiti della registrazione.
+ */
+static void testRecordingPauseAndLimits()
+{
     TempDir tmp("pause");
     OfflineRig rig(0);
     setupRecMixer(rig);
@@ -2211,7 +2786,7 @@ static void testRecordingPauseAndLimits() {
     auto d = readWav(rec.files()[0], ch, rate, bits);
     CHECK(d.size() == 20u * 256u);
     bool same = d.size() == 20u * 256u;
-    for (size_t n = 0; same && n < d.size(); ++n) {
+    for(size_t n = 0; same && n < d.size(); ++n){
         const size_t src = n < 2560 ? n : n + 2560;  // salta il tratto in pausa
         same = d[n] == recSig(1, src);
     }
@@ -2237,7 +2812,9 @@ static void testRecordingPauseAndLimits() {
     // (Qui il motore gira molto più veloce del tempo reale.)
     TempDir big("burst");
     std::vector<zl8::RecordSource> many;
-    for (unsigned c = 0; c < 12; ++c) many.push_back({zl8::TapKind::Input, c, 1, "In" + std::to_string(c + 1)});
+    for(unsigned c = 0; c < 12; ++c){
+        many.push_back({zl8::TapKind::Input, c, 1, "In" + std::to_string(c + 1)});
+    }
     CHECK(rec.start(big.path, many, 48000, zl8::SampleFormat::Pcm24, err));
     rig.run(1500, recSig);  // 8 s di audio
     st = rec.stop();
@@ -2245,15 +2822,21 @@ static void testRecordingPauseAndLimits() {
     CHECK(st.droppedFrames % 256 == 0);
     size_t len0 = 0;
     bool equal = true;
-    for (size_t t = 0; t < rec.files().size(); ++t) {
+    for(size_t t = 0; t < rec.files().size(); ++t){
         auto x = readWav(rec.files()[t], ch, rate, bits);
-        if (t == 0) len0 = x.size();
+        if(t == 0){
+            len0 = x.size();
+        }
         equal = equal && x.size() == len0;
     }
     CHECK(equal && len0 == st.frames);
 }
 
-static void testRecordingNoAllocation() {
+/**
+ * @brief Verifica che la registrazione non allochi memoria nel callback.
+ */
+static void testRecordingNoAllocation()
+{
     TempDir tmp("alloc");
     OfflineRig rig(0);
     setupRecMixer(rig);
@@ -2265,7 +2848,7 @@ static void testRecordingNoAllocation() {
     g_countAllocs = true;
     // Solo il thread audio deve non allocare: il thread di scrittura (che
     // converte e scrive) è escluso perché lavora su buffer preallocati.
-    for (int i = 0; i < 100; ++i) {
+    for(int i = 0; i < 100; ++i){
         rig.e.process(rig.in.data(), rig.out.data(), rig.frames, false, false);
     }
     g_countAllocs = false;
@@ -2273,7 +2856,11 @@ static void testRecordingNoAllocation() {
     rec.stop();
 }
 
-static void testRecordingConfig() {
+/**
+ * @brief Verifica la configurazione della registrazione.
+ */
+static void testRecordingConfig()
+{
     zl8::AppConfig cfg;
     cfg.recording.format = zl8::SampleFormat::Float32;
     cfg.recording.monitors = true;
@@ -2298,7 +2885,16 @@ namespace {
 #endif
 const fs::path kData = ZL8_TEST_DATA_DIR;
 
-bool writeWavFloat(const fs::path& file, unsigned ch, unsigned sr, const std::vector<float>& data) {
+/**
+ * @brief Scrive un file WAV in virgola mobile.
+ * @param file Percorso del file.
+ * @param ch Numero di canali.
+ * @param sr Frequenza di campionamento in Hz.
+ * @param data Campioni interlacciati.
+ * @return true se la scrittura riesce, altrimenti false.
+ */
+bool writeWavFloat(const fs::path& file, unsigned ch, unsigned sr, const std::vector<float>& data)
+{
     drwav_data_format df{};
     df.container = drwav_container_riff;
     df.format = DR_WAVE_FORMAT_IEEE_FLOAT;
@@ -2306,58 +2902,128 @@ bool writeWavFloat(const fs::path& file, unsigned ch, unsigned sr, const std::ve
     df.sampleRate = sr;
     df.bitsPerSample = 32;
     drwav w;
-    if (!drwav_init_file_write(&w, file.string().c_str(), &df, nullptr)) return false;
+    if(!drwav_init_file_write(&w, file.string().c_str(), &df, nullptr)){
+        return false;
+    }
     const auto n = drwav_write_pcm_frames(&w, data.size() / ch, data.data());
     drwav_uninit(&w);
     return n == data.size() / ch;
 }
 
-// Valore riconoscibile per ogni campione (esatto in float).
-float rampVal(int64_t n) { return static_cast<float>((n % 1000) - 500) / 1024.0f; }
+/**
+ * @brief Valore riconoscibile per ogni campione (esatto in float).
+ * @param n Indice del campione.
+ * @return Valore del campione.
+ */
+float rampVal(int64_t n)
+{
+    return static_cast<float>((n % 1000) - 500) / 1024.0f;
+}
 
-std::vector<float> rampData(unsigned ch, size_t frames) {
+/**
+ * @brief Genera campioni con valori riconoscibili.
+ * @param ch Numero di canali.
+ * @param frames Numero di campioni per canale.
+ * @return Campioni interlacciati.
+ */
+std::vector<float> rampData(unsigned ch, size_t frames)
+{
     std::vector<float> v(frames * ch);
-    for (size_t i = 0; i < frames; ++i)
-        for (unsigned c = 0; c < ch; ++c) v[i * ch + c] = c == 0 ? rampVal(static_cast<int64_t>(i)) : -rampVal(static_cast<int64_t>(i));
+    for(size_t i = 0; i < frames; ++i){
+        for(unsigned c = 0; c < ch; ++c){
+            v[i * ch + c] = c == 0 ? rampVal(static_cast<int64_t>(i)) : -rampVal(static_cast<int64_t>(i));
+        }
+    }
     return v;
 }
 
-// Esegue il lettore come farebbe il motore, a blocchi.
-struct PlayerRun {
+/**
+ * @brief Esegue il lettore a blocchi, come farebbe il motore.
+ *
+ * Esegue il lettore come farebbe il motore, a blocchi.
+ */
+typedef struct PlayerRun
+{
     zl8::BackingPlayer& p;
     unsigned nCh;
     std::vector<std::vector<float>> ch;
     std::vector<float*> ptr;
     std::vector<int64_t> pos;
-    explicit PlayerRun(zl8::BackingPlayer& pl) : p(pl), nCh(pl.outputChannels()) {
+    /**
+     * @brief Crea un oggetto PlayerRun.
+     * @param pl Lettore da provare.
+     */
+    explicit PlayerRun(zl8::BackingPlayer& pl)
+        : p(pl),
+          nCh(pl.outputChannels())
+    {
         ch.assign(nCh, std::vector<float>(256));
-        for (auto& c : ch) ptr.push_back(c.data());
+        for(auto& c : ch){
+            ptr.push_back(c.data());
+        }
         pos.assign(256, -1);
     }
-    void block(unsigned n = 256) { p.render(ptr.data(), n, pos.data()); }
-    void sync() {  // come il callback: conferma lo spostamento, poi coda piena
-        for (int k = 0; k < 3000; ++k) {
+    /**
+     * @brief Elabora un blocco.
+     * @param n Numero di campioni.
+     */
+    void block(unsigned n = 256)
+    {
+        p.render(ptr.data(), n, pos.data());
+    }
+    /**
+     * @brief Attende che il lettore sia pronto dopo uno spostamento.
+     */
+    void sync()
+    {  // come il callback: conferma lo spostamento, poi coda piena
+        for(int k = 0; k < 3000; ++k){
             block(0);
-            if (p.waitReady(0.001)) break;
+            if(p.waitReady(0.001)){
+                break;
+            }
         }
     }
-};
+} PlayerRun;
 
-// Frequenza stimata dagli attraversamenti dello zero (canale c di un interlacciato).
-double zeroCrossHz(const std::vector<float>& d, unsigned ch, unsigned c, size_t from, size_t to, unsigned sr) {
+/**
+ * @brief Frequenza stimata dagli attraversamenti dello zero (canale c di un interlacciato).
+ * @param d Campioni interlacciati.
+ * @param ch Numero di canali.
+ * @param c Indice del canale.
+ * @param from Primo campione dell'intervallo.
+ * @param to Campione finale escluso.
+ * @param sr Frequenza di campionamento in Hz.
+ * @return Frequenza stimata in Hz.
+ */
+double zeroCrossHz(const std::vector<float>& d, unsigned ch, unsigned c, size_t from, size_t to, unsigned sr)
+{
     size_t cross = 0;
-    for (size_t i = from + 1; i < to; ++i)
-        if ((d[(i - 1) * ch + c] < 0) != (d[i * ch + c] < 0)) ++cross;
+    for(size_t i = from + 1; i < to; ++i){
+        if((d[(i - 1) * ch + c] < 0) != (d[i * ch + c] < 0)){
+            ++cross;
+        }
+    }
     return cross / 2.0 * sr / static_cast<double>(to - from);
 }
 
-float refSine(double hz, size_t n) {
+/**
+ * @brief Restituisce il campione atteso della sinusoide a 16 bit.
+ * @param hz Frequenza in Hz.
+ * @param n Indice del campione.
+ * @return Il campione atteso della sinusoide a 16 bit.
+ */
+float refSine(double hz, size_t n)
+{
     return static_cast<float>(std::lround(0.5 * std::sin(2 * kPi * hz * static_cast<double>(n) / 44100.0) * 32767)) / 32768.0f;
 }
-} // namespace
+}  // namespace
 
-static void testAudioFiles() {
-    for (const char* name : {"sine_440_660.flac", "sine_440_660.aiff"}) {
+/**
+ * @brief Verifica la lettura dei file audio.
+ */
+static void testAudioFiles()
+{
+    for(const char* name : {"sine_440_660.flac", "sine_440_660.aiff"}){
         zl8::AudioFileReader r;
         std::string err;
         CHECK(r.open(kData / name, err));
@@ -2367,8 +3033,9 @@ static void testAudioFiles() {
         std::vector<float> d(22050 * 2);
         CHECK(r.read(d.data(), 22050) == 22050);
         float e = 0;
-        for (size_t i = 0; i < 22050; ++i)
+        for(size_t i = 0; i < 22050; ++i){
             e = std::max({e, std::fabs(d[2 * i] - refSine(440, i)), std::fabs(d[2 * i + 1] - refSine(660, i))});
+        }
         CHECK(e < 1.0f / 16384.0f);
         CHECK(r.read(d.data(), 10) == 0);  // fine del file
         CHECK(r.seek(10000));
@@ -2376,7 +3043,7 @@ static void testAudioFiles() {
         CHECK(r.read(x, 2) == 2);
         CHECK(std::fabs(x[0] - refSine(440, 10000)) < 1.0f / 16384.0f && std::fabs(x[2] - refSine(440, 10001)) < 1.0f / 16384.0f);
     }
-    for (const char* name : {"sine_440_660.mp3", "sine_440_660.ogg"}) {
+    for(const char* name : {"sine_440_660.mp3", "sine_440_660.ogg"}){
         zl8::AudioFileReader r;
         std::string err;
         CHECK(r.open(kData / name, err));
@@ -2391,7 +3058,9 @@ static void testAudioFiles() {
         CHECK(std::fabs(zeroCrossHz(d, 2, 0, 4000, 18000, 44100) - 440.0) < 5.0);
         CHECK(std::fabs(zeroCrossHz(d, 2, 1, 4000, 18000, 44100) - 660.0) < 5.0);
         double ms = 0;
-        for (size_t i = 4000; i < 18000; ++i) ms += d[2 * i] * d[2 * i];
+        for(size_t i = 4000; i < 18000; ++i){
+            ms += d[2 * i] * d[2 * i];
+        }
         CHECK(std::fabs(std::sqrt(ms / 14000) - 0.3536) < 0.03);
         CHECK(r.seek(11025));
         CHECK(r.read(d.data(), 100) == 100);
@@ -2415,7 +3084,11 @@ static void testAudioFiles() {
     CHECK(*std::min_element(peaks.begin(), peaks.end()) > 0.45f && *std::max_element(peaks.begin(), peaks.end()) < 0.55f);
 }
 
-static void testResampler() {
+/**
+ * @brief Verifica il ricampionatore.
+ */
+static void testResampler()
+{
     zl8::AudioFileReader r;
     std::string err;
     CHECK(r.open(kData / "sine_440_660.flac", err));
@@ -2424,7 +3097,9 @@ static void testResampler() {
     std::vector<float> out(1000 * 2);
     rs.process(r, out.data(), 1000);
     bool exact = true;  // rapporto 1: campioni originali
-    for (size_t i = 0; i < 1000; ++i) exact = exact && out[2 * i] == refSine(440, i);
+    for(size_t i = 0; i < 1000; ++i){
+        exact = exact && out[2 * i] == refSine(440, i);
+    }
     CHECK(exact);
     // 44,1 -> 48 kHz: frequenza conservata, ampiezza quasi invariata.
     r.seek(0);
@@ -2434,7 +3109,7 @@ static void testResampler() {
     CHECK(std::fabs(zeroCrossHz(up, 2, 0, 1000, 23000, 48000) - 440.0) < 2.0);
     CHECK(std::fabs(zeroCrossHz(up, 2, 1, 1000, 23000, 48000) - 660.0) < 2.0);
     float err1 = 0;
-    for (size_t i = 100; i < 23000; ++i) {
+    for(size_t i = 100; i < 23000; ++i){
         const double t = static_cast<double>(i) / 48000.0;
         err1 = std::max(err1, std::fabs(up[2 * i] - static_cast<float>(0.5 * std::sin(2 * kPi * 440 * t))));
     }
@@ -2445,28 +3120,37 @@ static void testResampler() {
     // Rapporto alto (384 kHz su 44,1): si salta oltre i campioni in memoria.
     TempDir tmp("resampler");
     std::vector<float> fast(384000);
-    for (size_t i = 0; i < fast.size(); ++i)
+    for(size_t i = 0; i < fast.size(); ++i){
         fast[i] = static_cast<float>(0.5 * std::sin(2 * kPi * 440 * static_cast<double>(i) / 384000.0));
+    }
     CHECK(writeWavFloat(tmp.path / "384.wav", 1, 384000, fast));
     zl8::AudioFileReader hr;
     CHECK(hr.open(tmp.path / "384.wav", err));
     rs.reset(1, 384000.0 / 44100.0);
     std::vector<float> down(43000);
-    for (size_t i = 0; i < down.size(); i += 250) rs.process(hr, down.data() + i, 250);
+    for(size_t i = 0; i < down.size(); i += 250){
+        rs.process(hr, down.data() + i, 250);
+    }
     float err2 = 0;
-    for (size_t i = 10; i < down.size(); ++i)
+    for(size_t i = 10; i < down.size(); ++i){
         err2 = std::max(err2, std::fabs(down[i] - static_cast<float>(0.5 * std::sin(2 * kPi * 440 * static_cast<double>(i) / 44100.0))));
+    }
     CHECK(err2 < 1e-3f);
 }
 
-// Apertura di un profilo: load() seguito subito da setRange() e stop() (o seek()),
-// quando il thread di decodifica può non essere ancora partito. La base deve
-// partire lo stesso, dal punto richiesto.
-static void testBackingSeekRightAfterLoad() {
+/**
+ * @brief Verifica lo spostamento subito dopo il caricamento di una base.
+ *
+ * Apertura di un profilo: load() seguito subito da setRange() e stop() (o seek()), quando il
+ * thread di decodifica può non essere ancora partito. La base deve partire lo stesso, dal punto
+ * richiesto.
+ */
+static void testBackingSeekRightAfterLoad()
+{
     TempDir tmp("player_seek");
     CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 9600)));
     int stuck = 0, wrongStart = 0;
-    for (int k = 0; k < 40; ++k) {
+    for(int k = 0; k < 40; ++k){
         const int64_t start = k % 2 == 0 ? 0 : 4800;
         zl8::BackingPlayer p(zl8::BackingPlayer::Mode::Stereo);
         p.setOutputRate(48000);
@@ -2477,19 +3161,31 @@ static void testBackingSeekRightAfterLoad() {
         p.play();
         PlayerRun run(p);
         int64_t first = -1;
-        for (int b = 0; b < 500 && first < 0; ++b) {
+        for(int b = 0; b < 500 && first < 0; ++b){
             run.block();
-            for (unsigned i = 0; i < 256 && first < 0; ++i) first = run.pos[i];
-            if (first < 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            for(unsigned i = 0; i < 256 && first < 0; ++i){
+                first = run.pos[i];
+            }
+            if(first < 0){
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
         }
-        if (first < 0) ++stuck;
-        else if (first != start) ++wrongStart;
+        if(first < 0){
+            ++stuck;
+        }
+        else if(first != start){
+            ++wrongStart;
+        }
     }
     CHECK(stuck == 0);
     CHECK(wrongStart == 0);
 }
 
-static void testBackingPlayer() {
+/**
+ * @brief Verifica il lettore della base stereo.
+ */
+static void testBackingPlayer()
+{
     TempDir tmp("player");
     CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 96000)));
     CHECK(writeWavFloat(tmp.path / "mono.wav", 1, 48000, rampData(1, 4800)));
@@ -2508,9 +3204,9 @@ static void testBackingPlayer() {
 
     p.play();
     bool ok = true;
-    for (int b = 0; b < 10; ++b) {
+    for(int b = 0; b < 10; ++b){
         run.block();
-        for (unsigned i = 0; i < 256; ++i) {
+        for(unsigned i = 0; i < 256; ++i){
             const int64_t n = b * 256 + i;
             ok = ok && run.pos[i] == n && run.ch[0][i] == rampVal(n) && run.ch[1][i] == -rampVal(n);
         }
@@ -2541,9 +3237,9 @@ static void testBackingPlayer() {
     run.sync();
     std::vector<int64_t> seq;
     bool vals = true;
-    for (int b = 0; b < 30; ++b) {
+    for(int b = 0; b < 30; ++b){
         run.block();
-        for (unsigned i = 0; i < 256; ++i) {
+        for(unsigned i = 0; i < 256; ++i){
             seq.push_back(run.pos[i]);
             vals = vals && run.pos[i] >= 0 && run.ch[0][i] == rampVal(run.pos[i]);
         }
@@ -2552,10 +3248,16 @@ static void testBackingPlayer() {
     CHECK(seq.front() == 28320);
     bool cont = true;
     int wraps = 0;
-    for (size_t i = 1; i < seq.size(); ++i) {
-        if (seq[i] == seq[i - 1] + 1) continue;
-        if (seq[i - 1] == 28799 && seq[i] == 24000) ++wraps;
-        else cont = false;
+    for(size_t i = 1; i < seq.size(); ++i){
+        if(seq[i] == seq[i - 1] + 1){
+            continue;
+        }
+        if(seq[i - 1] == 28799 && seq[i] == 24000){
+            ++wraps;
+        }
+        else{
+            cont = false;
+        }
     }
     CHECK(cont && wraps >= 1);
     CHECK(std::fabs(p.startPoint() - 0.5) < 1e-9 && std::fabs(p.endPoint() - 0.6) < 1e-9 && p.loop());
@@ -2563,11 +3265,14 @@ static void testBackingPlayer() {
     // Loop tolto mentre suona: prosegue oltre 0,6 s; punto di fine a 0,7 s: si ferma lì.
     p.setRange(0.5, 0.7, false);
     int64_t last = -1;
-    for (int b = 0; b < 400 && p.state() == zl8::BackingPlayer::State::Playing; ++b) {
+    for(int b = 0; b < 400 && p.state() == zl8::BackingPlayer::State::Playing; ++b){
         std::this_thread::sleep_for(std::chrono::milliseconds(1));  // ritmo simile al tempo reale
         run.block();
-        for (unsigned i = 0; i < 256; ++i)
-            if (run.pos[i] >= 0) last = run.pos[i];
+        for(unsigned i = 0; i < 256; ++i){
+            if(run.pos[i] >= 0){
+                last = run.pos[i];
+            }
+        }
     }
     CHECK(p.state() == zl8::BackingPlayer::State::Stopped);
     CHECK(last == 33599);
@@ -2585,13 +3290,14 @@ static void testBackingPlayer() {
     p.play();
     int64_t played = 0;
     bool dup = true;
-    for (int b = 0; b < 40; ++b) {
+    for(int b = 0; b < 40; ++b){
         run.block();
-        for (unsigned i = 0; i < 256; ++i)
-            if (run.pos[i] >= 0) {
+        for(unsigned i = 0; i < 256; ++i){
+            if(run.pos[i] >= 0){
                 ++played;
                 dup = dup && run.ch[0][i] == run.ch[1][i] && run.ch[0][i] == rampVal(run.pos[i]);
             }
+        }
     }
     CHECK(dup && played == 4800);
     CHECK(p.state() == zl8::BackingPlayer::State::Stopped);
@@ -2600,11 +3306,17 @@ static void testBackingPlayer() {
     CHECK(!p.load({tmp.path / "manca.wav"}, err));
 }
 
-static void testMultitrack() {
+/**
+ * @brief Verifica il lettore multitraccia.
+ */
+static void testMultitrack()
+{
     TempDir tmp("multi");
     auto impulse = [](unsigned ch, size_t frames, size_t at) {
         std::vector<float> v(frames * ch, 0.0f);
-        for (unsigned c = 0; c < ch; ++c) v[at * ch + c] = 0.5f + 0.1f * c;
+        for(unsigned c = 0; c < ch; ++c){
+            v[at * ch + c] = 0.5f + 0.1f * c;
+        }
         return v;
     };
     CHECK(writeWavFloat(tmp.path / "a.wav", 1, 48000, impulse(1, 48000, 12000)));
@@ -2617,7 +3329,7 @@ static void testMultitrack() {
     CHECK(warn.empty());
     const auto tr = p.tracks();
     CHECK(tr.size() == 3);
-    if (tr.size() == 3) {
+    if(tr.size() == 3){
         CHECK(tr[0].firstChannel == 0 && tr[0].channels == 1);
         CHECK(tr[1].firstChannel == 1 && tr[1].channels == 2);
         CHECK(tr[2].firstChannel == 3 && tr[2].channels == 1);
@@ -2629,11 +3341,15 @@ static void testMultitrack() {
     p.play();
     std::array<int64_t, 5> hit;
     hit.fill(-1);
-    for (int b = 0; b < 64; ++b) {
+    for(int b = 0; b < 64; ++b){
         run.block();
-        for (unsigned c = 0; c < 5; ++c)
-            for (unsigned i = 0; i < 256; ++i)
-                if (run.ch[c][i] != 0.0f && hit[c] < 0) hit[c] = run.pos[i];
+        for(unsigned c = 0; c < 5; ++c){
+            for(unsigned i = 0; i < 256; ++i){
+                if(run.ch[c][i] != 0.0f && hit[c] < 0){
+                    hit[c] = run.pos[i];
+                }
+            }
+        }
     }
     CHECK(hit[0] == 12000 && hit[1] == 12000 && hit[2] == 12000 && hit[3] == 12000);
     CHECK(hit[4] == -1);  // canale non usato
@@ -2641,17 +3357,23 @@ static void testMultitrack() {
     p.seek(0.2);
     run.sync();
     hit.fill(-1);
-    for (int b = 0; b < 20; ++b) {
+    for(int b = 0; b < 20; ++b){
         run.block();
-        for (unsigned c = 0; c < 4; ++c)
-            for (unsigned i = 0; i < 256; ++i)
-                if (run.ch[c][i] != 0.0f && hit[c] < 0) hit[c] = run.pos[i];
+        for(unsigned c = 0; c < 4; ++c){
+            for(unsigned i = 0; i < 256; ++i){
+                if(run.ch[c][i] != 0.0f && hit[c] < 0){
+                    hit[c] = run.pos[i];
+                }
+            }
+        }
     }
     CHECK(hit[0] == 12000 && hit[1] == 12000 && hit[3] == 12000);
 
     // Oltre 8 canali: i file in più vengono segnalati.
     std::vector<fs::path> many;
-    for (int k = 0; k < 5; ++k) many.push_back(tmp.path / "b.wav");
+    for(int k = 0; k < 5; ++k){
+        many.push_back(tmp.path / "b.wav");
+    }
     CHECK(p.load(many, err, &warn));
     CHECK(p.tracks().size() == 4 && !warn.empty());
 
@@ -2665,13 +3387,14 @@ static void testMultitrack() {
     s.play();
     int64_t played = 0;
     std::vector<float> left;
-    for (int b = 0; b < 120 && s.state() == zl8::BackingPlayer::State::Playing; ++b) {
+    for(int b = 0; b < 120 && s.state() == zl8::BackingPlayer::State::Playing; ++b){
         rs.block();
-        for (unsigned i = 0; i < 256; ++i)
-            if (rs.pos[i] >= 0) {
+        for(unsigned i = 0; i < 256; ++i){
+            if(rs.pos[i] >= 0){
                 ++played;
                 left.push_back(rs.ch[0][i]);
             }
+        }
     }
     CHECK(played == 24000);
     CHECK(std::fabs(zeroCrossHz(left, 1, 0, 1000, 23000, 48000) - 440.0) < 2.0);
@@ -2682,7 +3405,11 @@ static void testMultitrack() {
     CHECK(std::fabs(s.position() - 0.25) < 1e-4);
 }
 
-static void testClick() {
+/**
+ * @brief Verifica il click.
+ */
+static void testClick()
+{
     zl8::ClickGenerator ck;
     ck.prepare(48000);
     zl8::ClickSettings cs;
@@ -2697,14 +3424,18 @@ static void testClick() {
         std::vector<int64_t> pos(256);
         bool prevZero = true;
         int64_t n = 0;
-        for (size_t b = 0; b < total / 256; ++b) {
-            for (unsigned i = 0; i < 256; ++i) pos[i] = posStart ? posStart[0] + n + i : -1;
+        for(size_t b = 0; b < total / 256; ++b){
+            for(unsigned i = 0; i < 256; ++i){
+                pos[i] = posStart ? posStart[0] + n + i : -1;
+            }
             ck.render(buf.data(), 256, posStart ? pos.data() : nullptr);
-            for (unsigned i = 0; i < 256; ++i) {
+            for(unsigned i = 0; i < 256; ++i){
                 const bool z = buf[i] == 0.0f;
-                if (!z && prevZero) {
+                if(!z && prevZero){
                     on.push_back(n + i);
-                    if (peaks) peaks->push_back(std::fabs(buf[i]));
+                    if(peaks){
+                        peaks->push_back(std::fabs(buf[i]));
+                    }
                 }
                 prevZero = z;
             }
@@ -2743,7 +3474,11 @@ static void testClick() {
     CHECK(on.empty() && ck.currentBeat() == -1);
 }
 
-static void testVirtualChannels() {
+/**
+ * @brief Verifica i canali virtuali.
+ */
+static void testVirtualChannels()
+{
     zl8::MixerModel m;
     m.setChannels(std::vector<std::string>(60, "ch"), nullptr);
     CHECK(m.size() == zl8::kPhysicalMaxChannels);
@@ -2754,7 +3489,7 @@ static void testVirtualChannels() {
     CHECK(m.engineChannel(3) == 3 && m.engineChannel(12) == zl8::kVirtualBase);
     auto snap = m.snapshot();
     CHECK(snap.gainL[zl8::kVirtualBase] > 0.99f && snap.gainR[zl8::kVirtualBase] < 1e-6f);  // BASE L a sinistra
-    CHECK(snap.gainL[zl8::kVirtualBase + zl8::kVirtClick] == 0.0f);                       // CLICK in MUTE nel Master
+    CHECK(snap.gainL[zl8::kVirtualBase + zl8::kVirtClick] == 0.0f);                         // CLICK in MUTE nel Master
     // Solo su un canale virtuale: gli ingressi tacciono.
     m.virtualChannel(zl8::kVirtMultiFirst).solo = true;
     snap = m.snapshot();
@@ -2796,13 +3531,19 @@ static void testVirtualChannels() {
     CHECK(!zl8::sanitizeConfig(rd).empty() && rd.click.bpm == 120.0f);
 }
 
-static void testEngineBacking() {
+/**
+ * @brief Verifica basi e click nel motore.
+ */
+static void testEngineBacking()
+{
     TempDir tmp("engbt");
     CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 48000)));
     OfflineRig rig(0);
     zl8::MixerModel m;
     m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
-    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = true;
+    for(size_t i = 0; i < 12; ++i){
+        m.channel(i).mute = true;
+    }
     m.monitorSend(0, 12 + zl8::kVirtBackingR).levelDb = 0.0f;  // BASE R nel monitor 1
     m.monitor(0).outLeft = 2;
     rig.e.setMixer(m.snapshot());
@@ -2821,9 +3562,9 @@ static void testEngineBacking() {
     CHECK(rig.e.recorder().start(rec.path, src, 48000, zl8::SampleFormat::Float32, err));
     bp.play();
     bool master = true, mon = true;
-    for (int b = 0; b < 20; ++b) {
+    for(int b = 0; b < 20; ++b){
         rig.run(1, [](unsigned, size_t) { return 0.0f; });
-        for (unsigned i = 0; i < 256; ++i) {
+        for(unsigned i = 0; i < 256; ++i){
             const int64_t n = b * 256 + i;
             // Master: BASE L tutta a sinistra (uscita 1), BASE R a destra (uscita 2).
             master = master && std::fabs(rig.out[i] - rampVal(n)) < 1e-6f && std::fabs(rig.out[256 + i] + rampVal(n)) < 1e-6f;
@@ -2834,14 +3575,16 @@ static void testEngineBacking() {
     CHECK(master);
     CHECK(mon);
     CHECK(rig.e.readVirtualMeter(zl8::kVirtBackingL).peak > 0.4f);
-    CHECK(rig.e.readVirtualMeter(zl8::kVirtClick).peak > 0.4f);   // click attivo (in MUTE nel Master)
+    CHECK(rig.e.readVirtualMeter(zl8::kVirtClick).peak > 0.4f);  // click attivo (in MUTE nel Master)
     CHECK(rig.e.click().currentBeat() == 0);
     auto st = rig.e.recorder().stop();
     CHECK(st.frames == 20u * 256u);
     unsigned ch = 0, rate = 0, bits = 0;
     auto d = readWav(rig.e.recorder().files()[0], ch, rate, bits);
     bool same = ch == 2 && d.size() == 2u * 20u * 256u;
-    for (size_t n = 0; same && n < d.size() / 2; ++n) same = d[2 * n] == rampVal(static_cast<int64_t>(n)) && d[2 * n + 1] == -rampVal(static_cast<int64_t>(n));
+    for(size_t n = 0; same && n < d.size() / 2; ++n){
+        same = d[2 * n] == rampVal(static_cast<int64_t>(n)) && d[2 * n + 1] == -rampVal(static_cast<int64_t>(n));
+    }
     CHECK(same);
     auto c = readWav(rig.e.recorder().files()[1], ch, rate, bits);
     CHECK(c.size() == 20u * 256u && c[0] != 0.0f && c[1] != 0.0f);  // click sul campione 0
@@ -2853,7 +3596,9 @@ static void testEngineBacking() {
     rig.run(4, [](unsigned, size_t) { return 0.0f; });
     g_allocs = 0;
     g_countAllocs = true;
-    for (int i = 0; i < 60; ++i) rig.e.process(rig.in.data(), rig.out.data(), rig.frames, false, false);
+    for(int i = 0; i < 60; ++i){
+        rig.e.process(rig.in.data(), rig.out.data(), rig.frames, false, false);
+    }
     g_countAllocs = false;
     CHECK(g_allocs.load() == 0);
     CHECK(bp.underruns() == 0);
@@ -2862,7 +3607,13 @@ static void testEngineBacking() {
 }
 
 // --- Fase 9: profili, scene, scalette, transizioni --------------------------
-static zl8::SongProfile sampleProfile(const fs::path& audio) {
+/**
+ * @brief Crea un profilo di prova.
+ * @param audio Percorso del file audio della base.
+ * @return Profilo creato.
+ */
+static zl8::SongProfile sampleProfile(const fs::path& audio)
+{
     zl8::SongProfile p;
     p.name = "Brano Uno";
     p.autoPlay = true;
@@ -2891,7 +3642,11 @@ static zl8::SongProfile sampleProfile(const fs::path& audio) {
     return p;
 }
 
-static void testProfiles() {
+/**
+ * @brief Verifica i profili dei brani.
+ */
+static void testProfiles()
+{
     TempDir tmp("prof");
     const auto songs = tmp.path / "Songs";
     fs::create_directories(songs / "Audio");
@@ -2942,7 +3697,7 @@ static void testProfiles() {
     CHECK(st.list() == std::vector<std::string>{"Brano Uno"});
     CHECK(st.load("Brano Uno", b, err) && b.backing.files.size() == 1 && !b.modified.empty());
     CHECK(st.backups("Brano Uno").empty());
-    for (int i = 0; i < 23; ++i) {
+    for(int i = 0; i < 23; ++i){
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         CHECK(st.save(p, err));
     }
@@ -2967,8 +3722,9 @@ static void testProfiles() {
     CHECK(st.setLocked("Bis", false, err));
     CHECK(st.remove("Bis", err) && !st.exists("Bis"));
     bool trashed = false;
-    for (const auto& e : fs::directory_iterator(songs / "Backup"))
+    for(const auto& e : fs::directory_iterator(songs / "Backup")){
         trashed = trashed || e.path().filename().string().rfind("Bis__eliminato-", 0) == 0;
+    }
     CHECK(trashed);
     CHECK(st.backups("Bis").size() == 2);  // le copie di LOCK e UNLOCK, non il file eliminato
 
@@ -2993,8 +3749,13 @@ static void testProfiles() {
     CHECK(!other.importFrom(outDir / "Brano Uno.json", name, err));
 }
 
-// Nomi di file con lettere accentate ed emoji, e nomi che differiscono solo per le maiuscole.
-static void testProfileFileNames() {
+/**
+ * @brief Verifica i nomi di file con accenti, emoji e maiuscole.
+ *
+ * Nomi di file con lettere accentate ed emoji, e nomi che differiscono solo per le maiuscole.
+ */
+static void testProfileFileNames()
+{
     TempDir tmp("nomi");
     const auto songs = tmp.path / "Songs";
     const fs::path name(u8"Caff\u00E8 \u043C\u0438\u0440 \U0001F3BB.wav");
@@ -3034,7 +3795,11 @@ static void testProfileFileNames() {
     CHECK(!m.monitorFromJson(0, R"({"version":1e999})", err));
 }
 
-static void testSetlists() {
+/**
+ * @brief Verifica le scalette.
+ */
+static void testSetlists()
+{
     TempDir tmp("setl");
     zl8::Setlist s;
     s.name = "Concerto";
@@ -3092,13 +3857,20 @@ static void testSetlists() {
     CHECK(cfg.live.transitionMs == 100 && cfg.live.autosaveSec >= 15);
 }
 
-// Transizioni fra scene/brani: il fader del Master e la mandata al monitor
-// arrivano al nuovo valore esattamente dopo la durata scelta, senza salti.
-static void testSceneTransitions() {
-    for (float ms : {50.0f, 100.0f, 250.0f, 500.0f}) {
+/**
+ * @brief Verifica le transizioni fra scene e brani.
+ *
+ * Transizioni fra scene/brani: il fader del Master e la mandata al monitor arrivano al nuovo
+ * valore esattamente dopo la durata scelta, senza salti.
+ */
+static void testSceneTransitions()
+{
+    for(float ms : {50.0f, 100.0f, 250.0f, 500.0f}){
         zl8::MixerModel m;
         m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
-        for (size_t i = 0; i < 12; ++i) m.channel(i).mute = (i != 2);
+        for(size_t i = 0; i < 12; ++i){
+            m.channel(i).mute = (i != 2);
+        }
         m.monitorSend(0, 2).levelDb = 0.0f;
         m.monitor(0).outLeft = 2;
         m.monitor(0).outRight = 3;
@@ -3119,16 +3891,16 @@ static void testSceneTransitions() {
         rig.e.setMonitors(mon);
         const size_t n = static_cast<size_t>(ms * 48.0f);
         std::vector<float> a, b;
-        for (size_t k = 0; k < n / 256 + 3; ++k) {
+        for(size_t k = 0; k < n / 256 + 3; ++k){
             rig.run(1, sig);
-            for (unsigned i = 0; i < 256; ++i) {
+            for(unsigned i = 0; i < 256; ++i){
                 a.push_back(rig.out[i]);
                 b.push_back(rig.out[2 * 256 + i]);
             }
         }
         float stepA = 0, stepB = 0;
         float prevA = a0, prevB = m0;
-        for (size_t i = 0; i < a.size(); ++i) {
+        for(size_t i = 0; i < a.size(); ++i){
             stepA = std::max(stepA, std::fabs(a[i] - prevA));
             stepB = std::max(stepB, std::fabs(b[i] - prevB));
             prevA = a[i];
@@ -3137,22 +3909,29 @@ static void testSceneTransitions() {
         // Rampa lineare: passo massimo circa (differenza / campioni).
         CHECK(stepA <= 1.5f * a0 / n + 1e-6f);
         CHECK(stepB <= 1.5f * (m0 * 0.5f) / n + 1e-6f);
-        CHECK(std::fabs(a[n / 2] - a0 * 0.5f) < 0.02f);        // a metà strada a metà tempo
-        CHECK(std::fabs(a[n] ) < 1e-6f && std::fabs(a.back()) < 1e-6f);
+        CHECK(std::fabs(a[n / 2] - a0 * 0.5f) < 0.02f);  // a metà strada a metà tempo
+        CHECK(std::fabs(a[n]) < 1e-6f && std::fabs(a.back()) < 1e-6f);
         CHECK(std::fabs(b[n] - m0 * 0.5f) < 1e-4f && std::fabs(b.back() - m0 * 0.5f) < 1e-4f);
-        CHECK(a[n - 2 * 48] > 0.0f);                            // non arriva prima del tempo
+        CHECK(a[n - 2 * 48] > 0.0f);  // non arriva prima del tempo
     }
 }
 
-// Cambio di brano: il nuovo slot entra fermo, il vecchio si dissolve e poi
-// resta in pausa; nessuna allocazione durante la dissolvenza.
-static void testSongSwitch() {
+/**
+ * @brief Verifica il cambio di brano fra i due slot.
+ *
+ * Cambio di brano: il nuovo slot entra fermo, il vecchio si dissolve e poi resta in pausa; nessuna
+ * allocazione durante la dissolvenza.
+ */
+static void testSongSwitch()
+{
     TempDir tmp("switch");
     CHECK(writeWavFloat(tmp.path / "base.wav", 2, 48000, rampData(2, 96000)));
     OfflineRig rig(0);
     zl8::MixerModel m;
     m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
-    for (size_t i = 0; i < 12; ++i) m.channel(i).mute = true;
+    for(size_t i = 0; i < 12; ++i){
+        m.channel(i).mute = true;
+    }
     rig.e.setMixer(m.snapshot());
     rig.e.setMonitors(m.monitorSnapshot());
     auto zero = [](unsigned, size_t) { return 0.0f; };
@@ -3167,9 +3946,11 @@ static void testSongSwitch() {
     a.play();
     int64_t n = 0;
     bool same = true;
-    for (int k = 0; k < 8; ++k, n += 256) {
+    for(int k = 0; k < 8; ++k, n += 256){
         rig.run(1, zero);
-        for (unsigned i = 0; i < 256; ++i) same = same && std::fabs(rig.out[i] - rampVal(n + i)) < 1e-6f;
+        for(unsigned i = 0; i < 256; ++i){
+            same = same && std::fabs(rig.out[i] - rampVal(n + i)) < 1e-6f;
+        }
     }
     CHECK(same);
     CHECK(nb.state() == zl8::BackingPlayer::State::Stopped);
@@ -3179,9 +3960,9 @@ static void testSongSwitch() {
     bool fade = true;
     g_allocs = 0;
     g_countAllocs = true;
-    for (int k = 0; k < 24; ++k, n += 256) {
+    for(int k = 0; k < 24; ++k, n += 256){
         rig.e.process(rig.in.data(), rig.out.data(), rig.frames, false, false);
-        for (unsigned i = 0; i < 256; ++i) {
+        for(unsigned i = 0; i < 256; ++i){
             const int64_t t = n + i - n0;
             const float g = 1.0f - std::min<float>(1.0f, static_cast<float>(t) / len);
             fade = fade && std::fabs(rig.out[i] - rampVal(n + i) * g) < 1e-5f;
@@ -3202,9 +3983,14 @@ static void testSongSwitch() {
 }
 
 // --- Aggiornamenti e lettura dello spettro ---------------------------------
-// Backup continuo: durante la registrazione il WAV è sempre leggibile; dopo un
-// crash le intestazioni vengono riparate e la sessione segnata come recuperata.
-static void testRecordingCrashSafety() {
+/**
+ * @brief Verifica il recupero di una registrazione interrotta.
+ *
+ * Backup continuo: durante la registrazione il WAV è sempre leggibile; dopo un crash le
+ * intestazioni vengono riparate e la sessione segnata come recuperata.
+ */
+static void testRecordingCrashSafety()
+{
     TempDir tmp("crash");
     OfflineRig rig(0);
     setupRecMixer(rig);
@@ -3228,7 +4014,9 @@ static void testRecordingCrashSafety() {
     CHECK(ch == 1 && rate == 48000 && bits == 24);
     CHECK(d.size() >= 20u * 256u);
     float maxErr = 0;
-    for (size_t n = 0; n < d.size(); ++n) maxErr = std::max(maxErr, std::fabs(d[n] - recSig(1, n)));
+    for(size_t n = 0; n < d.size(); ++n){
+        maxErr = std::max(maxErr, std::fabs(d[n] - recSig(1, n)));
+    }
     CHECK(maxErr < 1e-6f);
     rec.stop();
 
@@ -3291,7 +4079,11 @@ static void testRecordingCrashSafety() {
     CHECK(zl8::findInterruptedSessions(tmp.path / "nessuna").empty());
 }
 
-static void testUpdatesAndNotes() {
+/**
+ * @brief Verifica gli aggiornamenti e i nomi delle note.
+ */
+static void testUpdatesAndNotes()
+{
     CHECK(zl8::compareVersions("0.10.0", "0.9.5") > 0);
     CHECK(zl8::compareVersions("v1.2", "1.2.0") == 0);
     CHECK(zl8::compareVersions("1.2.3", "1.10.0") < 0);
@@ -3354,28 +4146,35 @@ static void testUpdatesAndNotes() {
     CHECK(zl8::noteName(0.0f).empty() && zl8::noteName(50000.0f).empty());
 }
 
-// Etichette, tipo di sorgente e posizione sulla mappa del palco.
-static void testChannelLabelsAndStage() {
+/**
+ * @brief Verifica etichette, sorgenti e posizioni sulla mappa del palco.
+ *
+ * Etichette, tipo di sorgente e posizione sulla mappa del palco.
+ */
+static void testChannelLabelsAndStage()
+{
     CHECK(zl8::sourceTypes().size() >= 10);
     CHECK(zl8::findSourceType("vox") != nullptr);
     CHECK(zl8::findSourceType("kick") != nullptr);
     CHECK(zl8::findSourceType("inesistente") == nullptr);
     CHECK(zl8::findSourceType("") == nullptr);
-    for (const auto& t : zl8::sourceTypes()) {
+    for(const auto& t : zl8::sourceTypes()){
         CHECK(zl8::findSourceType(t.id) == &t);
         CHECK(t.name && *t.name);
     }
 
     std::vector<std::string> names;
-    for (unsigned i = 0; i < 12; ++i) names.push_back(zl8::mixerInputName(kL8, i));
+    for(unsigned i = 0; i < 12; ++i){
+        names.push_back(zl8::mixerInputName(kL8, i));
+    }
     zl8::MixerModel m;
     m.setChannels(names, kL8);
     m.channel(2).label = "Voce Marco - SM58";
     m.channel(2).source = "vox";
     m.channel(2).stageX = 0.5f;
     m.channel(2).stageY = 0.8f;
-    m.channel(3).source = "kick";          // tipo senza etichetta e non posizionato
-    const size_t vg = m.size();            // primo canale virtuale (BASE L)
+    m.channel(3).source = "kick";  // tipo senza etichetta e non posizionato
+    const size_t vg = m.size();    // primo canale virtuale (BASE L)
     m.strip(vg).label = "Base";
     m.strip(vg).source = "computer";
     m.strip(vg).stageX = 0.1f;
@@ -3399,7 +4198,8 @@ static void testChannelLabelsAndStage() {
     CHECK(back.fromJson(R"({"format":"ZoomL8Advanced.Mixer","version":1,"channels":[)"
                         R"({"source":"astronave","label":"X","stage":{"x":1.5,"y":0.2}},)"
                         R"({"source":"bass","stage":{"x":0.3,"y":-0.1}},)"
-                        R"({"stage":"rotto"}]})", err));
+                        R"({"stage":"rotto"}]})",
+                        err));
     CHECK(back.channel(0).source.empty() && back.channel(0).label == "X");
     CHECK(back.channel(0).stageX < 0.0f && back.channel(0).stageY < 0.0f);
     CHECK(back.channel(1).source == "bass" && back.channel(1).stageX < 0.0f);
@@ -3412,21 +4212,53 @@ static void testChannelLabelsAndStage() {
     CHECK(old.channel(0).label.empty() && old.channel(0).source.empty() && old.channel(0).stageX < 0.0f);
 }
 
+/**
+ * @brief Verifica i comandi remoti.
+ */
 void testRemoteCommands();
+/**
+ * @brief Esegue i test degli effetti.
+ */
 void testEffects();
+/**
+ * @brief Verifica il server HTTP remoto.
+ */
 void testRemoteServerHttp();
+/**
+ * @brief Verifica la ricompilazione del programma.
+ */
 void testRebuildProgram();
 
+/**
+ * @brief Esegue i test dello spartito.
+ */
 void testScore();
+/**
+ * @brief Esegue i test dell'accordatore.
+ */
 void testTuner();
+/**
+ * @brief Esegue i test della scheda SD.
+ */
 void testSdCard();
 
-int main(int argc, char** argv) {
-    if (argc == 3 && !std::strcmp(argv[1], "--check-config")) {
+/**
+ * @brief Esegue tutti i test.
+ * @param argc Numero di argomenti.
+ * @param argv Argomenti della riga di comando.
+ * @return 0 se tutti i test riescono, altrimenti 1.
+ */
+int main(int argc, char** argv)
+{
+    if(argc == 3 && !std::strcmp(argv[1], "--check-config")){
         zl8::AppConfig cfg;
         auto r = zl8::loadConfig(argv[2], cfg);
-        for (const auto& w : r.warnings) std::cerr << "avviso: " << w << "\n";
-        if (!r.ok) std::cerr << "errore: " << r.error << "\n";
+        for(const auto& w : r.warnings){
+            std::cerr << "avviso: " << w << "\n";
+        }
+        if(!r.ok){
+            std::cerr << "errore: " << r.error << "\n";
+        }
         const bool ok = r.ok && r.warnings.empty();
         std::cout << (ok ? "PASS" : "FAIL") << " " << argv[2] << "\n";
         return ok ? 0 : 1;

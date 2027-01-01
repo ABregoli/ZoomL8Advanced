@@ -99,6 +99,59 @@ VS legge `CMakePresets.json`: scegliere la configurazione
 "Windows x64 (Visual Studio 2022)", poi *Compila tutto* e avviare
 `ZoomL8Advanced.exe`. I test sono in *Esplora test*.
 
+**Versione Linux con uno script (da Windows, con WSL 2):** doppio clic su
+`compila-linux.bat`, oppure dal prompt dei comandi:
+
+```bat
+compila-linux.bat                         rem Release
+compila-linux.bat debug test              rem Debug ed esecuzione dei test
+compila-linux.bat distro Ubuntu-24.04     rem distribuzione diversa da quella predefinita
+```
+
+Installa i pacchetti Linux mancanti (chiede la password dell'utente Linux), copia
+i sorgenti in `~/zoom-l8-linux/ZoomL8Advanced` e compila in
+`~/zoom-l8-linux/ZoomL8Advanced-build/vs-linux-release` (o `vs-linux-debug`).
+Alla fine mostra il percorso del programma; i messaggi della compilazione
+restano in `build\compila-linux.log`.
+
+**Versione Linux da Visual Studio 2022 (con WSL 2):** la compilazione avviene
+in una distribuzione Linux dentro Windows; il risultato è un programma Linux.
+
+Da preparare una volta sola:
+
+1. PowerShell come amministratore: `wsl --install -d Ubuntu-24.04`, riavviare se
+   richiesto, poi aprire Ubuntu e creare nome utente e password.
+2. *Visual Studio Installer → Modifica → Singoli componenti*: aggiungere gli
+   strumenti CMake di C++ per Linux e Mac (*C++ CMake tools for Linux and Mac*).
+3. Nel terminale di Ubuntu installare i pacchetti:
+
+   ```bash
+   sudo apt update
+   sudo apt install build-essential gdb cmake ninja-build git rsync zip pkg-config \
+     libx11-dev libxext-dev libxft-dev libxinerama-dev libxcursor-dev \
+     libxfixes-dev libxrender-dev libfontconfig1-dev fonts-liberation \
+     libasound2-dev libpulse-dev libjack-jackd2-dev \
+     libgl-dev libglu1-mesa-dev
+   ```
+
+A ogni compilazione:
+
+1. *File → Apri → Cartella* e selezionare `ZoomL8Advanced` (non aprire il file
+   `.sln`: lì c'è solo la versione Windows).
+2. Nella barra in alto scegliere, da sinistra, il sistema di destinazione
+   "WSL2: Ubuntu-24.04" e la configurazione "Linux x64 Release (da Visual Studio
+   2022)" oppure "Linux x64 Debug (da Visual Studio 2022)".
+3. *Progetto → Configura*, poi *Compila → Compila tutto*.
+
+Visual Studio copia i sorgenti in `~/.vs/ZoomL8Advanced` dentro Ubuntu e compila
+in `~/.vs/ZoomL8Advanced-build/vs-linux-release` (o `vs-linux-debug`), dove si
+trova il programma `ZoomL8Advanced`. I sorgenti si modificano solo su Windows:
+la copia in Ubuntu viene sostituita. `ZoomL8Local.cmake` non viene copiato e
+FLTK 1.4.5 è scaricata e compilata per Linux, perché una FLTK compilata per
+Windows lì non è utilizzabile. La finestra del programma richiede WSLg (Windows
+11, o Windows 10 con WSL aggiornato). WSL non vede le periferiche USB: il mixer
+si prova su un PC Linux vero, in WSL si usa `--demo`.
+
 **Riga di comando (Windows o Linux):**
 
 ```bash
