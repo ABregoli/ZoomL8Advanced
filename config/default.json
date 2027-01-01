@@ -39,6 +39,11 @@
     "backing": true,
     "click": false
   },
+  "review": {
+    "outputPair": 0,
+    "levelDb": 0,
+    "latencyMs": -1
+  },
   "click": {
     "enabled": false,
     "bpm": 120,

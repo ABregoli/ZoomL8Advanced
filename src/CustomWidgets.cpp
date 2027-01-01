@@ -7,19 +7,146 @@
 
 #include <FL/Fl.H>
 #include <FL/Fl_Window.H>
+#include <FL/fl_draw.H>
 
+#include <algorithm>
 #include <cstdio>
 
 namespace zl8::gui {
 
+namespace {
+/**
+ * @brief Sceglie il raggio degli angoli di un controllo.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Raggio in pixel, 0 per i controlli minuscoli.
+ */
+int cornerRadius(int w, int h)
+{
+    const int m = std::min(w, h);
+    return m >= 18 ? 4 : m >= 10 ? 2
+                                 : 0;
+}
+
+/**
+ * @brief Disegna un rettangolo con angoli arrotondati e bordo sottile.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param fill Colore interno.
+ * @param stroke Colore del bordo.
+ */
+void drawRounded(int x, int y, int w, int h, Fl_Color fill, Fl_Color stroke)
+{
+    if(w <= 0 || h <= 0){
+        return;
+    }
+    const int r = cornerRadius(w, h);
+    fl_color(fill);
+    if(r == 0){
+        fl_rectf(x, y, w, h);
+        fl_color(stroke);
+        fl_rect(x, y, w, h);
+        return;
+    }
+    fl_rounded_rectf(x, y, w, h, r);
+    fl_color(stroke);
+    fl_rounded_rect(x, y, w, h, r);
+}
+
+/**
+ * @brief Schiarisce un colore.
+ * @param c Colore di partenza.
+ * @param amount Quantità di bianco, da 0 a 1.
+ * @return Colore schiarito, attenuato se il widget è disattivato.
+ */
+Fl_Color raised(Fl_Color c, float amount)
+{
+    return Fl::box_color(fl_color_average(FL_WHITE, c, amount));
+}
+
+/**
+ * @brief Riquadro dei controlli da premere (pulsanti, menu a tendina).
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param c Colore del widget.
+ */
+void fluentUpBox(int x, int y, int w, int h, Fl_Color c)
+{
+    drawRounded(x, y, w, h, raised(c, 0.10f), raised(c, 0.20f));
+}
+
+/**
+ * @brief Riquadro dei controlli premuti, dei campi di testo e degli elenchi.
+ *
+ * I campi di testo (larghi e bassi) hanno la riga inferiore più chiara, come in Windows 11.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param c Colore del widget.
+ */
+void fluentDownBox(int x, int y, int w, int h, Fl_Color c)
+{
+    drawRounded(x, y, w, h, Fl::box_color(c), raised(c, 0.18f));
+    if(h >= 18 && h <= 40 && w > 2 * h){
+        fl_color(raised(c, 0.45f));
+        fl_xyline(x + 4, y + h - 1, x + w - 5);
+    }
+}
+
+/**
+ * @brief Cornice senza riempimento.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param c Colore del widget.
+ */
+void fluentFrame(int x, int y, int w, int h, Fl_Color c)
+{
+    const int r = cornerRadius(w, h);
+    fl_color(raised(c, 0.20f));
+    if(r == 0){
+        fl_rect(x, y, w, h);
+        return;
+    }
+    fl_rounded_rect(x, y, w, h, r);
+}
+}  // namespace
+
 void applyL8Theme()
 {
+    // I riquadri dello schema "gtk+" vengono sostituiti prima di attivarlo: FLTK li
+    // ricopia in FL_UP_BOX, FL_DOWN_BOX... ogni volta che ricarica lo schema (anche
+    // in show(argc, argv)), quindi il tema resta valido. Stessi margini di "gtk+",
+    // così testi e controlli restano dove sono.
+    Fl::set_boxtype(_FL_GTK_UP_BOX, fluentUpBox, 2, 2, 4, 4);
+    Fl::set_boxtype(_FL_GTK_DOWN_BOX, fluentDownBox, 2, 2, 4, 4);
+    Fl::set_boxtype(_FL_GTK_THIN_UP_BOX, fluentUpBox, 1, 1, 2, 2);
+    Fl::set_boxtype(_FL_GTK_THIN_DOWN_BOX, fluentDownBox, 1, 1, 2, 2);
+    Fl::set_boxtype(_FL_GTK_UP_FRAME, fluentFrame, 2, 2, 4, 4);
+    Fl::set_boxtype(_FL_GTK_DOWN_FRAME, fluentFrame, 2, 2, 4, 4);
+    Fl::set_boxtype(_FL_GTK_THIN_UP_FRAME, fluentFrame, 1, 1, 2, 2);
+    Fl::set_boxtype(_FL_GTK_THIN_DOWN_FRAME, fluentFrame, 1, 1, 2, 2);
     Fl::scheme("gtk+");
-    // Pannello antracite simile alla superficie del mixer.
-    Fl::background(38, 39, 42);
-    Fl::background2(24, 25, 27);
-    Fl::foreground(225, 225, 225);
+    Fl::box_border_radius_max(8);  // riquadri FL_RFLAT_BOX
+    Fl::menu_linespacing(8);       // voci dei menu più distanziate
+    Fl::background(32, 32, 32);
+    Fl::background2(28, 28, 28);
+    Fl::foreground(240, 240, 240);
     Fl::set_color(FL_SELECTION_COLOR, 230, 120, 30);  // arancio dei LED/tasti accesi
+#ifdef _WIN32
+    // Carattere di Windows. Il "grassetto" è la variante Semibold, che è una
+    // famiglia a sé: per questo il nome inizia con uno spazio e non con 'B'.
+    Fl::set_font(FL_HELVETICA, " Segoe UI");
+    Fl::set_font(FL_HELVETICA_BOLD, " Segoe UI Semibold");
+    Fl::set_font(FL_HELVETICA_ITALIC, "ISegoe UI");
+    Fl::set_font(FL_HELVETICA_BOLD_ITALIC, "PSegoe UI");
+#endif
 #if !defined(_WIN32) && !defined(__APPLE__)
     // Su Linux "sans" di solito è DejaVu Sans o Inter, più larghi di Arial:
     // le schermate, misurate su Windows, avevano testi sovrapposti o tagliati.
@@ -35,6 +162,145 @@ void applyL8Theme()
     Fl::set_font(FL_COURIER_ITALIC, "ILiberation Mono");
     Fl::set_font(FL_COURIER_BOLD_ITALIC, "PLiberation Mono");
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// NavBar
+// ---------------------------------------------------------------------------
+NavBar::NavBar(int x, int y, int w, int h, int textSize, const char* label)
+    : Fl_Widget(x, y, w, h, label),
+      m_textSize(textSize)
+{
+    box(FL_FLAT_BOX);
+    color(kNavColor);
+    labelfont(FL_HELVETICA_BOLD);
+    align(FL_ALIGN_INSIDE);  // titolo disegnato da draw(), non dal gruppo
+    clear_visible_focus();
+}
+
+void NavBar::setItems(const std::vector<std::string>& items, int value)
+{
+    if(items != m_items){
+        m_items = items;
+        m_left.clear();  // ricalcolate da draw()
+        m_width.clear();
+        m_hover = m_pushed = -1;
+    }
+    m_value = value;
+    redraw();
+}
+
+void NavBar::value(int v)
+{
+    if(v != m_value){
+        m_value = v;
+        redraw();
+    }
+}
+
+void NavBar::layoutItems()
+{
+    constexpr int kPad = 14, kGap = 4, kMinSize = 9;
+    int left = x() + 10;
+    if(label()){
+        fl_font(labelfont(), labelsize());
+        left += static_cast<int>(fl_width(label())) + 30;
+    }
+    const int room = x() + w() - 10 - left;
+    const size_t n = m_items.size();
+    m_left.assign(n, 0);
+    m_width.assign(n, 0);
+    for(int size = m_textSize; size >= kMinSize; --size){
+        fl_font(FL_HELVETICA_BOLD, size);
+        int total = 0;
+        for(size_t i = 0; i < n; ++i){
+            m_width[i] = static_cast<int>(fl_width(m_items[i].c_str())) + 2 * kPad;
+            m_left[i] = left + total;
+            total += m_width[i] + kGap;
+        }
+        if(total <= room){
+            break;
+        }
+    }
+}
+
+int NavBar::itemAtMouse() const
+{
+    if(!Fl::event_inside(this)){
+        return -1;
+    }
+    for(size_t i = 0; i < m_left.size(); ++i){
+        if(Fl::event_x() >= m_left[i] && Fl::event_x() < m_left[i] + m_width[i]){
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+void NavBar::draw()
+{
+    fl_push_clip(x(), y(), w(), h());
+    draw_box();
+    layoutItems();  // lascia impostato il carattere delle voci
+    const Fl_Font itemFont = fl_font();
+    const Fl_Fontsize itemSize = fl_size();
+    if(label()){
+        fl_font(labelfont(), labelsize());
+        fl_color(labelcolor());
+        fl_draw(label(), x() + 14, y(), w() - 14, h(), FL_ALIGN_LEFT);
+        fl_font(itemFont, itemSize);
+    }
+    const int margin = h() > 40 ? 7 : 3;
+    for(size_t i = 0; i < m_items.size(); ++i){
+        const bool on = static_cast<int>(i) == m_value;
+        const bool hover = static_cast<int>(i) == m_hover;
+        const int bx = m_left[i], bw = m_width[i];
+        if(on || hover){
+            const Fl_Color fill = on ? fl_rgb_color(56, 56, 56) : fl_rgb_color(40, 40, 40);
+            drawRounded(bx, y() + margin, bw, h() - 2 * margin, fill, fill);
+        }
+        fl_color(on ? FL_WHITE : fl_rgb_color(200, 200, 200));
+        fl_draw(m_items[i].c_str(), bx, y(), bw, h(), FL_ALIGN_CENTER);
+        if(on){  // trattino della voce scelta
+            fl_rectf(bx + bw / 2 - 9, y() + h() - margin - 3, 18, 3, kAccentColor);
+        }
+    }
+    fl_pop_clip();
+}
+
+int NavBar::handle(int event)
+{
+    switch(event){
+        case FL_ENTER:
+        case FL_MOVE:
+        case FL_LEAVE:
+        {
+            const int over = event == FL_LEAVE ? -1 : itemAtMouse();
+            if(over != m_hover){
+                m_hover = over;
+                redraw();
+            }
+            return 1;
+        }
+        case FL_PUSH:
+            m_pushed = Fl::event_button() == FL_LEFT_MOUSE ? itemAtMouse() : -1;
+            return 1;
+        case FL_DRAG:
+            return 1;
+        case FL_RELEASE:
+        {
+            const int picked = m_pushed;
+            m_pushed = -1;
+            if(picked >= 0 && picked == itemAtMouse() && picked != m_value){
+                m_value = picked;
+                redraw();
+                do_callback();
+            }
+            return 1;
+        }
+        default:
+            return Fl_Widget::handle(event);
+    }
 }
 
 }  // namespace zl8::gui
@@ -189,6 +455,18 @@ namespace zl8::gui {
 namespace {
 const Fl_Color kPanelText = fl_rgb_color(200, 200, 200);
 const Fl_Color kSlot = fl_rgb_color(8, 8, 9);
+/**
+ * @brief Colore dello sfondo sotto un controllo.
+ * @param w Controllo; il suo colore, se impostato, è quello del riquadro su cui si trova.
+ * @return Colore del controllo o, se non impostato, del contenitore.
+ */
+Fl_Color panelColor(const Fl_Widget* w)
+{
+    if(w->color() != FL_BACKGROUND_COLOR){
+        return w->color();
+    }
+    return w->parent() ? w->parent()->color() : FL_BACKGROUND_COLOR;
+}
 constexpr float kFaderMarks[] = {10, 5, 0, -5, -10, -20, -30, -40, -50, kFaderMinDb};
 }  // namespace
 
@@ -212,7 +490,7 @@ int L8Fader::slotBottom() const
 void L8Fader::draw()
 {
     fl_push_clip(x(), y(), w(), h());
-    fl_rectf(x(), y(), w(), h(), parent() ? parent()->color() : FL_BACKGROUND_COLOR);
+    fl_rectf(x(), y(), w(), h(), panelColor(this));
     const int top = slotTop(), bottom = slotBottom();
     const int cx = x() + w() * 3 / 5;
     // Scala in dB a sinistra della fessura.
@@ -313,7 +591,7 @@ PanKnob::PanKnob(int x, int y, int w, int h, const char* label)
 
 void PanKnob::draw()
 {
-    fl_rectf(x(), y(), w(), h(), parent() ? parent()->color() : FL_BACKGROUND_COLOR);
+    fl_rectf(x(), y(), w(), h(), panelColor(this));
     const int d = std::min(w(), h()) - 6;
     const int cx = x() + w() / 2, cy = y() + h() / 2;
     const int r = d / 2;
@@ -508,13 +786,10 @@ bool LitButton::showState(int v)
 void LitButton::draw()
 {
     const bool on = value() != 0;
-    fl_rectf(x(), y(), w(), h(), fl_rgb_color(18, 18, 20));
-    fl_rectf(x() + 2, y() + 2, w() - 4, h() - 4, on ? m_lit : fl_rgb_color(52, 52, 56));
-    if(on){  // alone luminoso
-        fl_color(fl_color_average(m_lit, FL_WHITE, 0.6f));
-        fl_rect(x() + 2, y() + 2, w() - 4, h() - 4);
-    }
-    fl_color(on ? fl_rgb_color(20, 20, 20) : fl_rgb_color(190, 190, 190));
+    const Fl_Color fill = on ? m_lit : fl_rgb_color(58, 58, 60);
+    // Acceso: bordo più chiaro, come un alone luminoso.
+    drawRounded(x(), y(), w(), h(), fill, fl_color_average(FL_WHITE, fill, on ? 0.4f : 0.12f));
+    fl_color(on ? fl_rgb_color(20, 20, 20) : fl_rgb_color(215, 215, 215));
     fl_font(labelfont(), labelsize());
     fl_draw(label(), x(), y(), w(), h(), FL_ALIGN_CENTER);
 }
@@ -1369,6 +1644,501 @@ int WaveformView::handle(int event)
         case FL_RELEASE:
             do_callback();  // trascinando si sposta al rilascio
             return 1;
+        default:
+            return Fl_Widget::handle(event);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TakeTimeline e ArmBar: riascolto e sovraincisione
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int kRulerH = 22;
+constexpr int kOnW = 34, kOnH = 18;
+constexpr float kTakeMinDb = -40.0f, kTakeMaxDb = 6.0f;
+
+/**
+ * @brief Restituisce un tempo per il righello: m:ss, o m:ss.d con passi sotto il secondo.
+ * @param sec Tempo in secondi.
+ * @param step Passo del righello in secondi.
+ * @return Testo del tempo.
+ */
+std::string rulerText(double sec, double step)
+{
+    const auto tenths = static_cast<long long>(std::llround(sec * 10.0));
+    const long long s = tenths / 10;
+    char buf[32];
+    if(step < 1.0){
+        std::snprintf(buf, sizeof buf, "%lld:%02lld.%lld", s / 60, s % 60, tenths % 10);
+    }
+    else if(s >= 3600){
+        std::snprintf(buf, sizeof buf, "%lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60);
+    }
+    else{
+        std::snprintf(buf, sizeof buf, "%lld:%02lld", s / 60, s % 60);
+    }
+    return buf;
+}
+}  // namespace
+
+TakeTimeline::TakeTimeline(int x, int y, int w, int h)
+    : Fl_Widget(x, y, w, h)
+{
+    box(FL_FLAT_BOX);
+    color(fl_rgb_color(18, 19, 21));
+}
+
+int TakeTimeline::headWidth() const
+{
+    return std::clamp(w() / 4, 110, 200);
+}
+
+int TakeTimeline::laneHeight() const
+{
+    const int n = std::max(1, static_cast<int>(m_lanes.size()));
+    return std::clamp((h() - kRulerH) / n, 36, 90);
+}
+
+size_t TakeTimeline::visibleLanes() const
+{
+    return static_cast<size_t>(std::max(1, (h() - kRulerH) / laneHeight()));
+}
+
+double TakeTimeline::viewLength() const
+{
+    return m_viewLength > 0.0 ? m_viewLength : std::max(m_duration, 0.001);
+}
+
+int TakeTimeline::xOf(double sec) const
+{
+    const int left = x() + headWidth();
+    const double px = (sec - m_viewStart) / viewLength() * (x() + w() - 1 - left);
+    return left + static_cast<int>(std::lround(std::clamp(px, -10000.0, 100000.0)));
+}
+
+double TakeTimeline::secAt(int px) const
+{
+    const int left = x() + headWidth();
+    const double t = static_cast<double>(px - left) / std::max(1, x() + w() - 1 - left);
+    return std::clamp(m_viewStart + std::clamp(t, 0.0, 1.0) * viewLength(), 0.0, m_duration);
+}
+
+void TakeTimeline::setView(double start, double length)
+{
+    if(m_duration <= 0.0 || length >= m_duration){
+        m_viewStart = 0.0;
+        m_viewLength = 0.0;
+    }
+    else{
+        m_viewLength = std::max(length, std::min(2.0, m_duration));
+        m_viewStart = std::clamp(start, 0.0, std::max(0.0, m_duration - m_viewLength));
+    }
+    redraw();
+}
+
+void TakeTimeline::zoom(double factor)
+{
+    if(factor <= 0.0){
+        setView(0.0, m_duration);
+        return;
+    }
+    const double len = viewLength() * factor;
+    // La testina resta dov'è sullo schermo, se è visibile; altrimenti va al centro.
+    const double rel = (m_position - m_viewStart) / viewLength();
+    setView(m_position - (rel >= 0.0 && rel <= 1.0 ? rel : 0.5) * len, len);
+}
+
+void TakeTimeline::setLanes(std::vector<Lane> lanes, double duration)
+{
+    m_lanes = std::move(lanes);
+    if(duration != m_duration){
+        m_duration = duration;
+        setView(m_viewStart, m_viewLength > 0.0 ? m_viewLength : duration);
+    }
+    const size_t n = visibleLanes();
+    m_firstLane = std::min(m_firstLane, m_lanes.size() > n ? m_lanes.size() - n : 0);
+    m_drag = Drag::None;
+    m_dragSec = -1.0;
+    redraw();
+}
+
+void TakeTimeline::setPeaks(size_t lane, std::vector<float> peaks)
+{
+    if(lane < m_lanes.size()){
+        m_lanes[lane].peaks = std::move(peaks);
+        redraw();
+    }
+}
+
+void TakeTimeline::setPosition(double sec)
+{
+    if(sec == m_position){
+        return;
+    }
+    const int before = xOf(m_position);
+    m_position = sec;
+    if(m_recordFrom >= 0.0 && sec > m_duration){
+        m_duration = sec;  // la sovraincisione prosegue oltre la fine
+        redraw();
+    }
+    if(m_viewLength > 0.0 && m_drag == Drag::None && (sec < m_viewStart || sec > m_viewStart + m_viewLength)){
+        setView(sec, m_viewLength);
+    }
+    if(xOf(sec) != before){
+        redraw();
+    }
+}
+
+void TakeTimeline::setRecordFrom(double fromSec)
+{
+    if(fromSec == m_recordFrom){
+        return;
+    }
+    m_recordFrom = fromSec;
+    m_dragSec = -1.0;
+    if(m_drag == Drag::Seek){
+        m_drag = Drag::None;
+    }
+    redraw();
+}
+
+void TakeTimeline::setMessage(const std::string& text)
+{
+    if(text != m_message){
+        m_message = text;
+        redraw();
+    }
+}
+
+void TakeTimeline::adoptState(const TakeTimeline& o)
+{
+    m_lanes = o.m_lanes;
+    m_duration = o.m_duration;
+    m_position = o.m_position;
+    m_viewStart = o.m_viewStart;
+    m_viewLength = o.m_viewLength;
+    m_recordFrom = o.m_recordFrom;
+    m_message = o.m_message;
+    const size_t n = visibleLanes();
+    m_firstLane = std::min(o.m_firstLane, m_lanes.size() > n ? m_lanes.size() - n : 0);
+    redraw();
+}
+
+void TakeTimeline::drawRuler()
+{
+    const int left = x() + headWidth(), right = x() + w();
+    fl_rectf(x(), y(), w(), kRulerH, fl_rgb_color(30, 31, 34));
+    if(m_duration <= 0.0){
+        return;
+    }
+    constexpr double kSteps[] = {0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200};
+    const double pxPerSec = (right - 1 - left) / viewLength();
+    double step = kSteps[std::size(kSteps) - 1];
+    for(const double s : kSteps){
+        if(s * pxPerSec >= 64.0){
+            step = s;
+            break;
+        }
+    }
+    fl_font(FL_HELVETICA, 11);
+    fl_push_clip(left, y(), right - left, h());
+    for(double k = std::floor(m_viewStart / step); k * step <= m_viewStart + viewLength(); k += 1.0){
+        const int px = xOf(k * step);
+        fl_color(fl_rgb_color(50, 52, 57));
+        fl_yxline(px, y() + kRulerH - 6, y() + h());
+        fl_color(fl_rgb_color(185, 185, 185));
+        fl_draw(rulerText(k * step, step).c_str(), px + 3, y() + kRulerH - 8);
+    }
+    if(m_recordFrom >= 0.0){
+        const int from = xOf(m_recordFrom);
+        fl_rectf(from, y() + kRulerH - 5, std::max(1, xOf(m_position) - from), 5, fl_rgb_color(225, 40, 40));
+    }
+    fl_pop_clip();
+}
+
+void TakeTimeline::drawLane(size_t i, int top)
+{
+    const auto& ln = m_lanes[i];
+    const int hw = headWidth(), lh = laneHeight(), left = x() + hw;
+    // Parte sinistra: ascolto, nome, volume.
+    fl_rectf(x(), top, hw - 2, lh - 1, kCardColor);
+    fl_rectf(x() + 4, top + 4, kOnW, kOnH, ln.listen ? fl_rgb_color(60, 150, 80) : fl_rgb_color(70, 70, 74));
+    fl_color(FL_WHITE);
+    fl_font(FL_HELVETICA_BOLD, 11);
+    fl_draw(ln.listen ? "ON" : "OFF", x() + 4, top + 4, kOnW, kOnH, FL_ALIGN_CENTER);
+    fl_font(FL_HELVETICA, 12);
+    fl_color(ln.take ? fl_rgb_color(255, 150, 130) : fl_rgb_color(225, 225, 225));
+    fl_draw(ln.name.c_str(), x() + kOnW + 9, top + 4, hw - kOnW - 13, kOnH, FL_ALIGN_LEFT | FL_ALIGN_CLIP, nullptr, 0);
+    const int bw = hw - 58, by = top + 28;
+    const float rel = (std::clamp(ln.gainDb, kTakeMinDb, kTakeMaxDb) - kTakeMinDb) / (kTakeMaxDb - kTakeMinDb);
+    fl_rectf(x() + 4, by, bw, 4, fl_rgb_color(70, 70, 74));
+    fl_rectf(x() + 4, by, static_cast<int>(rel * bw), 4, kAccentColor);
+    char db[16];
+    std::snprintf(db, sizeof db, "%+.0f dB", ln.gainDb);
+    fl_color(fl_rgb_color(185, 185, 185));
+    fl_font(FL_HELVETICA, 11);
+    fl_draw(db, x() + bw + 6, by + 6);
+
+    // Forma d'onda.
+    const int right = x() + w();
+    const int mid = top + lh / 2;
+    fl_push_clip(left, top, right - left, lh);
+    fl_color(fl_rgb_color(50, 52, 57));
+    fl_xyline(left, top + lh - 1, right);
+    const int from = std::max(left, xOf(ln.start)), to = std::min(right, xOf(ln.start + ln.length));
+    if(ln.length > 0.0 && from < to){
+        const int head = std::clamp(xOf(m_position), from, to);
+        const Fl_Color done = !ln.listen ? fl_rgb_color(80, 82, 88) : ln.take ? fl_rgb_color(235, 90, 75)
+                                                                              : fl_rgb_color(240, 140, 40);
+        const Fl_Color todo = !ln.listen ? fl_rgb_color(80, 82, 88) : ln.take ? fl_rgb_color(190, 120, 115)
+                                                                              : fl_rgb_color(120, 150, 170);
+        fl_color(done);
+        fl_xyline(from, mid, head);
+        const double secPerPx = viewLength() / std::max(1, right - 1 - left);
+        const auto n = static_cast<double>(ln.peaks.size());
+        for(int px = from; px < to; ++px){
+            if(px == head){
+                fl_color(todo);
+                fl_xyline(head, mid, to);
+            }
+            if(ln.peaks.empty()){
+                px = px < head ? head - 1 : to;  // solo la linea centrale, finché si calcola
+                continue;
+            }
+            const double t = (m_viewStart + (px - left) * secPerPx - ln.start) / ln.length;
+            const auto a = static_cast<size_t>(std::clamp(t * n, 0.0, n - 1.0));
+            const auto b = std::max(a + 1, static_cast<size_t>(std::clamp((t + secPerPx / ln.length) * n, 0.0, n)));
+            float pk = 0.0f;
+            for(size_t k = a; k < b; ++k){
+                pk = std::max(pk, ln.peaks[k]);
+            }
+            const int hh = static_cast<int>(pk * static_cast<float>(lh / 2 - 3));
+            fl_yxline(px, mid - hh, mid + hh);
+        }
+    }
+    fl_pop_clip();
+}
+
+void TakeTimeline::draw()
+{
+    draw_box();
+    fl_push_clip(x(), y(), w(), h());
+    drawRuler();
+    if(m_lanes.empty()){
+        fl_color(fl_rgb_color(170, 170, 170));
+        fl_font(FL_HELVETICA, 14);
+        fl_draw(m_message.c_str(), x() + 10, y() + kRulerH, w() - 20, h() - kRulerH, FL_ALIGN_CENTER | FL_ALIGN_WRAP, nullptr, 0);
+        fl_pop_clip();
+        return;
+    }
+    const int lh = laneHeight();
+    const size_t shown = visibleLanes();
+    for(size_t i = m_firstLane; i < m_lanes.size() && i <= m_firstLane + shown; ++i){
+        drawLane(i, y() + kRulerH + static_cast<int>(i - m_firstLane) * lh);
+    }
+    if(m_lanes.size() > shown){
+        // Barra che indica quali tracce si vedono (si scorre con la rotella).
+        const double span = h() - kRulerH, n = static_cast<double>(m_lanes.size());
+        fl_rectf(x() + w() - 5, y() + kRulerH + static_cast<int>(span * static_cast<double>(m_firstLane) / n), 4,
+                 std::max(8, static_cast<int>(span * static_cast<double>(shown) / n)), fl_rgb_color(130, 130, 136));
+    }
+    const int px = xOf(m_dragSec >= 0.0 ? m_dragSec : m_position);
+    if(px >= x() + headWidth() && px < x() + w()){
+        fl_color(m_recordFrom >= 0.0 ? fl_rgb_color(255, 70, 70) : FL_WHITE);
+        fl_line_style(FL_SOLID, 2);
+        fl_yxline(px, y(), y() + h());
+        fl_line_style(0);
+    }
+    fl_pop_clip();
+}
+
+void TakeTimeline::dragGain()
+{
+    const int bw = headWidth() - 58;
+    const float t = std::clamp(static_cast<float>(Fl::event_x() - x() - 4) / static_cast<float>(std::max(1, bw)), 0.0f, 1.0f);
+    m_lanes[m_dragLane].gainDb = std::round(kTakeMinDb + t * (kTakeMaxDb - kTakeMinDb));
+    redraw();
+}
+
+int TakeTimeline::handle(int event)
+{
+    switch(event){
+        case FL_ENTER:
+        case FL_LEAVE:
+            return 1;
+        case FL_PUSH:
+        {
+            m_drag = Drag::None;
+            if(m_lanes.empty() || Fl::event_button() != FL_LEFT_MOUSE){
+                return 1;
+            }
+            const int ly = Fl::event_y() - y() - kRulerH;
+            if(Fl::event_x() >= x() + headWidth()){
+                if(m_recordFrom < 0.0){
+                    m_drag = Drag::Seek;
+                    m_dragSec = secAt(Fl::event_x());
+                    redraw();
+                }
+                return 1;
+            }
+            const size_t lane = m_firstLane + static_cast<size_t>(std::max(0, ly) / laneHeight());
+            if(ly < 0 || lane >= m_lanes.size()){
+                return 1;
+            }
+            const int inLane = ly % laneHeight();
+            if(inLane < 4 + kOnH + 2){
+                if(Fl::event_x() < x() + 4 + kOnW + 2){
+                    m_lanes[lane].listen = !m_lanes[lane].listen;
+                    redraw();
+                    if(m_onListen){
+                        m_onListen(lane, m_lanes[lane].listen);
+                    }
+                }
+                return 1;
+            }
+            m_dragLane = lane;
+            if(Fl::event_clicks()){
+                Fl::event_clicks(0);
+                m_lanes[lane].gainDb = 0.0f;
+                redraw();
+                if(m_onGain){
+                    m_onGain(lane, 0.0f, true);
+                }
+                return 1;
+            }
+            m_drag = Drag::Gain;
+            dragGain();
+            if(m_onGain){
+                m_onGain(lane, m_lanes[lane].gainDb, false);
+            }
+            return 1;
+        }
+        case FL_DRAG:
+            if(m_drag == Drag::Seek){
+                m_dragSec = secAt(Fl::event_x());
+                redraw();
+            }
+            else if(m_drag == Drag::Gain){
+                dragGain();
+                if(m_onGain){
+                    m_onGain(m_dragLane, m_lanes[m_dragLane].gainDb, false);
+                }
+            }
+            return 1;
+        case FL_RELEASE:
+        {
+            const Drag was = m_drag;
+            const double sec = m_dragSec;
+            m_drag = Drag::None;
+            m_dragSec = -1.0;
+            redraw();
+            if(was == Drag::Seek && m_onSeek){
+                m_onSeek(sec);
+            }
+            else if(was == Drag::Gain && m_onGain){
+                m_onGain(m_dragLane, m_lanes[m_dragLane].gainDb, true);
+            }
+            return 1;
+        }
+        case FL_MOUSEWHEEL:
+        {
+            if(m_lanes.empty()){
+                return 0;
+            }
+            const int dy = Fl::event_dy(), dx = Fl::event_dx();
+            if(Fl::event_state(FL_CTRL)){
+                const double at = secAt(Fl::event_x());
+                const double rel = (at - m_viewStart) / viewLength();
+                const double len = viewLength() * (dy > 0 ? 1.4 : 1.0 / 1.4);
+                setView(at - rel * len, len);
+            }
+            else if(Fl::event_state(FL_SHIFT) || dx != 0){
+                setView(m_viewStart + (dx != 0 ? dx : dy) * viewLength() * 0.1, viewLength());
+            }
+            else{
+                const size_t n = visibleLanes();
+                const auto last = static_cast<long long>(m_lanes.size() > n ? m_lanes.size() - n : 0);
+                m_firstLane = static_cast<size_t>(std::clamp<long long>(static_cast<long long>(m_firstLane) + (dy > 0 ? 1 : -1), 0, last));
+                redraw();
+            }
+            return 1;
+        }
+        default:
+            return Fl_Widget::handle(event);
+    }
+}
+
+ArmBar::ArmBar(int x, int y, int w, int h)
+    : Fl_Widget(x, y, w, h)
+{
+    box(FL_FLAT_BOX);
+    color(fl_rgb_color(18, 19, 21));
+}
+
+void ArmBar::grid(int& cols, int& rows) const
+{
+    const int n = std::max(1, static_cast<int>(m_names.size()));
+    cols = std::clamp(w() / 62, 1, n);
+    rows = (n + cols - 1) / cols;
+    while(h() / rows < 14 && cols < n){
+        ++cols;  // molti ingressi in poco spazio: caselle più strette invece che più basse
+        rows = (n + cols - 1) / cols;
+    }
+}
+
+void ArmBar::setInputs(const std::vector<std::string>& names, const std::vector<bool>& armed)
+{
+    if(names == m_names && armed == m_armed){
+        return;
+    }
+    m_names = names;
+    m_armed = armed;
+    m_armed.resize(m_names.size(), false);
+    redraw();
+}
+
+void ArmBar::draw()
+{
+    draw_box();
+    if(m_names.empty()){
+        return;
+    }
+    int cols = 1, rows = 1;
+    grid(cols, rows);
+    const int cw = w() / cols, ch = std::max(1, h() / rows);
+    fl_push_clip(x(), y(), w(), h());
+    fl_font(FL_HELVETICA_BOLD, ch < 18 ? 10 : 12);
+    for(size_t i = 0; i < m_names.size(); ++i){
+        const int cx = x() + static_cast<int>(i) % cols * cw, cy = y() + static_cast<int>(i) / cols * ch;
+        fl_rectf(cx + 1, cy + 1, cw - 2, ch - 2, m_armed[i] ? fl_rgb_color(205, 40, 40) : fl_rgb_color(56, 57, 62));
+        fl_color(active_r() ? FL_WHITE : fl_rgb_color(140, 140, 140));
+        fl_draw(m_names[i].c_str(), cx + 3, cy + 1, cw - 6, ch - 2, FL_ALIGN_CENTER | FL_ALIGN_CLIP, nullptr, 0);
+    }
+    fl_pop_clip();
+}
+
+int ArmBar::handle(int event)
+{
+    switch(event){
+        case FL_ENTER:
+        case FL_LEAVE:
+            return 1;
+        case FL_PUSH:
+        {
+            int cols = 1, rows = 1;
+            grid(cols, rows);
+            const int c = (Fl::event_x() - x()) / std::max(1, w() / cols);
+            const int r = (Fl::event_y() - y()) / std::max(1, h() / rows);
+            const auto i = static_cast<size_t>(std::max(0, r * cols + c));
+            if(c >= 0 && c < cols && r >= 0 && i < m_names.size()){
+                m_armed[i] = !m_armed[i];
+                redraw();
+                if(m_onToggle){
+                    m_onToggle(i, m_armed[i]);
+                }
+            }
+            return 1;
+        }
         default:
             return Fl_Widget::handle(event);
     }

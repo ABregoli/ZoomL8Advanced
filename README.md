@@ -5,7 +5,7 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Versione 1.3.3** – Fasi 1-10 del piano completate e provate in DEMO su
+> **Versione 1.5.0** – Fasi 1-10 del piano completate e provate in DEMO su
 > Linux; Fase 11 (test sul sistema reale) svolta in parte. Schermate:
 > **MIXER** (Master, MONITOR 1-4, matrice, EQ di uscita, ritorno CH7/CH8),
 > **STAGE** (mappa del palco), **SPECTRUM**, **EQUALIZER** (20 bande,
@@ -13,7 +13,8 @@ anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalett
 > **BACKING TRACK** (basi e click), **SPARTITO** (con direttore),
 > **RECORDING**, **SCHEDA SD**, **SONG PROFILES**, **SCENES**, **SETLIST**,
 > **LIVE**, **REMOTE** (telefono), **SCHERMO 2** (secondo monitor con grafica
-> GPU) e **SETTINGS**.
+> GPU) e **SETTINGS**. Dalla 1.4.0 sono raccolte in 7 gruppi nella barra in alto
+> (le immagini qui sotto mostrano ancora l'aspetto precedente).
 >
 > - Procedure d'uso passo per passo: [docs/MANUALE_PROCEDURE.md](docs/MANUALE_PROCEDURE.md)
 > - Altri mixer Zoom (L6, L6max, L-12, L12next, L-20) e interfacce: [docs/MODELLI_SUPPORTATI.md](docs/MODELLI_SUPPORTATI.md)
@@ -447,6 +448,21 @@ sessione è una cartella `Recordings/Nome/` con `Audio/`, `Preset/`,
 `Configurazione/` e `InfoSessione.json`. La schermata mostra MB al minuto,
 spazio libero e autonomia stimata; se il disco non tiene il passo i campioni
 persi vengono contati e mostrati (le tracce restano allineate).
+
+**Riascolto:** fermata la registrazione, le tracce compaiono nella linea del
+tempo e si ascoltano da qualsiasi punto, sulle uscite scelte in **Ascolto su**
+(sullo L-8 USB 1-2 rientra in CH7). Di partenza si sentono gli strumenti e non
+i mix; ON/OFF e volume di ogni traccia sono a sinistra della corsia. La
+registrazione sta in `Recordings/Da salvare/` finché non si preme **SALVA**
+(spostata in `Recordings/Nome/`) o **SCARTA** (eliminata).
+
+**Sovraincisione:** con **OVERDUB** acceso e almeno un ingresso in rosso, REC
+riproduce la registrazione dal punto della testina e registra gli ingressi
+scelti su tracce nuove. Il file nuovo comincia dal punto di partenza, scritto in
+`InfoSessione.json` (`offsetFrames`, in campioni): per usarlo in un altro
+programma va messo in quella posizione. A differenza del punch-in dello L-8 le
+tracce esistenti non vengono mai sovrascritte. Procedura:
+[manuale, punto 20](docs/MANUALE_PROCEDURE.md#20-riascoltare-e-suonare-sopra-una-registrazione-overdub).
 
 **Backup continuo:** ogni 2 secondi le intestazioni dei WAV vengono
 aggiornate e i dati passati al sistema operativo, quindi i file restano

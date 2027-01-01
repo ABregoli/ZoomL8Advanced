@@ -54,6 +54,30 @@ void attachTerminal()
     std::cout.clear();
     std::cerr.clear();
 }
+
+/**
+ * @brief Chiede a Windows la barra del titolo scura, come il resto della finestra.
+ *
+ * Funzione cercata in dwmapi.dll mentre il programma gira: nessuna libreria in più da collegare, e
+ * sui Windows che non la conoscono la barra resta chiara.
+ * @param win Finestra già visibile.
+ */
+void useDarkTitleBar(const Fl_Window* win)
+{
+    const HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(dwm == nullptr){
+        return;
+    }
+    using SetAttribute = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    const auto setAttribute =
+        reinterpret_cast<SetAttribute>(reinterpret_cast<void*>(GetProcAddress(dwm, "DwmSetWindowAttribute")));
+    if(setAttribute != nullptr){
+        constexpr DWORD kUseImmersiveDarkMode = 20;
+        const BOOL dark = TRUE;
+        setAttribute(fl_win32_xid(win), kUseImmersiveDarkMode, &dark, sizeof dark);
+    }
+    FreeLibrary(dwm);
+}
 }  // namespace
 #endif
 
@@ -257,6 +281,9 @@ int main(int argc, char** argv)
     }
     // FLTK interpreta le sue opzioni standard (es. -display, -geometry).
     win->show(static_cast<int>(fltkArgs.size()), fltkArgs.data());
+#ifdef _WIN32
+    useDarkTitleBar(win);
+#endif
     // Dimensione di partenza pari allo schermo: finestra ingrandita (con barra
     // del titolo, pulsanti riduci/ripristina/chiudi e bordi ridimensionabili).
     if(startMaximized){

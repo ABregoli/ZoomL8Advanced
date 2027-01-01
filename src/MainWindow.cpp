@@ -54,10 +54,10 @@
 #include <FL/Fl_Native_File_Chooser.H>
 #include <FL/Fl_Scroll.H>
 #include <FL/Fl_Scrollbar.H>
-#include <FL/Fl_Tabs.H>
 #include <FL/Fl_Value_Input.H>
 #include <FL/Fl_Return_Button.H>
 #include <FL/Fl_Window.H>
+#include <FL/Fl_Wizard.H>
 #include <FL/fl_draw.H>
 #include <FL/fl_ask.H>
 
@@ -82,7 +82,7 @@ namespace {
 
 constexpr int kHeaderH = 48;
 constexpr int kStatusH = 26;
-constexpr int kTabH = 34;
+constexpr int kPageBarH = 34;
 
 /**
  * @brief Nome, fase e descrizione di una schermata.
@@ -114,6 +114,49 @@ constexpr ScreenInfo kScreens[] = {
     {"SETTINGS", 2, "Dispositivi audio, frequenza di campionamento, buffer."},
 };
 static_assert(std::size(kScreens) == static_cast<size_t>(Screen::Count));
+
+/**
+ * @brief Gruppo di schermate nella barra in alto.
+ */
+typedef struct ScreenGroup
+{
+    const char* name;
+    size_t count;  // schermate usate in pages
+    std::array<Screen, 3> pages;
+} ScreenGroup;
+
+// Navigazione della finestra: interfaccia costruita solo via codice (nessun .fl), perché voci e
+// misure dipendono da questa tabella. Per spostare una schermata basta cambiarla di gruppo qui.
+constexpr ScreenGroup kGroups[] = {
+    {"Mixer", 2, {Screen::Mixer, Screen::Stage}},
+    {"Suono", 3, {Screen::Spectrum, Screen::Equalizer, Screen::Effects}},
+    {"Basi e registrazione", 3, {Screen::BackingTrack, Screen::Recording, Screen::SdCard}},
+    {"Musica", 2, {Screen::Score, Screen::Tuner}},
+    {"Brani", 3, {Screen::SongProfiles, Screen::Scenes, Screen::Setlist}},
+    {"Live", 1, {Screen::Live}},
+    {"Sistema", 3, {Screen::Remote, Screen::SecondScreen, Screen::Settings}},
+};
+
+/**
+ * @brief Controlla che ogni schermata stia in un gruppo, una volta sola.
+ * @return true se la tabella dei gruppi è completa.
+ */
+constexpr bool everyScreenInOneGroup()
+{
+    for(size_t s = 0; s < static_cast<size_t>(Screen::Count); ++s){
+        int found = 0;
+        for(const auto& g : kGroups){
+            for(size_t i = 0; i < g.count; ++i){
+                found += static_cast<size_t>(g.pages[i]) == s ? 1 : 0;
+            }
+        }
+        if(found != 1){
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(everyScreenInOneGroup());
 
 constexpr double kTimerSec = 1.0 / 30.0;
 constexpr unsigned kRates[] = {44100, 48000, 88200, 96000};
@@ -339,7 +382,7 @@ int restoreState(const WidgetState& st, Fl_Widget* to, const std::vector<const F
     adoptAs<SourceBadge>(st.widget, to) || adoptAs<QrView>(st.widget, to) || adoptAs<StageMap>(st.widget, to) ||
         adoptAs<LevelMeterBank>(st.widget, to) || adoptAs<EqGraph>(st.widget, to) ||
         adoptAs<SpectrumView>(st.widget, to) || adoptAs<WaveformView>(st.widget, to) || adoptAs<LitButton>(st.widget, to) ||
-        adoptAs<TunerView>(st.widget, to);
+        adoptAs<TunerView>(st.widget, to) || adoptAs<TakeTimeline>(st.widget, to) || adoptAs<ArmBar>(st.widget, to);
 
     using K = WidgetState::Kind;
     switch(st.kind){
@@ -470,23 +513,37 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
     const int W = w();
     const int H = h();
 
-    auto* header = new Fl_Box(0, 0, W, kHeaderH, "ZOOM  L-8  ADVANCED");
-    header->box(FL_FLAT_BOX);
-    header->color(fl_rgb_color(20, 20, 22));
-    header->labelcolor(fl_rgb_color(235, 235, 235));
-    header->labelfont(FL_HELVETICA_BOLD);
-    header->labelsize(22);
-    header->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    m_groupBar = new NavBar(0, 0, W, kHeaderH, 15, "ZOOM L-8 ADVANCED");
+    m_groupBar->labelsize(16);
+    m_groupBar->labelcolor(kAccentColor);
+    m_groupBar->tooltip("Gruppi di schermate (Ctrl+1 ... Ctrl+7)");
+    m_groupBar->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->showGroup(static_cast<size_t>(self->m_groupBar->value()));
+    },
+                         this);
+    std::vector<std::string> groupNames;
+    for(const auto& g : kGroups){
+        groupNames.emplace_back(g.name);
+        m_groupPage.push_back(g.pages[0]);
+    }
+    m_groupBar->setItems(groupNames, 0);
+    m_pageBar = new NavBar(0, kHeaderH, W, kPageBarH, 13);
+    m_pageBar->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->showScreen(kGroups[self->m_group].pages[static_cast<size_t>(self->m_pageBar->value())]);
+    },
+                        this);
 
-    m_tabs = new Fl_Tabs(0, kHeaderH, W, H - kHeaderH - kStatusH);
-    m_tabs->selection_color(fl_rgb_color(230, 120, 30));  // tab attivo: arancio L-8
-    m_tabs->end();
-    buildScreens(W, H - kHeaderH - kTabH - kStatusH);
+    m_pages = new Fl_Wizard(0, kHeaderH + kPageBarH, W, H - kHeaderH - kPageBarH - kStatusH);
+    m_pages->box(FL_FLAT_BOX);
+    m_pages->end();
+    buildScreens(W, H - kHeaderH - kPageBarH - kStatusH);
     begin();
 
     m_status = new Fl_Box(0, H - kStatusH, W, kStatusH);
     m_status->box(FL_FLAT_BOX);
-    m_status->color(fl_rgb_color(20, 20, 22));
+    m_status->color(kNavColor);
     m_status->labelsize(13);
     m_status->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
     if(!m_statusText.empty()){
@@ -494,7 +551,7 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
     }
 
     end();
-    resizable(m_tabs);
+    resizable(m_pages);
     size_range(1024, 600);
     m_normalGeom = {x(), y(), W, H, false};
 
@@ -514,8 +571,14 @@ MainWindow::MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engin
     // Pulsante X della finestra (e Alt+F4): chiusura con conferma. La riduzione a
     // icona resta quella del sistema operativo e non ferma audio né registrazione.
     callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->requestClose(); }, this);
-    // Recupero delle registrazioni interrotte, a finestra già visibile.
-    Fl::add_timeout(0.8, [](void* d) { static_cast<MainWindow*>(d)->recoverInterruptedSessions(); }, this);
+    // Recupero delle registrazioni interrotte, a finestra già visibile; poi si
+    // riapre nel riascolto l'eventuale registrazione ancora da salvare.
+    Fl::add_timeout(0.8, [](void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->recoverInterruptedSessions();
+        self->reopenPendingTake();
+    },
+                    this);
     // La costruzione delle schermate può riscrivere user.json con gli stessi
     // valori (formato normalizzato): non conta come modifica dell'utente.
     commitUserSettings(m_paths.root / "config");
@@ -558,15 +621,15 @@ MainWindow::~MainWindow()
     }
     setShutdownStage("finestra: chiusura della registrazione");
     if(m_recording){
-        // Chiusura dell'app: i file e InfoSessione.json vengono completati.
+        // Chiusura dell'app: i file e InfoSessione.json vengono completati. Una
+        // registrazione nuova resta in "Da salvare" e si riapre al prossimo avvio.
         m_recording = false;
-        const auto st = m_engine.recorder().stop();
-        m_recInfo.stopped = localTimeIso();
-        m_recInfo.frames = st.frames;
-        m_recInfo.droppedFrames = st.droppedFrames;
+        completeRecordingInfo(m_engine.recorder().stop());
         std::string err;
         writeSessionInfo(m_recSessionDir, m_recInfo, err);
     }
+    stopTakeWaves();
+    m_engine.takes().unload();
 }
 
 // ---------------------------------------------------------------------------
@@ -580,7 +643,7 @@ void MainWindow::buildScreens(int W, int ch)
 {
     Fl_Group::current(nullptr);
     m_sizeLabels.clear();
-    const int cy = kHeaderH + kTabH;
+    const int cy = kHeaderH + kPageBarH;
     for(size_t i = 0; i < m_screens.size(); ++i){
         const auto sc = static_cast<Screen>(i);
         Fl_Group* g = sc == Screen::Settings       ? buildSettings(0, cy, W, ch)
@@ -605,37 +668,15 @@ void MainWindow::buildScreens(int W, int ch)
         // bordo: resta com'è finché la schermata non viene ricostruita.
         g->resizable(nullptr);
         if(m_rebuilding){
-            g->hide();  // la scheda attiva la mostra m_tabs->value()
+            g->hide();  // la scheda attiva la mostra m_pages->value()
         }
         m_screens[i] = g;
-        m_tabs->add(g);
+        m_pages->add(g);
         Fl_Group::current(nullptr);
     }
-    // Schede: la loro altezza resta fissa quando la finestra cambia misura.
-    m_tabs->resizable(m_screens[0]);
+    m_pages->resizable(m_screens[0]);
     m_builtW = W;
     m_builtH = ch;
-    fitTabLabels();
-}
-
-void MainWindow::fitTabLabels()
-{
-    // Testo delle schede più piccolo se non ci stanno tutte in larghezza.
-    int size = 14;
-    for(; size > 10; --size){
-        fl_font(FL_HELVETICA_BOLD, size);
-        int total = 0;
-        for(auto* g : m_screens){
-            total += static_cast<int>(fl_width(g->label())) + 2 * Fl::box_dw(FL_UP_BOX) + 10;
-        }
-        if(total <= m_tabs->w() - 4){
-            break;
-        }
-    }
-    for(auto* g : m_screens){
-        g->labelsize(size);
-    }
-    m_tabs->redraw();
 }
 
 void MainWindow::resize(int X, int Y, int W, int H)
@@ -661,7 +702,7 @@ void MainWindow::relayoutCb(void* self)
 
 void MainWindow::relayout()
 {
-    const int W = w(), ch = h() - kHeaderH - kTabH - kStatusH;
+    const int W = w(), ch = h() - kHeaderH - kPageBarH - kStatusH;
     if(W == m_builtW && ch == m_builtH){
         return;
     }
@@ -676,7 +717,7 @@ void MainWindow::relayout()
     const auto old = m_screens;
     size_t current = 0;
     for(size_t i = 0; i < old.size(); ++i){
-        if(m_tabs->value() == old[i]){
+        if(m_pages->value() == old[i]){
             current = i;
         }
     }
@@ -685,14 +726,13 @@ void MainWindow::relayout()
         saved.push_back(captureState(g));
     }
     for(auto* g : old){
-        m_tabs->remove(g);
+        m_pages->remove(g);
     }
     // Contesti delle callback creati dai costruttori delle schermate (i vecchi
     // widget non ricevono più eventi: vengono eliminati qui sotto).
     m_eqCtx.clear();
     m_btCtx.clear();
     buildScreens(W, ch);
-    const int tabSize = m_screens[0]->labelsize();
     // Primo passaggio: controlli fissi (servono ai contenuti ricostruiti sotto).
     for(size_t i = 0; i < old.size(); ++i){
         restoreState(saved[i], m_screens[i], m_sizeLabels, true);
@@ -709,13 +749,10 @@ void MainWindow::relayout()
         missing += restoreState(saved[i], m_screens[i], m_sizeLabels, true);
     }
     reselectSdFiles();  // la selezione multipla non fa parte dello stato copiato
-    for(auto* g : m_screens){
-        g->labelsize(tabSize);
-    }
     for(auto* g : old){
         delete g;
     }
-    m_tabs->value(m_screens[current]);
+    m_pages->value(m_screens[current]);
     if(missing){
         std::fprintf(stderr, "Ridimensionamento: %d widget senza stato precedente\n", missing);
     }
@@ -1032,8 +1069,8 @@ Fl_Group* MainWindow::buildMixer(int x, int y, int w, int h)
     // Master a destra.
     const int mx = x + w - kMasterW, mw = kMasterW - 10;
     auto* panel = new Fl_Group(mx, py, mw, ph - 6);
-    panel->box(FL_FLAT_BOX);
-    panel->color(fl_rgb_color(30, 30, 33));
+    panel->box(FL_RFLAT_BOX);
+    panel->color(kCardColor);
     auto* title = new Fl_Box(mx, py + 6, mw, 26, "MASTER");
     title->labelfont(FL_HELVETICA_BOLD);
     title->labelsize(16);
@@ -1179,9 +1216,9 @@ void MainWindow::rebuildMixerStrips()
         StripUi ui;
         const int sx = x0 + i * sw, inner = sw - 6;
         auto* bg = new Fl_Box(sx, y0, inner, h0);
-        bg->box(FL_FLAT_BOX);
+        bg->box(FL_RFLAT_BOX);
         // Canali virtuali (basi, click): sfondo azzurrato.
-        bg->color(virt ? fl_rgb_color(26, 34, 44) : fl_rgb_color(30, 30, 33));
+        bg->color(virt ? fl_rgb_color(36, 47, 60) : kCardColor);
 
         ui.name = new Fl_Input(sx + 4, y0 + 6, inner - 8, 26);
         ui.name->value(ch.name.c_str());
@@ -1206,6 +1243,7 @@ void MainWindow::rebuildMixerStrips()
 
         ui.pan = new PanKnob(sx + inner / 2 - 26, y0 + 64, 52, 52);
         ui.pan->value(ch.pan);
+        ui.pan->color(bg->color());
         ui.pan->tooltip("PAN (doppio clic = centro)");
         ui.pan->callback([](Fl_Widget* w, void* d) {
             auto* c = static_cast<StripCtx*>(d);
@@ -1235,6 +1273,7 @@ void MainWindow::rebuildMixerStrips()
         const int meterW = std::max(14, inner / 7);
         ui.fader = new L8Fader(sx + 2, fy, inner - meterW - 4, fh);
         ui.fader->setDb(ch.faderDb);
+        ui.fader->color(bg->color());
         ui.fader->tooltip("Doppio clic = 0 dB, Shift = movimento fine");
         ui.fader->callback([](Fl_Widget* w, void* d) {
             auto* c = static_cast<StripCtx*>(d);
@@ -1447,6 +1486,8 @@ void MainWindow::startEngine()
     if(m_recording){
         stopRecording("Motore audio riavviato.");
     }
+    m_engine.takes().pause();
+    m_measuredLatMs = -1.0;  // dipende da dispositivo, frequenza e buffer
     if(!m_apiNames.empty()){
         readSettingsControls();
     }
@@ -1519,6 +1560,7 @@ void MainWindow::syncChannelLists()
         m_recMeterIn = nIn;
         m_recMeters->setChannels(recNames);
     }
+    refreshTakeOutputs();
     // Le scelte precedenti restano (limitate ai canali del nuovo dispositivo).
     fillChoice(m_toneOut, out, m_toneOut->value());
     fillChoice(m_latOut, out, m_latOut->value());
@@ -1626,18 +1668,18 @@ void MainWindow::onTimer()
             m_recMeters->update(m_recMeterIn + side, m.peak, m.rms, m.clip, dt);
         }
     }
-    if(m_tabs->value() == m_screens[static_cast<size_t>(Screen::Settings)]){
+    if(m_pages->value() == m_screens[static_cast<size_t>(Screen::Settings)]){
         m_inMeters->redraw();
         m_outMeters->redraw();
     }
-    const bool mixerTab = m_tabs->value() == m_screens[static_cast<size_t>(Screen::Mixer)];
+    const bool mixerTab = m_pages->value() == m_screens[static_cast<size_t>(Screen::Mixer)];
     if(mixerTab && m_masterPane->visible()){
         for(auto& st : m_strips){
             st.meter->redraw();
         }
         m_masterMeter->redraw();
     }
-    if(m_tabs->value() == m_screens[static_cast<size_t>(Screen::Spectrum)]){
+    if(m_pages->value() == m_screens[static_cast<size_t>(Screen::Spectrum)]){
         updateSpectrum();
     }
     updateScore();
@@ -1680,10 +1722,10 @@ void MainWindow::onTimer()
     updateRemote();
     updateDevicePopup();
     updateSecondScreen();
-    if(m_tabs->value() == m_screens[static_cast<size_t>(Screen::Live)]){
+    if(m_pages->value() == m_screens[static_cast<size_t>(Screen::Live)]){
         updateLiveScreen();
     }
-    if(m_tabs->value() == m_screens[static_cast<size_t>(Screen::Equalizer)]){
+    if(m_pages->value() == m_screens[static_cast<size_t>(Screen::Equalizer)]){
         m_eqGraph->setBadge(m_engine.isActive() ? "" : "MOTORE FERMO");
         if(m_engine.analyzer().read(kMonitorSourceBase + m_eqSel, m_specFrame)){
             m_eqGraph->setFrame(m_specFrame);
@@ -1699,6 +1741,7 @@ void MainWindow::onTimer()
             std::snprintf(buf, sizeof buf, "Latenza: %.2f ms (%u campioni)", ms, frames);
             m_latText = buf;
             m_latResult->label(m_latText.c_str());
+            m_measuredLatMs = ms;  // usata dalla sovraincisione
             break;
         }
         case AudioEngine::LatencyState::TimedOut:
@@ -1890,8 +1933,8 @@ void MainWindow::rebuildSpectrumPanels()
         void* ud = ctx.get();
         m_specCtx.push_back(std::move(ctx));
         auto* bg = new Fl_Box(px, py, pw - 6, ph - 6);
-        bg->box(FL_FLAT_BOX);
-        bg->color(fl_rgb_color(30, 30, 33));
+        bg->box(FL_RFLAT_BOX);
+        bg->color(kCardColor);
 
         SpecUi ui;
         const int bw = 46, bh = 22, btnY = py + 3;
@@ -2017,8 +2060,8 @@ void MainWindow::buildMonitorPane(int x, int y, int w, int h)
     // Pannello del bus a destra.
     const int px = x + w - kBusPanelW, pw = kBusPanelW - 10;
     auto* panel = new Fl_Group(px, y, pw, h - 6);
-    panel->box(FL_FLAT_BOX);
-    panel->color(fl_rgb_color(30, 30, 33));
+    panel->box(FL_RFLAT_BOX);
+    panel->color(kCardColor);
     int yy = y + 6;
     m_monName = new Fl_Input(px + 8, yy, pw - 16, 28);
     m_monName->textfont(FL_HELVETICA_BOLD);
@@ -2319,8 +2362,8 @@ void MainWindow::rebuildMonitorStrips()
             MonStripUi ui;
             const int sx = x0 + i * sw, inner = sw - 6;
             auto* bg = new Fl_Box(sx, y0, inner, h0);
-            bg->box(FL_FLAT_BOX);
-            bg->color(fl_rgb_color(30, 30, 33));
+            bg->box(FL_RFLAT_BOX);
+            bg->color(kCardColor);
             auto* name = new Fl_Box(sx + 4, y0 + 6, inner - 8, 26);
             name->copy_label(m_mixer.strip(g).name.c_str());
             name->box(FL_FLAT_BOX);
@@ -2332,6 +2375,7 @@ void MainWindow::rebuildMonitorStrips()
 
             ui.pan = new PanKnob(sx + inner / 2 - 26, y0 + 38, 52, 52);
             ui.pan->value(sd.pan);
+            ui.pan->color(bg->color());
             ui.pan->tooltip(bus.mono ? "PAN (ignorato: monitor mono)" : "PAN (doppio clic = centro)");
             ui.pan->callback([](Fl_Widget* w, void* d) {
                 auto* c = static_cast<StripCtx*>(d);
@@ -2360,6 +2404,7 @@ void MainWindow::rebuildMonitorStrips()
             const int meterW = std::max(14, inner / 7);
             ui.fader = new L8Fader(sx + 2, fy, inner - meterW - 4, fh);
             ui.fader->setDb(sd.levelDb);
+            ui.fader->color(bg->color());
             ui.fader->tooltip("Mandata verso il monitor (doppio clic = 0 dB)");
             ui.fader->callback([](Fl_Widget* w, void* d) {
                 auto* c = static_cast<StripCtx*>(d);
@@ -2937,7 +2982,7 @@ void MainWindow::updateAntiLarsen()
             m_eqSelBtn[b]->redraw();
         }
     }
-    if(m_tabs->value() == m_screens[static_cast<size_t>(Screen::Equalizer)]){
+    if(m_pages->value() == m_screens[static_cast<size_t>(Screen::Equalizer)]){
         refreshSuspectButtons();
     }
 }
@@ -3015,7 +3060,32 @@ void MainWindow::refreshSuspectButtons()
 
 void MainWindow::showScreen(Screen s)
 {
-    m_tabs->value(m_screens[static_cast<size_t>(s)]);
+    m_pages->value(m_screens[static_cast<size_t>(s)]);
+    for(size_t g = 0; g < std::size(kGroups); ++g){
+        const auto& group = kGroups[g];
+        std::vector<std::string> names;
+        int current = -1;
+        for(size_t i = 0; i < group.count; ++i){
+            names.emplace_back(screenName(group.pages[i]));
+            if(group.pages[i] == s){
+                current = static_cast<int>(i);
+            }
+        }
+        if(current >= 0){
+            m_group = g;
+            m_groupPage[g] = s;
+            m_groupBar->value(static_cast<int>(g));
+            m_pageBar->setItems(names, current);
+            return;
+        }
+    }
+}
+
+void MainWindow::showGroup(size_t group)
+{
+    if(group < m_groupPage.size()){
+        showScreen(m_groupPage[group]);
+    }
 }
 
 void MainWindow::setStatus(const std::string& text)
@@ -3256,8 +3326,8 @@ Fl_Group* MainWindow::buildEffects(int x, int y, int w, int h)
     };
     auto panelBox = [&](int px, int py) {
         auto* bg = new Fl_Box(px, py, pw, ph);
-        bg->box(FL_FLAT_BOX);
-        bg->color(fl_rgb_color(30, 30, 33));
+        bg->box(FL_RFLAT_BOX);
+        bg->color(kCardColor);
     };
     auto hintBox = [&](int px, int py, const char* text) {
         auto* hb = new Fl_Box(px + 6, py + ph - 38, pw - 12, 34, text);
@@ -3277,7 +3347,7 @@ Fl_Group* MainWindow::buildEffects(int x, int y, int w, int h)
             const auto& s = ks[static_cast<size_t>(i)];
             auto* k = new FxKnob(kx0 + i * kw, ky, kw, kh, s.name, s.lo, s.hi, s.def, s.fmt, s.scale, s.log);
             k->ringColor(ring);
-            k->color(fl_rgb_color(30, 30, 33));
+            k->color(kCardColor);
             k->labelsize(kw < 60 ? 10 : 11);
             k->tooltip(s.tip);
             k->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->readFxControls(); }, this);
@@ -3298,11 +3368,11 @@ Fl_Group* MainWindow::buildEffects(int x, int y, int w, int h)
         const int kw = std::min({92, (pw - mw - 16) / 2, (pw - 8) / 5 + 12});
         const int kh = std::clamp(ph - 36 - 44 - 26, 50, kw + 30);
         m_fxInput = new FxKnob(px + 6, py + 36, kw, kh, "Ingresso", -12, 24, 0, "%+.1f dB");
-        m_fxInput->color(fl_rgb_color(30, 30, 33));
+        m_fxInput->color(kCardColor);
         m_fxInput->tooltip("Guadagno all'ingresso della catena (piezo debole: alza qui)");
         m_fxInput->callback(cb, this);
         m_fxOutput = new FxKnob(px + 6 + kw, py + 36, kw, kh, "Uscita", -24, 12, 0, "%+.1f dB");
-        m_fxOutput->color(fl_rgb_color(30, 30, 33));
+        m_fxOutput->color(kCardColor);
         m_fxOutput->tooltip("Volume all'uscita della catena (verso Master e monitor)");
         m_fxOutput->callback(cb, this);
         m_fxMeter = new LevelMeterBank(px + pw - mw - 6, py + 36, mw, ph - 36 - 44);
@@ -3653,7 +3723,7 @@ void MainWindow::updateEffects()
     if(!m_fxMeter){
         return;
     }
-    const bool visible = m_tabs->value() == m_screens[static_cast<size_t>(Screen::Effects)];
+    const bool visible = m_pages->value() == m_screens[static_cast<size_t>(Screen::Effects)];
     if(!visible){
         return;
     }
@@ -3785,10 +3855,24 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h)
             static_cast<LitButton*>(wd)->value(0);
             return;
         }
+        if(self->m_overdubbing){
+            static_cast<LitButton*>(wd)->value(0);
+            self->setStatus("In sovraincisione non c'è la pausa: premi STOP e riparti dal punto che vuoi");
+            return;
+        }
         self->m_engine.recorder().setPaused(static_cast<LitButton*>(wd)->value() != 0);
     },
                          this);
-    m_recStop->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->stopRecording(); }, this);
+    m_recStop->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if(self->m_recording){
+            self->stopRecording();
+        }
+        else{
+            self->m_engine.takes().pause();
+        }
+    },
+                        this);
     m_recName->value(defaultSessionName().c_str());
     ui->m_newName->callback([](Fl_Widget*, void* d) {
         static_cast<MainWindow*>(d)->m_recName->value(defaultSessionName().c_str());
@@ -3845,9 +3929,11 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h)
     }
 
     const int mx = lx + 640, mw = std::max(200, w - (mx - x) - 30);
+    const int meterH = std::clamp(h / 4, 110, 260);
     sectionTitle(mx, y + 12, mw, "LIVELLI (INGRESSI E MIX MASTER)");
-    m_recMeters = new LevelMeterBank(mx, y + 42, mw, std::max(200, h - 60));
-    g->resizable(m_recMeters);
+    m_recMeters = new LevelMeterBank(mx, y + 42, mw, meterH);
+    buildReview(mx, y + 48 + meterH, mw, h - 54 - meterH);
+    g->resizable(m_rvLine);
     g->end();
     refreshRecordingControls();
     return g;
@@ -3896,6 +3982,10 @@ void MainWindow::startRecording()
     if(m_recording){
         return;
     }
+    if(!m_takeDir.empty() && m_rvOverdub->value()){
+        startOverdub();
+        return;
+    }
     if(!m_engine.isActive()){
         setStatus("Registrazione non avviata: il motore audio è fermo (SETTINGS > Avvia)");
         return;
@@ -3905,18 +3995,27 @@ void MainWindow::startRecording()
         setStatus("Registrazione non avviata: nessuna traccia scelta");
         return;
     }
+    // REC non si ferma a fare domande (dal vivo si passa al brano dopo): la
+    // registrazione in esame viene salvata da sola. Se non riesce resta in "Da salvare".
+    std::string warn;
+    if(!m_takeDir.empty()){
+        std::string e;
+        if(!saveTake(false, e)){
+            warn += " la registrazione precedente resta da salvare (" + e + ").";
+        }
+        closeTake();
+    }
     std::string name = sanitizeSessionName(m_recName->value());
     if(name.empty()){
         name = defaultSessionName();
     }
     std::string err;
     std::filesystem::path dir;
-    if(!createSessionFolders(m_recRoot, name, dir, err)){
+    if(!createSessionFolders(m_recRoot / kPendingFolder, name, dir, err)){
         setStatus("Registrazione non avviata: " + err);
         return;
     }
     // Configurazione e preset correnti salvati con la sessione.
-    std::string warn;
     copyIfExists(m_paths.userConfig, dir / "Configurazione" / "user.json", warn);
     if(m_mixer.size() > 0){
         // Stato in uso del mixer (anche se non ancora salvato).
@@ -3953,6 +4052,8 @@ void MainWindow::startRecording()
     m_recInfo.sampleRate = st.sampleRate;
     m_recInfo.format = fmt;
     m_recInfo.sources = sources;
+    m_recInfo.takes.assign(sources.size(), TrackTake{});
+    chooseListenedTracks(m_recInfo);
     m_recInfo.device = st.api + " | " + st.inputDevice;
     for(const auto& f : m_engine.recorder().files()){
         m_recInfo.files.push_back((std::filesystem::path("Audio") / f.filename()).generic_string());
@@ -3962,6 +4063,7 @@ void MainWindow::startRecording()
     }
     m_recBtn->value(1);
     m_recPause->value(0);
+    m_rvLine->setMessage("Registrazione in corso. Dopo lo STOP qui compaiono le tracce da riascoltare.");
     refreshRecordingControls();
     setStatus("Registrazione in corso: " + std::to_string(sources.size()) + " tracce in " + dir.string() +
               (warn.empty() ? "" : "  | Attenzione:" + warn));
@@ -3973,26 +4075,47 @@ void MainWindow::stopRecording(const char* reason)
         return;
     }
     const auto st = m_engine.recorder().stop();
+    const bool overdub = m_overdubbing;
+    m_engine.takes().pause();
     m_recording = false;
-    m_recInfo.stopped = localTimeIso();
-    m_recInfo.frames = st.frames;
-    m_recInfo.droppedFrames = st.droppedFrames;
+    completeRecordingInfo(st);
+    m_rvLine->setRecordFrom(-1.0);
     std::string err;
     const bool infoOk = writeSessionInfo(m_recSessionDir, m_recInfo, err);
     m_recBtn->value(0);
     m_recPause->value(0);
-    m_recName->value(defaultSessionName().c_str());
-    refreshRecordingControls();
-    std::string msg = st.state == Recorder::State::Error ? "Registrazione interrotta: " + st.error
-                                                         : "Registrazione salvata";
-    msg += " (" + hms(st.sampleRate ? static_cast<double>(st.frames) / st.sampleRate : 0.0) + ", " +
-           std::to_string(st.tracks) + " file) in " + m_recSessionDir.string();
+    const double rate = std::max(1u, st.sampleRate);
+    std::string msg;
+    if(st.state == Recorder::State::Error){
+        msg = (overdub ? "Sovraincisione interrotta: " : "Registrazione interrotta: ") + st.error;
+    }
+    else{
+        msg = overdub ? "Sovraincisione aggiunta" : "Registrazione fermata: riascoltala, poi premi SALVA";
+    }
+    msg += " (" + hms(static_cast<double>(st.frames) / rate) + ", " + std::to_string(st.tracks) + " file) in " +
+           m_recSessionDir.string();
     if(st.droppedFrames){
         msg += "  | ATTENZIONE: " + std::to_string(st.droppedFrames) + " campioni persi (disco troppo lento)";
+        if(overdub){
+            msg += ": la traccia può essere fuori tempo, conviene rifarla";
+        }
     }
     if(!infoOk){
         msg += "  | " + err;
     }
+    // Nel riascolto: dall'inizio, o dal punto in cui è partita la sovraincisione.
+    if(!overdub){
+        m_recName->value(m_recSessionDir.filename().string().c_str());  // il nome con cui verrà salvata
+    }
+    if(overdub && st.frames == 0){
+        // Fermata prima di cominciare: niente file vuoti nella sessione.
+        m_engine.takes().unload();
+        std::string e;
+        removeLastTake(m_recSessionDir, m_recInfo, e);
+        msg = "Sovraincisione annullata: fermata prima dell'inizio";
+    }
+    openTake(m_recSessionDir, overdub ? m_takePending : true, overdub ? static_cast<double>(m_odStart) / rate : 0.0);
+    refreshRecordingControls();
     if(reason){
         msg = std::string(reason) + " " + msg;
     }
@@ -4015,6 +4138,10 @@ void MainWindow::refreshRecordingControls()
             wd->activate();
         }
     }
+    if(!m_recording && m_takePending){
+        m_recFolderBtn->deactivate();  // la registrazione in esame sta nella cartella attuale: prima SALVA o SCARTA
+    }
+    refreshTakeControls();
     redraw();
 }
 
@@ -4048,9 +4175,10 @@ void MainWindow::updateRecording()
         m_recTime->label(m_recTimeText.c_str());
         m_recTime->redraw();
     }
-    if(m_tabs->value() != m_screens[static_cast<size_t>(Screen::Recording)]){
+    if(m_pages->value() != m_screens[static_cast<size_t>(Screen::Recording)]){
         return;
     }
+    updateTake();
 
     // REC lampeggia in pausa.
     if(m_recording && st.state == Recorder::State::Paused){
@@ -4062,17 +4190,22 @@ void MainWindow::updateRecording()
     }
 
     // Riepilogo: tracce, occupazione, autonomia del disco.
-    const auto sources = m_recording ? m_recInfo.sources : recordingSources();
+    auto sources = m_recording ? m_recInfo.sources : recordingSources();
+    if(m_overdubbing){
+        sources.erase(sources.begin(), sources.end() - static_cast<std::ptrdiff_t>(std::min<size_t>(st.tracks, sources.size())));
+    }
     unsigned channels = 0;
     for(const auto& s : sources){
         channels += s.channels;
     }
     const unsigned rate = m_engine.isActive() ? m_engine.status().sampleRate : m_cfg.audio.sampleRate;
-    const double bytesPerSec = static_cast<double>(channels) * rate * sampleFormatBits(m_cfg.recording.format) / 8.0;
+    const auto format = m_recording ? m_recInfo.format : m_cfg.recording.format;
+    const double bytesPerSec = static_cast<double>(channels) * rate * sampleFormatBits(format) / 8.0;
     std::string text;
     text += "Stato        : ";
     text += !m_recording                          ? (m_engine.isActive() ? "pronto" : "motore audio fermo")
             : st.state == Recorder::State::Paused ? "IN PAUSA"
+            : m_overdubbing                       ? "IN SOVRAINCISIONE"
                                                   : "IN REGISTRAZIONE";
     text += "\nTracce       : " + std::to_string(sources.size()) + " file, " + std::to_string(channels) + " canali";
     char buf[160];
@@ -4106,6 +4239,720 @@ void MainWindow::updateRecording()
         m_recInfoBox->redraw();
     }
     m_recMeters->redraw();
+}
+
+// ---------------------------------------------------------------------------
+// RECORDING: riascolto e sovraincisione
+// ---------------------------------------------------------------------------
+namespace {
+/**
+ * @brief Converte i dB del riascolto in guadagno.
+ * @param db Livello in dB; il minimo della corsia (-40) è muto.
+ * @return Guadagno lineare.
+ */
+float reviewGain(float db)
+{
+    return db <= -40.0f ? 0.0f : std::pow(10.0f, db / 20.0f);
+}
+
+/**
+ * @brief Restituisce una posizione nel formato minuti:secondi.decimi.
+ * @param sec Tempo in secondi.
+ * @return Testo del tempo.
+ */
+std::string takeTime(double sec)
+{
+    const auto tenths = static_cast<long long>(std::max(0.0, sec) * 10.0 + 1e-6);
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%02lld:%02lld.%lld", tenths / 600, tenths / 10 % 60, tenths % 10);
+    return buf;
+}
+}  // namespace
+
+// Interfaccia costruita solo via codice (nessun .fl): larghezze e linea del tempo
+// dipendono dalla finestra, dal numero di tracce e dagli ingressi del mixer.
+void MainWindow::buildReview(int x, int y, int w, int h)
+{
+    const bool narrow = w < 560;
+    m_sizeLabels.push_back(sectionTitle(x, y, w, narrow ? "RIASCOLTO" : "RIASCOLTO E SOVRAINCISIONE"));
+    m_rvInfo = new Fl_Box(x, y + 24, w, 18);
+    m_rvInfo->labelsize(12);
+    m_rvInfo->labelcolor(fl_rgb_color(185, 185, 185));
+    m_rvInfo->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+
+    // Dal basso: cartella, sovraincisione, uscita, trasporto; il resto è la linea del tempo.
+    const int ySave = y + h - 32, yOver = ySave - 46, yOut = yOver - 32, yPlay = yOut - 56;
+    m_rvLine = new TakeTimeline(x, y + 46, w, std::max(60, yPlay - 6 - (y + 46)));
+    m_rvLine->tooltip("Clic o trascinamento sul tempo: sposta la testina. Ctrl+rotella: zoom. Maiusc+rotella: scorre il tempo. "
+                      "Rotella: scorre le tracce. A sinistra: ascolto e volume (doppio clic = 0 dB).");
+    m_rvLine->m_onSeek = [this](double sec) {
+        if(!m_recording){
+            m_engine.takes().seek(sec);
+        }
+    };
+    m_rvLine->m_onListen = [this](size_t lane, bool on) {
+        if(lane < m_takeInfo.takes.size()){
+            m_takeInfo.takes[lane].listen = on;
+            applyTakeMix();
+            storeTakeMix();
+        }
+    };
+    m_rvLine->m_onGain = [this](size_t lane, float db, bool done) {
+        if(lane < m_takeInfo.takes.size()){
+            m_takeInfo.takes[lane].gainDb = db;
+            applyTakeMix();
+            if(done){
+                storeTakeMix();
+            }
+        }
+    };
+
+    // Trasporto.
+    const int bs = narrow ? 30 : 44, pw = narrow ? 84 : 120;
+    m_rvStart = new Fl_Button(x, yPlay, bs, 36, "@|<");
+    m_rvStart->tooltip("Torna all'inizio");
+    m_rvStart->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if(!self->m_recording){
+            self->m_engine.takes().seekFrame(0);
+        }
+    },
+                        this);
+    m_rvPlay = new LitButton(x + bs + 4, yPlay, pw, 36, "@>  PLAY", fl_rgb_color(70, 190, 90));
+    m_rvPlay->tooltip("Riascolta dal punto della testina / pausa");
+    m_rvPlay->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        auto& tp = self->m_engine.takes();
+        if(self->m_recording){
+            return;  // in sovraincisione si ferma con STOP
+        }
+        if(tp.playing()){
+            tp.pause();
+        }
+        else if(!self->m_engine.isActive()){
+            self->setStatus("Riascolto non avviato: il motore audio è fermo (SETTINGS > Avvia)");
+        }
+        else if(self->m_engine.outputChannels() == 0){
+            self->setStatus("Riascolto non avviato: il dispositivo scelto non ha uscite (SETTINGS)");
+        }
+        else{
+            tp.play();
+        }
+    },
+                       this);
+    const int zw = narrow ? 24 : 34, zAll = narrow ? 50 : 64;
+    const int zx = x + w - 2 * (zw + 2) - zAll;
+    const int tx = x + bs + pw + 8;
+    m_rvTime = new Fl_Box(tx, yPlay, std::max(40, zx - 6 - tx), 36);
+    m_rvTime->box(FL_FLAT_BOX);
+    m_rvTime->color(fl_rgb_color(18, 18, 20));
+    m_rvTime->labelfont(FL_COURIER_BOLD);
+    m_rvTime->labelsize(narrow ? 13 : 17);
+    m_rvTime->labelcolor(fl_rgb_color(235, 235, 235));
+    m_rvTime->align(FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
+    auto* out = new Fl_Button(zx, yPlay, zw, 36, "-");
+    out->tooltip("Zoom indietro");
+    out->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->m_rvLine->zoom(2.0); }, this);
+    auto* in = new Fl_Button(zx + zw + 2, yPlay, zw, 36, "+");
+    in->tooltip("Zoom avanti");
+    in->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->m_rvLine->zoom(0.5); }, this);
+    auto* all = new Fl_Button(zx + 2 * (zw + 2), yPlay, zAll, 36, "TUTTO");
+    all->labelsize(narrow ? 11 : 13);
+    all->tooltip("Mostra tutta la registrazione");
+    all->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->m_rvLine->zoom(0.0); }, this);
+
+    // Uscita, volume, ritardo: etichette sopra i campi.
+    const int fw = (w - 16) / 4;
+    m_rvOut = new Fl_Choice(x, yOut, w - 2 * (fw + 8), 26, "Ascolto su");
+    m_rvOut->tooltip("Uscite su cui si sente il riascolto. Sullo L-8 USB 1-2 rientra in CH7 e USB 3-4 in CH8.");
+    m_rvLevel = new Fl_Value_Input(x + w - 2 * fw - 8, yOut, fw, 26, "Volume dB");
+    m_rvLevel->range(-40, 6);
+    m_rvLevel->step(1);
+    m_rvLevel->value(m_cfg.review.levelDb);
+    m_rvLatency = new Fl_Value_Input(x + w - fw, yOut, fw, 26, narrow ? "Ritardo ms" : "Ritardo ms (-1 = auto)");
+    m_sizeLabels.push_back(m_rvLatency);
+    m_rvLatency->range(-1, 1000);
+    m_rvLatency->step(0.1);
+    m_rvLatency->value(m_cfg.review.latencyMs);
+    m_rvLatency->tooltip("Ritardo fra ciò che si sente e ciò che viene registrato, tolto dalla sovraincisione.\n"
+                         "-1 = automatico: la misura fatta in SETTINGS, altrimenti il valore dichiarato dal driver.");
+    for(Fl_Widget* wd : std::initializer_list<Fl_Widget*>{m_rvOut, m_rvLevel, m_rvLatency}){
+        wd->align(FL_ALIGN_TOP_LEFT);
+        wd->labelsize(12);
+        wd->callback([](Fl_Widget*, void* d) {
+            auto* self = static_cast<MainWindow*>(d);
+            auto& rv = self->m_cfg.review;
+            rv.outputPair = static_cast<unsigned>(std::clamp(self->m_rvOut->value(), 0, static_cast<int>(kMaxOutputPairs) - 1));
+            rv.levelDb = static_cast<float>(std::clamp(self->m_rvLevel->value(), -40.0, 6.0));
+            const double ms = self->m_rvLatency->value();
+            rv.latencyMs = ms < 0.0 ? -1.0f : static_cast<float>(std::min(ms, 1000.0));
+            self->m_rvLevel->value(rv.levelDb);
+            self->m_rvLatency->value(rv.latencyMs);
+            self->applyTakeMix();
+            std::string err;
+            if(!saveConfig(self->m_paths.userConfig, self->m_cfg, err)){
+                self->setStatus("Impostazioni non salvate: " + err);
+            }
+        },
+                     this);
+    }
+
+    // Sovraincisione.
+    const int ow = narrow ? 96 : 130;
+    m_rvOverdub = new LitButton(x, yOver, ow, 40, "OVERDUB", fl_rgb_color(225, 40, 40));
+    m_rvOverdub->tooltip("Acceso: REC riproduce la registrazione dal punto della testina e ci registra sopra gli ingressi\n"
+                         "scelti qui accanto, su tracce nuove. Spento: REC comincia una registrazione nuova.");
+    m_rvArm = new ArmBar(x + ow + 6, yOver, w - ow - 6, 40);
+    m_rvArm->tooltip("Ingressi da registrare nella sovraincisione (rosso = registra)");
+    m_rvArm->m_onToggle = [this](size_t input, bool on) {
+        if(input >= m_odArmed.size()){
+            m_odArmed.resize(input + 1, false);
+        }
+        m_odArmed[input] = on;
+    };
+
+    // Cartella.
+    const int unit = (w - 16) * 2 / 11, fs = narrow ? 10 : 13;
+    int bx = x;
+    auto button = [&](const char* label, int bw, const char* tip) {
+        auto* b = new Fl_Button(bx, ySave, bw, 30, label);
+        b->labelsize(fs);
+        b->tooltip(tip);
+        bx += bw + 4;
+        return b;
+    };
+    m_rvSave = button("SALVA", unit, "Sposta la registrazione nella cartella di destinazione, con il nome scritto a sinistra");
+    m_rvDiscard = button("SCARTA", unit, "Elimina la registrazione in esame");
+    m_rvUndo = button("TOGLI ULTIMA", unit * 3 / 2, "Elimina l'ultima sovraincisione");
+    m_rvOpen = button("APRI...", unit, "Apre una registrazione già salvata, per riascoltarla o suonarci sopra");
+    m_rvClose = button("CHIUDI", unit, "Chiude la registrazione aperta; i file restano nella loro cartella");
+    m_rvSave->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        std::string err;
+        if(!self->saveTake(true, err)){
+            self->setStatus("Registrazione non salvata: " + err);
+            fl_alert("Registrazione non salvata: %s\n\nLa registrazione resta in esame.", err.c_str());
+            return;
+        }
+        self->setStatus("Registrazione salvata in " + self->m_takeDir.string());
+    },
+                       this);
+    m_rvDiscard->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const auto dir = self->m_takeDir;
+        fl_message_title("Scarta la registrazione");
+        if(fl_choice("Eliminare la registrazione \"%s\" con tutte le sue tracce?\n\nNon si può recuperare.", "Annulla", "Elimina",
+                     nullptr, dir.filename().string().c_str()) != 1){
+            return;
+        }
+        // Durante la domanda il programma continua: deve essere ancora la stessa registrazione.
+        if(self->m_recording || !self->m_takePending || self->m_takeDir != dir){
+            return;
+        }
+        self->closeTake();
+        std::string err;
+        const bool ok = discardPendingSession(dir, err);
+        self->m_recName->value(defaultSessionName().c_str());
+        self->setStatus(ok ? "Registrazione eliminata" : "Registrazione non eliminata: " + err);
+        if(ok){
+            self->reopenPendingTake();
+        }
+    },
+                          this);
+    m_rvUndo->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        const auto dir = self->m_takeDir;
+        fl_message_title("Togli l'ultima sovraincisione");
+        if(fl_choice("Eliminare l'ultima sovraincisione?\n\nI suoi file non si possono recuperare; le altre tracce restano.",
+                     "Annulla", "Elimina", nullptr) != 1 ||
+           self->m_recording || dir.empty() || self->m_takeDir != dir){
+            return;
+        }
+        const double at = self->m_engine.takes().position();
+        self->stopTakeWaves();
+        self->m_engine.takes().unload();  // su Windows un file aperto non si elimina
+        std::string err;
+        const bool ok = removeLastTake(dir, self->m_takeInfo, err);
+        self->openTake(dir, self->m_takePending, at);
+        self->setStatus(ok ? "Ultima sovraincisione eliminata" : "Sovraincisione non eliminata: " + err);
+    },
+                       this);
+    m_rvOpen->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        Fl_Native_File_Chooser fc;
+        fc.title("Cartella della registrazione da riascoltare");
+        fc.type(Fl_Native_File_Chooser::BROWSE_DIRECTORY);
+        fc.directory(self->m_recRoot.string().c_str());
+        if(fc.show() != 0 || !fc.filename() || !*fc.filename() || self->m_recording || self->m_takePending){
+            return;
+        }
+        const std::filesystem::path dir(fc.filename());
+        SessionInfo info;
+        std::string err;
+        if(!readSessionInfo(dir, info, err)){
+            self->setStatus("Registrazione non aperta: " + err);
+            fl_alert("Scegli la cartella di una registrazione del programma (quella con InfoSessione.json).\n\n%s", err.c_str());
+            return;
+        }
+        const bool pending = dir.parent_path() == self->m_recRoot / kPendingFolder;
+        if(self->openTake(dir, pending)){
+            if(pending){
+                self->m_recName->value(dir.filename().string().c_str());
+            }
+            self->setStatus("Registrazione aperta: " + dir.string());
+        }
+    },
+                       this);
+    m_rvClose->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if(!self->m_recording && !self->m_takePending){
+            self->closeTake();
+            self->reopenPendingTake();
+        }
+    },
+                        this);
+    refreshTakeOutputs();
+}
+
+void MainWindow::chooseListenedTracks(SessionInfo& info) const
+{
+    const auto* layout = m_meterMixer ? m_meterMixer->layout : nullptr;
+    // Ingressi che riportano al PC ciò che il PC manda (RITORNO CH7 / CH8): ripeterebbero gli altri.
+    auto isReturn = [&](unsigned input) {
+        for(size_t k = 0; layout && k < layout->returns.size(); ++k){
+            const int first = layout->returns[k].firstInput;
+            if(first < 0 || (input != static_cast<unsigned>(first) && input != static_cast<unsigned>(first) + 1)){
+                continue;
+            }
+            auto uses = [&](int out) { return out >= 0 && static_cast<size_t>(out) / 2 == k; };
+            bool used = uses(m_mixer.master().outLeft) || uses(m_mixer.master().outRight);
+            for(unsigned b = 0; b < kMonitorBuses; ++b){
+                used = used || uses(m_mixer.monitor(b).outLeft) || uses(m_mixer.monitor(b).outRight);
+            }
+            return used;
+        }
+        return false;
+    };
+    bool any = false;
+    for(size_t i = 0; i < info.sources.size() && i < info.takes.size(); ++i){
+        const auto& s = info.sources[i];
+        const bool mix = s.kind == TapKind::Master || s.kind == TapKind::Monitor ||
+                         (s.kind == TapKind::Virtual && s.index == kVirtClick) ||
+                         (s.kind == TapKind::Input && ((layout && layout->isMaster(s.index)) || isReturn(s.index)));
+        info.takes[i].listen = !mix;
+        any = any || !mix;
+    }
+    if(!any && !info.takes.empty()){
+        info.takes.front().listen = true;  // solo mix registrati: si ascolta il primo
+    }
+}
+
+void MainWindow::completeRecordingInfo(const Recorder::Status& st)
+{
+    unsigned last = 0;
+    for(const auto& t : m_recInfo.takes){
+        last = std::max(last, t.take);
+    }
+    for(auto& t : m_recInfo.takes){
+        if(t.take == last){
+            t.frames = st.frames;
+        }
+    }
+    m_recInfo.stopped = localTimeIso();
+    m_recInfo.frames = sessionLength(m_recInfo);
+    m_recInfo.droppedFrames += st.droppedFrames;
+    m_overdubbing = false;
+}
+
+void MainWindow::startOverdub()
+{
+    if(!m_engine.isActive()){
+        setStatus("Sovraincisione non avviata: il motore audio è fermo (SETTINGS > Avvia)");
+        return;
+    }
+    const auto st = m_engine.status();
+    auto& tp = m_engine.takes();
+    if(!tp.loaded()){
+        setStatus("Sovraincisione non avviata: la registrazione aperta non ha tracce leggibili");
+        return;
+    }
+    if(st.sampleRate != m_takeInfo.sampleRate){
+        setStatus("Sovraincisione non avviata: la registrazione è a " + std::to_string(m_takeInfo.sampleRate) +
+                  " Hz, il motore a " + std::to_string(st.sampleRate) + " Hz. Cambia la frequenza in SETTINGS.");
+        return;
+    }
+    unsigned take = 0;
+    for(const auto& t : m_takeInfo.takes){
+        take = std::max(take, t.take);
+    }
+    ++take;
+    std::vector<RecordSource> sources;
+    for(unsigned c = 0; c < m_engine.inputChannels(); ++c){
+        if(c < m_odArmed.size() && m_odArmed[c]){
+            const std::string name = c < m_mixer.size() && !m_mixer.channel(c).name.empty() ? m_mixer.channel(c).name
+                                                                                            : m_engine.inputChannelName(c);
+            sources.push_back({TapKind::Input, c, 1, name + " sovr. " + std::to_string(take)});
+        }
+    }
+    if(sources.empty()){
+        setStatus("Sovraincisione non avviata: accendi in rosso almeno un ingresso accanto a OVERDUB");
+        return;
+    }
+    if(m_takeInfo.takes.size() + sources.size() > TakePlayer::kMaxTracks){
+        setStatus("Sovraincisione non avviata: la registrazione ha già troppe tracce");
+        return;
+    }
+    const double ms = m_cfg.review.latencyMs >= 0.0f ? m_cfg.review.latencyMs
+                      : m_measuredLatMs >= 0.0       ? m_measuredLatMs
+                                                     : st.streamLatencyMs;
+    RecordOptions opt;
+    opt.followTransport = true;
+    opt.skipFrames = static_cast<uint64_t>(std::llround(std::clamp(ms, 0.0, 1000.0) * st.sampleRate / 1000.0));
+    opt.firstNumber = static_cast<unsigned>(m_takeInfo.sources.size()) + 1;
+    tp.pause();
+    m_odStart = tp.seekFrame(tp.positionFrames());
+    std::string err;
+    if(!m_engine.recorder().start(m_takeDir / "Audio", sources, st.sampleRate, m_takeInfo.format, err, opt)){
+        setStatus("Sovraincisione non avviata: " + err);
+        return;
+    }
+    m_recSessionDir = m_takeDir;
+    m_recInfo = m_takeInfo;
+    m_recInfo.stopped.clear();  // fino allo STOP la sessione risulta interrotta: un blocco si recupera all'avvio
+    m_recInfo.recovered = false;
+    TrackTake tk;
+    tk.offsetFrames = static_cast<uint64_t>(m_odStart);
+    tk.take = take;
+    for(const auto& s : sources){
+        m_recInfo.sources.push_back(s);
+        m_recInfo.takes.push_back(tk);
+    }
+    for(const auto& f : m_engine.recorder().files()){
+        m_recInfo.files.push_back("Audio/" + pathText(f.filename()));
+    }
+    const bool infoOk = writeSessionInfo(m_takeDir, m_recInfo, err);
+    m_recording = true;
+    m_overdubbing = true;
+    m_recBtn->value(1);
+    m_recPause->value(0);
+    m_rvLine->setRecordFrom(static_cast<double>(m_odStart) / st.sampleRate);
+    refreshRecordingControls();
+    // Il registratore aspetta: parte sullo stesso campione in cui parte il riascolto.
+    tp.play(true);
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "da %s, ritardo compensato %.1f ms", takeTime(static_cast<double>(m_odStart) / st.sampleRate).c_str(), ms);
+    setStatus("Sovraincisione in corso: " + std::to_string(sources.size()) + " tracce " + buf +
+              (infoOk ? "" : "  | Attenzione: " + err));
+}
+
+bool MainWindow::openTake(const std::filesystem::path& dir, bool pending, double posSec)
+{
+    stopTakeWaves();
+    m_engine.takes().unload();
+    SessionInfo info;
+    std::string err, warn;
+    const bool infoOk = readSessionInfo(dir, info, err);
+    if(!infoOk && !pending){
+        closeTake();
+        setStatus("Registrazione non aperta: " + err);
+        return false;
+    }
+    if(m_takeDir != dir){
+        m_takePeaks.clear();          // altre registrazioni hanno file con gli stessi nomi
+        m_rvLine->setLanes({}, 0.0);  // azzera lo zoom
+    }
+    m_takeDir = dir;
+    m_takePending = pending;
+    m_takeInfo = std::move(info);
+    std::vector<TakePlayer::Track> tracks;
+    for(size_t i = 0; i < m_takeInfo.files.size(); ++i){
+        tracks.push_back({sessionTrackPath(dir, m_takeInfo, i), m_takeInfo.takes[i].offsetFrames});
+    }
+    auto& tp = m_engine.takes();
+    const bool ok = infoOk && tp.load(tracks, err, &warn);
+    if(ok){
+        tp.seek(posSec);
+    }
+    m_rvLine->setMessage(ok ? "" : "Tracce non leggibili: " + err);
+    // Restano le forme d'onda già calcolate dei file che ci sono ancora.
+    std::map<std::string, std::vector<float>> peaks;
+    std::vector<TakeTimeline::Lane> lanes;
+    const double rate = std::max(1u, m_takeInfo.sampleRate);
+    for(size_t i = 0; ok && i < m_takeInfo.files.size(); ++i){
+        const auto& t = m_takeInfo.takes[i];
+        TakeTimeline::Lane ln;
+        ln.name = m_takeInfo.sources[i].name;
+        ln.listen = t.listen;
+        ln.gainDb = t.gainDb;
+        ln.start = static_cast<double>(t.offsetFrames) / rate;
+        ln.length = static_cast<double>(t.frames) / rate;
+        ln.take = t.take;
+        if(const auto it = m_takePeaks.find(m_takeInfo.files[i]); it != m_takePeaks.end()){
+            ln.peaks = it->second;
+            peaks.insert(*it);
+        }
+        lanes.push_back(std::move(ln));
+    }
+    m_takePeaks = std::move(peaks);
+    m_rvLine->setLanes(std::move(lanes), ok ? tp.duration() : 0.0);
+    m_rvLine->setPosition(ok ? tp.position() : 0.0);
+    applyTakeMix();
+    startTakeWaves();
+    refreshRecordingControls();
+    if(!warn.empty()){
+        setStatus("Attenzione, tracce non lette: " + warn);
+    }
+    return true;
+}
+
+void MainWindow::closeTake()
+{
+    stopTakeWaves();
+    m_engine.takes().unload();
+    m_takePeaks.clear();
+    m_takeDir.clear();
+    m_takePending = false;
+    m_takeInfo = SessionInfo{};
+    m_rvOverdub->value(0);
+    m_rvLine->setLanes({}, 0.0);
+    m_rvLine->setPosition(0.0);
+    refreshRecordingControls();
+}
+
+void MainWindow::stopTakeWaves()
+{
+    m_takeWaveCancel = true;
+    if(m_takeWaveThread.joinable()){
+        m_takeWaveThread.join();
+    }
+    // Ciò che era già pronto si tiene: il calcolo riprende dai file che mancano.
+    for(auto& r : m_takeWaveReady){
+        m_takePeaks[r.first] = std::move(r.second);
+    }
+    m_takeWaveReady.clear();
+}
+
+void MainWindow::startTakeWaves()
+{
+    std::vector<std::pair<std::string, std::filesystem::path>> todo;
+    for(size_t i = 0; i < m_takeInfo.files.size(); ++i){
+        if(!m_takePeaks.contains(m_takeInfo.files[i])){
+            todo.emplace_back(m_takeInfo.files[i], sessionTrackPath(m_takeDir, m_takeInfo, i));
+        }
+    }
+    if(todo.empty()){
+        return;
+    }
+    m_takeWaveCancel = false;
+    m_takeWaveThread = std::thread([this, todo] {
+        for(const auto& f : todo){
+            AudioFileReader r;
+            std::string err;
+            const double sec = r.open(f.second, err) ? r.info().seconds() : 0.0;
+            r.close();
+            // 20 punti al secondo: lo zoom mostra i dettagli senza rileggere il file.
+            const auto points = static_cast<size_t>(std::clamp(sec * 20.0, 200.0, 20000.0));
+            std::vector<float> peaks;
+            computeWaveform(f.second, points, peaks, err, &m_takeWaveCancel);
+            if(m_takeWaveCancel){
+                return;
+            }
+            std::lock_guard<std::mutex> lk(m_takeWaveMutex);
+            m_takeWaveReady.emplace_back(f.first, std::move(peaks));
+        }
+    });
+}
+
+bool MainWindow::saveTake(bool reopen, std::string& error)
+{
+    if(m_takeDir.empty() || !m_takePending){
+        return true;
+    }
+    const double at = m_engine.takes().position();
+    storeTakeMix();
+    // Su Windows una cartella con file aperti non si sposta.
+    stopTakeWaves();
+    m_engine.takes().unload();
+    std::filesystem::path saved;
+    if(!savePendingSession(m_takeDir, m_recRoot, m_recName->value(), saved, error)){
+        openTake(m_takeDir, true, at);
+        return false;
+    }
+    m_recName->value(defaultSessionName().c_str());
+    if(reopen){
+        m_takeDir = saved;  // stessa registrazione, altro posto: zoom e forme d'onda restano
+        openTake(saved, false, at);
+    }
+    else{
+        closeTake();
+    }
+    return true;
+}
+
+void MainWindow::reopenPendingTake()
+{
+    if(m_recording || !m_takeDir.empty() || m_recRoot.empty()){
+        return;
+    }
+    const auto found = findPendingSessions(m_recRoot);
+    if(found.empty() || !openTake(found.back(), true)){
+        return;
+    }
+    m_recName->value(found.back().filename().string().c_str());
+    setStatus("Registrazione da salvare: " + found.back().filename().string() + " (RECORDING: riascoltala, poi SALVA o SCARTA)" +
+              (found.size() > 1 ? "  | altre " + std::to_string(found.size() - 1) + " in attesa" : ""));
+}
+
+bool MainWindow::askPendingTake()
+{
+    if(m_takeDir.empty() || !m_takePending){
+        return true;
+    }
+    fl_message_title("Registrazione da salvare");
+    const int c = fl_choice("La registrazione \"%s\" non è ancora stata salvata.\n\n"
+                            "Con \"Decido dopo\" resta al sicuro e si riapre al prossimo avvio.",
+                            "Annulla", "Salva", "Decido dopo", m_takeDir.filename().string().c_str());
+    if(c == 0){
+        return false;
+    }
+    std::string err;
+    if(c == 1 && !saveTake(false, err)){
+        fl_alert("Registrazione non salvata: %s\n\nResta in esame.", err.c_str());
+        return false;
+    }
+    return true;
+}
+
+void MainWindow::applyTakeMix()
+{
+    auto& tp = m_engine.takes();
+    for(size_t i = 0; i < m_takeInfo.takes.size(); ++i){
+        const auto& t = m_takeInfo.takes[i];
+        tp.setTrackGain(i, t.listen ? reviewGain(t.gainDb) : 0.0f);
+    }
+    tp.setLevel(reviewGain(m_cfg.review.levelDb));
+    const unsigned nOut = m_engine.outputChannels();
+    const unsigned left = m_cfg.review.outputPair * 2;
+    m_engine.setTakeOutput(nOut == 0 || left < nOut ? static_cast<int>(left) : 0);
+}
+
+void MainWindow::storeTakeMix()
+{
+    if(m_takeDir.empty()){
+        return;
+    }
+    if(m_recording){
+        // In sovraincisione il file descrive anche le tracce nuove: lo scrive lo STOP.
+        for(size_t i = 0; m_overdubbing && i < m_takeInfo.takes.size() && i < m_recInfo.takes.size(); ++i){
+            m_recInfo.takes[i].listen = m_takeInfo.takes[i].listen;
+            m_recInfo.takes[i].gainDb = m_takeInfo.takes[i].gainDb;
+        }
+        return;
+    }
+    if(m_takeInfo.files.empty()){
+        return;  // descrizione non letta: non va sovrascritta
+    }
+    std::string err;
+    if(!writeSessionInfo(m_takeDir, m_takeInfo, err)){
+        setStatus("Volumi del riascolto non salvati: " + err);
+    }
+}
+
+void MainWindow::refreshTakeOutputs()
+{
+    std::vector<std::string> items;
+    const unsigned n = m_engine.outputChannels();
+    for(unsigned c = 0; c < n && c / 2 < kMaxOutputPairs; c += 2){
+        items.push_back(m_engine.outputChannelName(c) + (c + 1 < n ? " + " + m_engine.outputChannelName(c + 1) : ""));
+    }
+    if(items.empty()){
+        items.push_back("nessuna uscita");
+    }
+    fillChoice(m_rvOut, items, m_cfg.review.outputPair < items.size() ? static_cast<int>(m_cfg.review.outputPair) : 0);
+    applyTakeMix();
+}
+
+void MainWindow::refreshTakeControls()
+{
+    auto enable = [](Fl_Widget* wd, bool on) {
+        if(on){
+            wd->activate();
+        }
+        else{
+            wd->deactivate();
+        }
+    };
+    const bool open = !m_takeDir.empty() && !m_recording;
+    bool overdubs = false;
+    for(const auto& t : m_takeInfo.takes){
+        overdubs = overdubs || t.take > 0;
+    }
+    enable(m_rvStart, open);
+    enable(m_rvPlay, open);
+    enable(m_rvOverdub, open);
+    enable(m_rvArm, !m_recording);
+    enable(m_rvLatency, !m_recording);
+    enable(m_rvSave, open && m_takePending);
+    enable(m_rvDiscard, open && m_takePending);
+    enable(m_rvUndo, open && overdubs);
+    enable(m_rvOpen, !m_recording && !m_takePending);
+    enable(m_rvClose, open && !m_takePending);
+    if(m_takeDir.empty()){
+        m_rvInfoText = m_recording ? "Registrazione in corso" : "Nessuna registrazione aperta";
+        if(!m_recording){
+            m_rvLine->setMessage("Registra qualcosa o apri una registrazione: qui la riascolti e ci suoni sopra.");
+        }
+    }
+    else{
+        m_rvInfoText = (m_takePending ? "DA SALVARE: " : "Salvata: ") + m_takeDir.filename().string() + "  (" +
+                       std::to_string(m_takeInfo.files.size()) + " tracce, " + std::to_string(m_takeInfo.sampleRate) + " Hz)";
+    }
+    m_rvInfo->label(m_rvInfoText.c_str());
+    m_rvInfo->labelcolor(m_takePending ? fl_rgb_color(240, 200, 40) : fl_rgb_color(185, 185, 185));
+}
+
+// Thread GUI, a ogni tick con RECORDING visibile.
+void MainWindow::updateTake()
+{
+    std::vector<std::pair<std::string, std::vector<float>>> ready;
+    {
+        std::lock_guard<std::mutex> lk(m_takeWaveMutex);
+        ready.swap(m_takeWaveReady);
+    }
+    for(auto& r : ready){
+        for(size_t i = 0; i < m_takeInfo.files.size(); ++i){
+            if(m_takeInfo.files[i] == r.first){
+                m_rvLine->setPeaks(i, r.second);
+            }
+        }
+        m_takePeaks[r.first] = std::move(r.second);
+    }
+    std::vector<std::string> names;
+    for(unsigned c = 0; c < m_engine.inputChannels(); ++c){
+        names.push_back(c < m_mixer.size() && !m_mixer.channel(c).name.empty() ? m_mixer.channel(c).name
+                                                                               : m_engine.inputChannelName(c));
+    }
+    auto armed = m_odArmed;
+    armed.resize(names.size(), false);
+    m_rvArm->setInputs(names, armed);
+
+    const auto& tp = m_engine.takes();
+    const double pos = tp.position();
+    const bool playing = tp.playing();
+    if(m_rvPlay->showState(playing)){  // non durante un clic
+        m_rvPlay->label(playing ? "@||  PAUSA" : "@>  PLAY");
+        m_rvPlay->redraw();
+    }
+    m_rvLine->setPosition(pos);
+    std::string t = tp.loaded() ? takeTime(pos) : "--:--.-";
+    if(tp.loaded() && m_rvTime->w() >= 190){
+        t += " / " + takeTime(tp.duration());
+    }
+    if(t != m_rvTimeText){
+        m_rvTimeText = t;
+        m_rvTime->label(m_rvTimeText.c_str());
+        m_rvTime->redraw();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4593,7 +5440,7 @@ void MainWindow::updateBacking()
             ui.wave->setMessage("");
         }
     }
-    if(m_tabs->value() != m_screens[static_cast<size_t>(Screen::BackingTrack)]){
+    if(m_pages->value() != m_screens[static_cast<size_t>(Screen::BackingTrack)]){
         return;
     }
     for(unsigned k = 0; k < 2; ++k){
@@ -5338,8 +6185,8 @@ Fl_Group* MainWindow::buildProfiles(int x, int y, int w, int h)
                            this);
     by += 44;
     m_pfInfo = new Fl_Box(bx, by, w - bx - 10, y + h - by - 10);
-    m_pfInfo->box(FL_FLAT_BOX);
-    m_pfInfo->color(fl_rgb_color(30, 31, 34));
+    m_pfInfo->box(FL_RFLAT_BOX);
+    m_pfInfo->color(kCardColor);
     m_pfInfo->labelfont(FL_COURIER);
     m_pfInfo->labelsize(14);
     m_pfInfo->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_CLIP);
@@ -5875,14 +6722,14 @@ Fl_Group* MainWindow::buildSetlist(int x, int y, int w, int h)
     const int nx = sx + sw + 16, nw = w - (nx - x) - 10;
     sectionTitle(nx, y + 6, nw, "IN SCENA");
     m_slNow = new Fl_Box(nx, y + 34, nw, 90);
-    m_slNow->box(FL_FLAT_BOX);
-    m_slNow->color(fl_rgb_color(30, 31, 34));
+    m_slNow->box(FL_RFLAT_BOX);
+    m_slNow->color(kCardColor);
     m_slNow->labelsize(26);
     m_slNow->labelfont(FL_HELVETICA_BOLD);
     m_slNow->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP | FL_ALIGN_WRAP);
     m_slNext = new Fl_Box(nx, y + 130, nw, 60);
-    m_slNext->box(FL_FLAT_BOX);
-    m_slNext->color(fl_rgb_color(30, 31, 34));
+    m_slNext->box(FL_RFLAT_BOX);
+    m_slNext->color(kCardColor);
     m_slNext->labelsize(17);
     m_slNext->labelcolor(fl_rgb_color(170, 200, 225));
     m_slNext->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP | FL_ALIGN_WRAP);
@@ -6133,8 +6980,8 @@ namespace {
 Fl_Box* liveBox(int x, int y, int w, int h, int size, Fl_Color fg)
 {
     auto* b = new Fl_Box(x, y, w, h);
-    b->box(FL_FLAT_BOX);
-    b->color(fl_rgb_color(26, 27, 30));
+    b->box(FL_RFLAT_BOX);
+    b->color(kCardColor);
     b->labelsize(size);
     b->labelfont(FL_HELVETICA_BOLD);
     b->labelcolor(fg);
@@ -6296,15 +7143,23 @@ void MainWindow::liveAction(int action)
             break;
         default: break;
     }
-    if(m_tabs->value() == m_screens[static_cast<size_t>(Screen::Live)]){
+    if(m_pages->value() == m_screens[static_cast<size_t>(Screen::Live)]){
         updateLiveScreen();
     }
 }
 
-// Scorciatoie attive solo nella schermata LIVE (i campi di testo hanno la precedenza).
+// Ctrl+numero per i gruppi; le altre scorciatoie solo nella schermata LIVE (i campi di testo hanno la precedenza).
 int MainWindow::handle(int event)
 {
-    if(event == FL_SHORTCUT && m_tabs && m_tabs->value() == m_screens[static_cast<size_t>(Screen::Live)]){
+    // Ctrl+1 ... Ctrl+7: gruppi di schermate, da qualsiasi schermata.
+    if(event == FL_SHORTCUT && m_pages && Fl::event_state(FL_CTRL) && !Fl::event_state(FL_SHIFT | FL_ALT)){
+        const int n = Fl::event_key() - '1';
+        if(n >= 0 && n < static_cast<int>(std::size(kGroups))){
+            showGroup(static_cast<size_t>(n));
+            return 1;
+        }
+    }
+    if(event == FL_SHORTCUT && m_pages && m_pages->value() == m_screens[static_cast<size_t>(Screen::Live)]){
         int a = -1;
         switch(Fl::event_key()){
             case FL_Page_Down: a = kNextSong; break;
@@ -6383,7 +7238,7 @@ void MainWindow::updateLiveScreen()
     set(3, m_lvPlayer, t[3]);
     set(4, m_lvClick, t[4]);
     set(5, m_lvRec, t[5]);
-    m_lvRec->color(m_recording ? fl_rgb_color(150, 30, 30) : fl_rgb_color(26, 27, 30));
+    m_lvRec->color(m_recording ? fl_rgb_color(150, 30, 30) : kCardColor);
     std::string outs;
     for(unsigned b = 0; b < kMonitorBuses; ++b){
         const auto& bus = m_mixer.monitor(b);
@@ -6485,8 +7340,8 @@ void MainWindow::buildUpdatePanel(int x, int y, int w, int h)
         m_updAutoInstall->hide();  // senza sorgenti non si può ricompilare
     }
     m_updResult = new Fl_Box(x, y + 122, w, std::max(40, h - 122));
-    m_updResult->box(FL_FLAT_BOX);
-    m_updResult->color(fl_rgb_color(30, 31, 34));
+    m_updResult->box(FL_RFLAT_BOX);
+    m_updResult->color(kCardColor);
     m_updResult->labelsize(13);
     m_updResult->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
     refreshUpdatePanel();
@@ -6854,7 +7709,7 @@ void MainWindow::requestClose()
         m_sdCopy.wait();
         fl_message_title("Chiudi ZOOM L-8 ADVANCED");
         if(!m_recording && !(m_haveProfile && m_dirty && !m_cur.locked && !m_cfg.live.autosave)){
-            if(!askSaveSettings("Chiudi ZOOM L-8 ADVANCED")){
+            if(!askPendingTake() || !askSaveSettings("Chiudi ZOOM L-8 ADVANCED")){
                 return;
             }
             while(Fl_Window* w = Fl::first_window()){
@@ -6873,6 +7728,11 @@ void MainWindow::requestClose()
             return;
         }
         stopRecording("Chiusura del programma:");
+        std::string err;
+        if(!saveTake(false, err)){
+            fl_alert("%s\n\nLa registrazione non è persa: resta in\n%s\ne si riapre al prossimo avvio.", err.c_str(),
+                     m_takeDir.string().c_str());
+        }
     }
     else if(m_haveProfile && m_dirty && !m_cur.locked && !m_cfg.live.autosave){
         const int c = fl_choice("Il profilo \"%s\" ha modifiche non salvate.\n\nSalvarle prima di chiudere?", "Annulla",
@@ -6895,8 +7755,9 @@ void MainWindow::requestClose()
             return;
         }
     }
-    // Impostazioni modificate: Salva / Non salvare (sostituisce la conferma semplice).
-    if(!askSaveSettings("Chiudi ZOOM L-8 ADVANCED")){
+    // Registrazione non ancora salvata, poi impostazioni modificate: Salva / Non
+    // salvare (sostituisce la conferma semplice).
+    if(!askPendingTake() || !askSaveSettings("Chiudi ZOOM L-8 ADVANCED")){
         return;
     }
     // Fl::run() termina quando non resta nessuna finestra aperta.
@@ -6912,7 +7773,11 @@ void MainWindow::recoverInterruptedSessions()
         return;
     }
     std::string report, errors;
-    for(const auto& dir : findInterruptedSessions(m_recRoot)){
+    auto interrupted = findInterruptedSessions(m_recRoot);
+    for(auto& dir : findInterruptedSessions(m_recRoot / kPendingFolder)){
+        interrupted.push_back(std::move(dir));
+    }
+    for(const auto& dir : interrupted){
         if(m_recording && dir == m_recSessionDir){
             continue;
         }
@@ -7179,7 +8044,7 @@ void MainWindow::updateStage()
     if(!m_stMap){
         return;
     }
-    const bool visible = m_tabs->value() == m_screens[static_cast<size_t>(Screen::Stage)];
+    const bool visible = m_pages->value() == m_screens[static_cast<size_t>(Screen::Stage)];
     if(visible){
         const size_t sel = stageSelected();
         std::vector<StageMap::Token> tokens;
@@ -8234,7 +9099,7 @@ void MainWindow::updateScore()
         const auto& pl = m_engine.backing().state() != BackingPlayer::State::Empty ? m_engine.backing() : m_engine.multitrack();
         f.setBackingClock(pl.position(), pl.state() == BackingPlayer::State::Playing);
     }
-    const bool tab = m_tabs->value() == m_screens[static_cast<size_t>(Screen::Score)];
+    const bool tab = m_pages->value() == m_screens[static_cast<size_t>(Screen::Score)];
     const bool win = m_condWin && m_condWin->shown();
     if(!tab && !win && !m_remote.running()){
         return;
@@ -8457,7 +9322,7 @@ void MainWindow::readTunerControls()
 void MainWindow::updateTuner()
 {
     auto& t = m_engine.tuner();
-    const bool tab = m_tuView && m_tabs->value() == m_screens[static_cast<size_t>(Screen::Tuner)];
+    const bool tab = m_tuView && m_pages->value() == m_screens[static_cast<size_t>(Screen::Tuner)];
     if(tab && !t.enabled()){
         refreshTunerPanel();  // nomi e etichette degli ingressi aggiornati
     }
@@ -8965,7 +9830,7 @@ void MainWindow::updateSdCard()
     }
     // Schede inserite o tolte: controllo ogni 3 s, solo con la schermata visibile
     // e senza menu aperti (l'elenco delle sorgenti verrebbe rifatto sotto il menu).
-    if(Fl::grab() || m_tabs->value() != m_screens[static_cast<size_t>(Screen::SdCard)]){
+    if(Fl::grab() || m_pages->value() != m_screens[static_cast<size_t>(Screen::SdCard)]){
         return;
     }
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -9073,8 +9938,8 @@ Fl_Group* MainWindow::buildSecondScreen(int x, int y, int w, int h)
     sectionTitle(rx, ry, rw, "STATO");
     ry += 32;
     m_ssInfo = new Fl_Box(rx, ry, rw, 210);
-    m_ssInfo->box(FL_FLAT_BOX);
-    m_ssInfo->color(fl_rgb_color(30, 30, 33));
+    m_ssInfo->box(FL_RFLAT_BOX);
+    m_ssInfo->color(kCardColor);
     m_ssInfo->labelsize(13);
     m_ssInfo->labelfont(FL_COURIER);
     m_ssInfo->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
@@ -9293,7 +10158,7 @@ void MainWindow::applySecondScreen()
 void MainWindow::updateSecondScreen()
 {
     if(!m_ssWin || !m_ssWin->shown()){
-        if(m_ssInfo && m_tabs->value() == m_screens[static_cast<size_t>(Screen::SecondScreen)]){
+        if(m_ssInfo && m_pages->value() == m_screens[static_cast<size_t>(Screen::SecondScreen)]){
             refreshSecondScreenPanel();
         }
         return;
@@ -9338,7 +10203,7 @@ void MainWindow::updateSecondScreen()
     st.engineRunning = m_engine.isActive();
     m_ssWin->setStatus(st);
     m_ssWin->refresh();
-    if(m_tabs->value() == m_screens[static_cast<size_t>(Screen::SecondScreen)]){
+    if(m_pages->value() == m_screens[static_cast<size_t>(Screen::SecondScreen)]){
         refreshSecondScreenPanel();
     }
 }

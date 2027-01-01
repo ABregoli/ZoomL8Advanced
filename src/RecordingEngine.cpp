@@ -22,6 +22,7 @@
 #include <ctime>
 #include <deque>
 #include <fstream>
+#include <map>
 #ifdef _WIN32
 #include <share.h>
 #endif
@@ -216,6 +217,8 @@ struct Recorder::Impl
     std::atomic<uint64_t> bytes{0};
 
     // Preparati da start() prima di abilitare la cattura.
+    bool followTransport = false;
+    uint64_t skip = 0;  // campioni ancora da scartare (poi solo thread audio)
     std::vector<Channel> channels;
     std::unique_ptr<SpscRing<float>> ring;
     std::vector<float> interleave;   // kMaxBlock x canali (thread audio)
@@ -269,7 +272,7 @@ bool Recorder::active() const
 }
 
 bool Recorder::start(const fs::path& audioDir, const std::vector<RecordSource>& sources, unsigned sampleRate,
-                     SampleFormat format, std::string& error)
+                     SampleFormat format, std::string& error, const RecordOptions& options)
 {
     auto& m = *m_impl;
     if(m.writer.joinable()){
@@ -293,6 +296,8 @@ bool Recorder::start(const fs::path& audioDir, const std::vector<RecordSource>& 
     m.dropped = 0;
     m.written = 0;
     m.writeFailed = false;
+    m.followTransport = options.followTransport;
+    m.skip = options.skipFrames;
     m.bytes = 0;
     m.lastSync = std::chrono::steady_clock::now();
     {
@@ -301,7 +306,7 @@ bool Recorder::start(const fs::path& audioDir, const std::vector<RecordSource>& 
     }
 
     // Un file per sorgente: "NN_Nome.wav".
-    unsigned n = 0;
+    unsigned n = std::max(1u, options.firstNumber) - 1;
     for(const auto& s : sources){
         const unsigned ch = std::clamp(s.channels, 1u, 2u);
         for(unsigned side = 0; side < ch; ++side){
@@ -318,6 +323,10 @@ bool Recorder::start(const fs::path& audioDir, const std::vector<RecordSource>& 
             base = "Traccia";
         }
         t.path = audioDir / utf8Path(std::string(num) + base + ".wav");
+        // Sovraincisione nella cartella di una sessione esistente: mai sopra un'altra traccia.
+        for(int k = 2; options.firstNumber > 1 && k < 1000 && fs::exists(t.path, ec); ++k){
+            t.path = audioDir / utf8Path(std::string(num) + base + "_" + std::to_string(k) + ".wav");
+        }
         drwav_data_format df{};
         df.container = drwav_container_riff;
         df.format = format == SampleFormat::Float32 ? DR_WAVE_FORMAT_IEEE_FLOAT : DR_WAVE_FORMAT_PCM;
@@ -382,17 +391,20 @@ void Recorder::setPaused(bool paused)
     m_impl->state.compare_exchange_strong(expected, paused ? 2 : 1);
 }
 
-void Recorder::capture(const RecordTaps& taps, unsigned frames) noexcept
+void Recorder::capture(const RecordTaps& taps, unsigned frames, bool transport) noexcept
 {
     auto& m = *m_impl;
     // busy prima del controllo di stato: stop() aspetta che torni false.
     m.busy.store(true, std::memory_order_seq_cst);
-    if(m.state.load(std::memory_order_seq_cst) != 1 || !m.ring){
+    if(m.state.load(std::memory_order_seq_cst) != 1 || !m.ring || (m.followTransport && !transport)){
         m.busy.store(false, std::memory_order_release);
         return;
     }
     const size_t nCh = m.channels.size();
-    unsigned done = 0;
+    // Compensazione del ritardo: i primi campioni sono precedenti a ciò che il
+    // musicista ha suonato sul punto di partenza.
+    unsigned done = static_cast<unsigned>(std::min<uint64_t>(m.skip, frames));
+    m.skip -= done;
     while(done < frames){
         const unsigned n = std::min(frames - done, kMaxBlock);
         for(size_t c = 0; c < nCh; ++c){
@@ -818,6 +830,18 @@ std::string textField(const nlohmann::json& j, const char* key)
     const auto it = j.find(key);
     return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
+
+/**
+ * @brief Numero intero di un campo JSON; 0 se manca o non è valido.
+ * @param j Oggetto JSON.
+ * @param key Nome del campo.
+ * @return Valore del campo, al massimo 2^48.
+ */
+uint64_t uintField(const nlohmann::json& j, const char* key)
+{
+    const auto it = j.find(key);
+    return it != j.end() && it->is_number_unsigned() ? std::min(it->get<uint64_t>(), uint64_t{1} << 48) : 0;
+}
 }  // namespace
 
 std::vector<fs::path> findInterruptedSessions(const fs::path& root)
@@ -857,6 +881,7 @@ bool recoverSession(const fs::path& dir, uint64_t& frames, std::string& error)
     }
     bool any = false, first = true;
     std::string errs;
+    std::map<std::string, uint64_t> lengths;  // campioni per file, relativi alla sessione
     std::error_code ec;
     for(fs::directory_iterator it(dir / "Audio", ec), end; !ec && it != end; it.increment(ec)){
         if(it->path().extension() != ".wav"){
@@ -866,11 +891,39 @@ bool recoverSession(const fs::path& dir, uint64_t& frames, std::string& error)
         std::string e;
         if(repairWav(it->path(), n, e)){
             any = true;
+            lengths["Audio/" + pathText(it->path().filename())] = n;
             frames = first ? n : std::min(frames, n);  // tracce sincronizzate: la più corta
             first = false;
         }
         else{
             errs += (errs.empty() ? "" : "; ") + e;
+        }
+    }
+    if(auto ts = j.find("tracks"); ts != j.end() && ts->is_array()){
+        // Con le sovraincisioni (file più corti, che partono più avanti) la durata è la
+        // fine della traccia che arriva più lontano, non quella del file più corto.
+        uint64_t base = 0, end = 0;
+        bool haveBase = false, overdubs = false;
+        for(auto& t : *ts){
+            if(!t.is_object()){
+                continue;
+            }
+            const auto found = lengths.find(textField(t, "file"));
+            if(found == lengths.end()){
+                continue;
+            }
+            t["frames"] = found->second;
+            if(uintField(t, "take") == 0){
+                base = haveBase ? std::min(base, found->second) : found->second;
+                haveBase = true;
+            }
+            else{
+                overdubs = true;
+                end = std::max(end, uintField(t, "offsetFrames") + found->second);
+            }
+        }
+        if(overdubs){
+            frames = std::max(base, end);
         }
     }
     j["stopped"] = "interrotta (recuperata il " + localTimeIso() + ")";
@@ -907,11 +960,17 @@ std::string sessionInfoToJson(const SessionInfo& info)
     json tracks = json::array();
     for(size_t i = 0; i < info.sources.size(); ++i){
         const auto& s = info.sources[i];
+        const TrackTake t = i < info.takes.size() ? info.takes[i] : TrackTake{0, info.frames};
         tracks.push_back({{"name", s.name},
                           {"source", kindName(s.kind)},
                           {"index", s.index},
                           {"channels", s.channels},
-                          {"file", i < info.files.size() ? info.files[i] : ""}});
+                          {"file", i < info.files.size() ? info.files[i] : ""},
+                          {"offsetFrames", t.offsetFrames},
+                          {"frames", t.frames},
+                          {"take", t.take},
+                          {"listen", t.listen},
+                          {"gainDb", t.gainDb}});
     }
     json j = {{"format", "ZoomL8Advanced.Session"},
               {"version", 1},
@@ -925,6 +984,9 @@ std::string sessionInfoToJson(const SessionInfo& info)
               {"durationSec", info.sampleRate ? static_cast<double>(info.frames) / info.sampleRate : 0.0},
               {"droppedFrames", info.droppedFrames},
               {"tracks", tracks}};
+    if(info.recovered){
+        j["recovered"] = true;
+    }
     return j.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
 }
 
@@ -955,6 +1017,204 @@ bool writeSessionInfo(const fs::path& sessionDir, const SessionInfo& info, std::
         return false;
     }
     return true;
+}
+
+bool readSessionInfo(const fs::path& sessionDir, SessionInfo& info, std::string& error)
+{
+    json j;
+    {
+        std::ifstream in(sessionDir / "InfoSessione.json", std::ios::binary);
+        if(!in){
+            error = "InfoSessione.json non trovato in " + pathText(sessionDir);
+            return false;
+        }
+        j = json::parse(in, nullptr, false);
+    }
+    if(!j.is_object() || textField(j, "format") != "ZoomL8Advanced.Session"){
+        error = "InfoSessione.json non leggibile in " + pathText(sessionDir);
+        return false;
+    }
+    SessionInfo s;
+    s.name = textField(j, "name");
+    s.started = textField(j, "started");
+    s.stopped = textField(j, "stopped");
+    s.device = textField(j, "device");
+    s.sampleRate = static_cast<unsigned>(std::min<uint64_t>(uintField(j, "sampleRate"), 384000));
+    sampleFormatFromName(textField(j, "sampleFormat"), s.format);
+    s.frames = uintField(j, "frames");
+    s.droppedFrames = uintField(j, "droppedFrames");
+    s.recovered = j.contains("recovered") && j["recovered"] == true;
+    const auto ts = j.find("tracks");
+    for(size_t i = 0; ts != j.end() && ts->is_array() && i < ts->size(); ++i){
+        const auto& t = (*ts)[i];
+        if(!t.is_object()){
+            continue;
+        }
+        // Solo file dentro la cartella della sessione (il JSON può arrivare da altri).
+        const std::string file = textField(t, "file");
+        const fs::path p = utf8Path(file);
+        bool inside = !file.empty() && p.is_relative() && !p.has_root_path();
+        for(const auto& part : p){
+            inside = inside && part != "..";
+        }
+        if(!inside){
+            continue;
+        }
+        RecordSource src;
+        const std::string kind = textField(t, "source");
+        src.kind = kind == "master"    ? TapKind::Master
+                   : kind == "monitor" ? TapKind::Monitor
+                   : kind == "virtual" ? TapKind::Virtual
+                                       : TapKind::Input;
+        src.index = static_cast<unsigned>(std::min<uint64_t>(uintField(t, "index"), 255));
+        src.channels = uintField(t, "channels") == 2 ? 2 : 1;
+        src.name = textField(t, "name");
+        TrackTake tk;
+        tk.offsetFrames = uintField(t, "offsetFrames");
+        tk.frames = t.contains("frames") ? uintField(t, "frames") : s.frames;
+        tk.take = static_cast<unsigned>(std::min<uint64_t>(uintField(t, "take"), 9999));
+        // Sessioni precedenti alla 1.5.0: si ascoltano gli strumenti, non i mix che li contengono.
+        const bool mix = src.kind == TapKind::Master || src.kind == TapKind::Monitor || src.name.rfind("MASTER", 0) == 0 ||
+                         (src.kind == TapKind::Virtual && src.index == kVirtClick);
+        const auto li = t.find("listen");
+        tk.listen = li != t.end() && li->is_boolean() ? li->get<bool>() : !mix;
+        const auto gi = t.find("gainDb");
+        tk.gainDb = gi != t.end() && gi->is_number() ? static_cast<float>(std::clamp(gi->get<double>(), -40.0, 6.0)) : 0.0f;
+        s.sources.push_back(src);
+        s.files.push_back(file);
+        s.takes.push_back(tk);
+    }
+    info = std::move(s);
+    return true;
+}
+
+fs::path sessionTrackPath(const fs::path& sessionDir, const SessionInfo& info, size_t track)
+{
+    return track < info.files.size() ? sessionDir / utf8Path(info.files[track]) : fs::path();
+}
+
+uint64_t sessionLength(const SessionInfo& info)
+{
+    uint64_t end = info.takes.empty() ? info.frames : 0;
+    for(const auto& t : info.takes){
+        end = std::max(end, t.offsetFrames + t.frames);
+    }
+    return end;
+}
+
+std::vector<fs::path> findPendingSessions(const fs::path& root)
+{
+    std::vector<std::pair<fs::file_time_type, fs::path>> found;
+    std::error_code ec;
+    for(fs::directory_iterator it(root / kPendingFolder, ec), end; !ec && it != end; it.increment(ec)){
+        std::error_code fe;
+        const auto when = fs::last_write_time(it->path() / "InfoSessione.json", fe);
+        if(!fe){
+            found.emplace_back(when, it->path());
+        }
+    }
+    std::sort(found.begin(), found.end());
+    std::vector<fs::path> out;
+    for(auto& f : found){
+        out.push_back(std::move(f.second));
+    }
+    return out;
+}
+
+bool savePendingSession(const fs::path& pendingDir, const fs::path& root, const std::string& name, fs::path& savedDir,
+                        std::string& error)
+{
+    std::string base = sanitizeSessionName(name);
+    if(base.empty()){
+        base = pathText(pendingDir.filename());
+    }
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    for(int k = 1; k < 1000; ++k){
+        const fs::path dest = root / utf8Path(k == 1 ? base : base + "_" + std::to_string(k));
+        if(fs::exists(dest, ec)){
+            continue;
+        }
+        // Su Windows un antivirus può tenere aperto un file appena scritto: qualche tentativo.
+        for(int attempt = 0; attempt < 5; ++attempt){
+            if(attempt){
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            fs::rename(pendingDir, dest, ec);
+            if(!ec){
+                break;
+            }
+        }
+        if(ec){
+            error = "impossibile spostare la registrazione in " + pathText(dest) + ": " + ec.message();
+            return false;
+        }
+        savedDir = dest;
+        // Il nome nel JSON segue la cartella; se non riesce la sessione è comunque salva.
+        SessionInfo info;
+        std::string e;
+        if(readSessionInfo(dest, info, e)){
+            info.name = pathText(dest.filename());
+            writeSessionInfo(dest, info, e);
+        }
+        fs::remove(pendingDir.parent_path(), ec);  // "Da salvare", solo se ormai vuota
+        return true;
+    }
+    error = "troppe sessioni con il nome " + base;
+    return false;
+}
+
+bool discardPendingSession(const fs::path& pendingDir, std::string& error)
+{
+    if(pendingDir.filename().empty() || pendingDir.filename() == ".." || pendingDir.parent_path().filename() != kPendingFolder){
+        error = "la cartella non è una registrazione da salvare: " + pathText(pendingDir);
+        return false;
+    }
+    std::error_code ec;
+    fs::remove_all(pendingDir, ec);
+    if(ec){
+        error = "impossibile eliminare " + pathText(pendingDir) + ": " + ec.message();
+        return false;
+    }
+    fs::remove(pendingDir.parent_path(), ec);  // solo se vuota
+    return true;
+}
+
+bool removeLastTake(const fs::path& sessionDir, SessionInfo& info, std::string& error)
+{
+    unsigned last = 0;
+    for(const auto& t : info.takes){
+        last = std::max(last, t.take);
+    }
+    if(last == 0 || info.takes.size() != info.sources.size() || info.takes.size() != info.files.size()){
+        error = "nessuna sovraincisione da eliminare";
+        return false;
+    }
+    bool ok = true;
+    for(size_t i = info.takes.size(); i-- > 0;){
+        if(info.takes[i].take != last){
+            continue;
+        }
+        const fs::path p = sessionTrackPath(sessionDir, info, i);
+        std::error_code ec;
+        fs::remove(p, ec);
+        if(ec){
+            error = "impossibile eliminare " + pathText(p) + ": " + ec.message();
+            ok = false;
+            continue;  // resta nell'elenco
+        }
+        const auto at = static_cast<std::ptrdiff_t>(i);
+        info.takes.erase(info.takes.begin() + at);
+        info.sources.erase(info.sources.begin() + at);
+        info.files.erase(info.files.begin() + at);
+    }
+    info.frames = sessionLength(info);
+    std::string e;
+    if(!writeSessionInfo(sessionDir, info, e)){
+        error = e;
+        return false;
+    }
+    return ok;
 }
 
 }  // namespace zl8
@@ -1887,6 +2147,467 @@ void BackingPlayer::render(float* const* out, unsigned frames, int64_t* position
         }
     }
     m.busy.store(false, std::memory_order_release);
+}
+
+// ---------------------------------------------------------------------------
+// Riascolto e sovraincisione delle registrazioni
+// ---------------------------------------------------------------------------
+/**
+ * @brief Stato interno del lettore delle registrazioni.
+ */
+struct TakePlayer::Impl
+{
+    /**
+     * @brief File di una traccia e suo posto nella linea del tempo.
+     */
+    typedef struct Dec
+    {
+        AudioFileReader reader;
+        CubicResampler rs;
+        unsigned srcCh = 1;
+        unsigned use = 1;       // canali usati (1 o 2)
+        unsigned first = 0;     // primo canale nella coda
+        double ratio = 1.0;     // frequenza del file / frequenza di uscita
+        int64_t offsetOut = 0;  // inizio nella linea del tempo (campioni di uscita)
+        int64_t delay = 0;      // silenzio ancora da produrre prima dell'inizio
+        std::vector<float> tmp;
+    } Dec;
+    /**
+     * @brief Canale della coda.
+     */
+    typedef struct Channel
+    {
+        size_t track = 0;
+        unsigned side = 2;  // 0 = sinistro, 1 = destro, 2 = mono su entrambi
+        float gain = 0.0f;  // guadagno raggiunto (thread audio)
+    } Channel;
+    static constexpr size_t kChunk = 1024;
+
+    std::vector<Track> tracks;  // thread GUI
+    std::vector<std::unique_ptr<Dec>> decs;
+    std::vector<Channel> channels;
+    std::vector<float> chunk;    // thread di lettura
+    std::vector<float> scratch;  // thread audio
+    std::unique_ptr<SpscRing<float>> ring;
+    std::thread thread;
+    std::mutex wakeMutex;
+    std::condition_variable wake;
+    bool quit = false;
+    // Condivisi
+    std::array<std::atomic<float>, kMaxTracks> trackGain{};
+    std::atomic<float> level{1.0f};
+    std::atomic<unsigned> outRate{48000};
+    std::atomic<int64_t> total{0};
+    std::atomic<uint32_t> reqGen{0}, stoppedGen{0}, flushedGen{0}, readyGen{0xFFFFFFFFu};
+    std::atomic<int64_t> reqPos{0}, displayPos{0};
+    std::atomic<bool> isPlaying{false}, pastEnd{false}, isLoaded{false};
+    std::atomic<bool> active{false}, busy{false};
+    std::atomic<uint64_t> underruns{0};
+    // Solo thread audio (azzerati da load() a lettore disattivato)
+    int64_t pos = 0;
+    int64_t debt = 0;  // campioni già passati ma non ancora arrivati dal disco: da scartare
+    bool rolling = false;
+    bool audible = false;  // ultimo blocco non muto: la pausa sfuma in un blocco
+
+    /**
+     * @brief Porta tutti i file alla posizione indicata.
+     * @param outPos Posizione in campioni di uscita.
+     */
+    void seekDecoders(int64_t outPos)
+    {
+        for(auto& d : decs){
+            const int64_t rel = outPos - d->offsetOut;
+            d->delay = std::max<int64_t>(0, -rel);
+            const double src = static_cast<double>(std::max<int64_t>(0, rel)) * d->ratio;
+            const auto base = static_cast<uint64_t>(std::floor(src));
+            d->reader.seek(base);
+            d->rs.reset(d->srcCh, d->ratio, src - static_cast<double>(base));
+        }
+    }
+    /**
+     * @brief Esegue il ciclo del thread di lettura.
+     */
+    void decoderLoop();
+    /**
+     * @brief Produce un blocco nel callback.
+     * @param outL Canale sinistro, già azzerato.
+     * @param outR Canale destro, già azzerato.
+     * @param frames Numero di campioni per canale.
+     * @return true se il riascolto è avanzato.
+     */
+    bool renderBlock(float* outL, float* outR, unsigned frames) noexcept;
+    /**
+     * @brief Toglie il lettore al callback e ferma il thread di lettura.
+     */
+    void shutDown()
+    {
+        active.store(false, std::memory_order_seq_cst);
+        while(busy.load(std::memory_order_seq_cst)){
+            std::this_thread::yield();
+        }
+        {
+            std::lock_guard<std::mutex> lk(wakeMutex);
+            quit = true;
+        }
+        wake.notify_all();
+        if(thread.joinable()){
+            thread.join();
+        }
+        quit = false;
+    }
+};
+
+void TakePlayer::Impl::decoderLoop()
+{
+    // Stesso protocollo di BackingPlayer: si parte dalla generazione 0 lasciata da
+    // load(); a ogni spostamento il thread si ferma, il callback svuota la coda e
+    // conferma, poi si riparte dalla nuova posizione.
+    uint32_t myGen = 0;
+    int64_t at = 0;
+    seekDecoders(at);
+    auto sleepFor = [&](int ms) {
+        std::unique_lock<std::mutex> lk(wakeMutex);
+        wake.wait_for(lk, std::chrono::milliseconds(ms), [this] { return quit; });
+        return !quit;
+    };
+    const size_t stride = channels.size();
+    for(;;){
+        {
+            std::lock_guard<std::mutex> lk(wakeMutex);
+            if(quit){
+                return;
+            }
+        }
+        const uint32_t g = reqGen.load(std::memory_order_acquire);
+        if(g != myGen){
+            myGen = g;
+            stoppedGen.store(g, std::memory_order_release);
+            while(flushedGen.load(std::memory_order_acquire) != g && reqGen.load() == g){
+                if(!sleepFor(2)){
+                    return;
+                }
+            }
+            if(reqGen.load() == g){
+                at = reqPos.load(std::memory_order_acquire);
+                seekDecoders(at);
+            }
+            continue;
+        }
+        const auto n = static_cast<size_t>(std::clamp<int64_t>(total.load() - at, 0, static_cast<int64_t>(kChunk)));
+        if(n == 0 || ring->writeAvailable() < n * stride){
+            readyGen.store(myGen, std::memory_order_release);
+            if(!sleepFor(5)){
+                return;
+            }
+            continue;
+        }
+        std::fill(chunk.begin(), chunk.end(), 0.0f);
+        for(auto& d : decs){
+            const auto lead = static_cast<size_t>(std::min<int64_t>(d->delay, static_cast<int64_t>(n)));
+            d->delay -= static_cast<int64_t>(lead);
+            if(lead == n){
+                continue;
+            }
+            d->rs.process(d->reader, d->tmp.data(), n - lead);
+            for(size_t i = lead; i < n; ++i){
+                for(unsigned c = 0; c < d->use; ++c){
+                    chunk[i * stride + d->first + c] = d->tmp[(i - lead) * d->srcCh + c];
+                }
+            }
+        }
+        ring->push(chunk.data(), n * stride);
+        at += static_cast<int64_t>(n);
+    }
+}
+
+TakePlayer::TakePlayer()
+    : m_impl(std::make_unique<Impl>())
+{
+    for(auto& g : m_impl->trackGain){
+        g = 1.0f;
+    }
+}
+
+TakePlayer::~TakePlayer()
+{
+    unload();
+}
+
+void TakePlayer::unload()
+{
+    auto& m = *m_impl;
+    m.shutDown();
+    m.isPlaying = false;
+    m.isLoaded = false;
+    m.decs.clear();
+    m.channels.clear();
+    m.tracks.clear();
+    m.ring.reset();
+    m.total = 0;
+    m.displayPos = 0;
+}
+
+bool TakePlayer::loaded() const
+{
+    return m_impl->isLoaded;
+}
+
+bool TakePlayer::load(const std::vector<Track>& tracks, std::string& error, std::string* warning)
+{
+    unload();
+    auto& m = *m_impl;
+    const unsigned rate = m.outRate.load();
+    std::string warn;
+    int64_t total = 0;
+    for(size_t i = 0; i < tracks.size() && i < kMaxTracks; ++i){
+        auto d = std::make_unique<Impl::Dec>();
+        std::string e;
+        if(!d->reader.open(tracks[i].path, e)){
+            warn += (warn.empty() ? "" : "; ") + e;
+            continue;
+        }
+        const auto& info = d->reader.info();
+        d->srcCh = info.channels;
+        d->use = std::min(info.channels, 2u);
+        d->first = static_cast<unsigned>(m.channels.size());
+        d->ratio = static_cast<double>(info.sampleRate) / rate;
+        d->offsetOut = std::llround(static_cast<double>(tracks[i].offsetFrames) / d->ratio);
+        d->tmp.assign(Impl::kChunk * d->srcCh, 0.0f);
+        for(unsigned c = 0; c < d->use; ++c){
+            m.channels.push_back({i, d->use == 1 ? 2u : c, 0.0f});
+        }
+        total = std::max(total, d->offsetOut + static_cast<int64_t>(std::ceil(static_cast<double>(info.frames) / d->ratio)));
+        m.decs.push_back(std::move(d));
+    }
+    if(tracks.size() > kMaxTracks){
+        warn += (warn.empty() ? "" : "; ") + std::string("ascoltate solo le prime ") + std::to_string(kMaxTracks) + " tracce";
+    }
+    if(warning){
+        *warning = warn;
+    }
+    if(m.decs.empty()){
+        error = warn.empty() ? "nessuna traccia da ascoltare" : warn;
+        return false;
+    }
+    const size_t stride = m.channels.size();
+    try{
+        m.ring = std::make_unique<SpscRing<float>>(static_cast<size_t>(kQueueSeconds * rate) * stride);
+        m.chunk.assign(Impl::kChunk * stride, 0.0f);
+        m.scratch.assign(static_cast<size_t>(kMaxBlock) * stride, 0.0f);
+    }
+    catch(const std::exception& e){
+        unload();
+        error = std::string("memoria insufficiente: ") + e.what();
+        return false;
+    }
+    m.tracks = tracks;
+    m.total = total;
+    m.pastEnd = false;
+    m.reqGen = 0;
+    m.stoppedGen = 0;
+    m.flushedGen = 0;
+    m.readyGen = 0xFFFFFFFFu;
+    m.reqPos = 0;
+    m.underruns = 0;
+    m.pos = 0;
+    m.debt = 0;
+    m.rolling = false;
+    m.audible = false;
+    m.isLoaded = true;
+    m.thread = std::thread([this] { m_impl->decoderLoop(); });
+    m.active.store(true, std::memory_order_seq_cst);
+    return true;
+}
+
+void TakePlayer::setOutputRate(unsigned sampleRate)
+{
+    auto& m = *m_impl;
+    if(sampleRate == 0 || sampleRate == m.outRate.load()){
+        return;
+    }
+    const double at = position();
+    m.outRate = sampleRate;
+    if(!m.isLoaded){
+        return;
+    }
+    const auto tracks = m.tracks;  // load() svuota l'elenco
+    std::string err;
+    if(load(tracks, err)){
+        seek(at);
+    }
+}
+
+void TakePlayer::play(bool pastEnd)
+{
+    auto& m = *m_impl;
+    if(!m.isLoaded){
+        return;
+    }
+    if(!pastEnd && m.displayPos.load() >= m.total.load()){
+        seekFrame(0);
+    }
+    m.pastEnd = pastEnd;
+    m.isPlaying.store(true, std::memory_order_release);
+}
+
+void TakePlayer::pause()
+{
+    m_impl->isPlaying = false;
+}
+
+bool TakePlayer::playing() const
+{
+    return m_impl->isPlaying;
+}
+
+int64_t TakePlayer::seekFrame(int64_t frame)
+{
+    auto& m = *m_impl;
+    if(!m.isLoaded){
+        return 0;
+    }
+    const int64_t p = std::clamp<int64_t>(frame, 0, m.total.load());
+    m.reqPos.store(p, std::memory_order_release);
+    m.displayPos.store(p);
+    m.reqGen.fetch_add(1, std::memory_order_acq_rel);
+    return p;
+}
+
+void TakePlayer::seek(double seconds)
+{
+    seekFrame(std::llround(seconds * m_impl->outRate.load()));
+}
+
+int64_t TakePlayer::positionFrames() const
+{
+    return m_impl->displayPos.load();
+}
+
+double TakePlayer::position() const
+{
+    return static_cast<double>(m_impl->displayPos.load()) / m_impl->outRate.load();
+}
+
+double TakePlayer::duration() const
+{
+    return static_cast<double>(m_impl->total.load()) / m_impl->outRate.load();
+}
+
+void TakePlayer::setTrackGain(size_t track, float gain)
+{
+    if(track < kMaxTracks){
+        m_impl->trackGain[track] = gain;
+    }
+}
+
+void TakePlayer::setLevel(float gain)
+{
+    m_impl->level = gain;
+}
+
+uint64_t TakePlayer::underruns() const
+{
+    return m_impl->underruns.load();
+}
+
+bool TakePlayer::render(float* outL, float* outR, unsigned frames) noexcept
+{
+    auto& m = *m_impl;
+    std::memset(outL, 0, sizeof(float) * frames);
+    std::memset(outR, 0, sizeof(float) * frames);
+    // busy prima del controllo: load() e unload() aspettano che torni false.
+    m.busy.store(true, std::memory_order_seq_cst);
+    const bool advanced = m.active.load(std::memory_order_seq_cst) && frames > 0 && m.renderBlock(outL, outR, frames);
+    m.busy.store(false, std::memory_order_release);
+    return advanced;
+}
+
+bool TakePlayer::Impl::renderBlock(float* outL, float* outR, unsigned frames) noexcept
+{
+    const uint32_t g = reqGen.load(std::memory_order_acquire);
+    if(flushedGen.load(std::memory_order_relaxed) != g){
+        // Spostamento in corso: silenzio finché il thread di lettura si è fermato.
+        if(stoppedGen.load(std::memory_order_acquire) == g){
+            while(ring->pop(scratch.data(), scratch.size()) > 0){
+            }
+            pos = reqPos.load(std::memory_order_acquire);
+            debt = 0;
+            rolling = false;
+            audible = false;
+            for(auto& c : channels){
+                c.gain = 0.0f;
+            }
+            displayPos.store(pos, std::memory_order_relaxed);  // l'ultimo blocco può averla riscritta
+            flushedGen.store(g, std::memory_order_release);
+        }
+        return false;
+    }
+    const bool run = isPlaying.load(std::memory_order_acquire);
+    if(!run && !audible){
+        return false;
+    }
+    if(!rolling){
+        // Si parte solo a coda piena (o a file finiti): nessun buco all'inizio.
+        if(readyGen.load(std::memory_order_acquire) != g){
+            return false;
+        }
+        rolling = true;
+    }
+    const int64_t end = total.load(std::memory_order_relaxed);
+    const float lv = run ? level.load(std::memory_order_relaxed) : 0.0f;
+    const size_t stride = channels.size();
+    const float inv = 1.0f / static_cast<float>(frames);
+    unsigned i = 0;
+    while(i < frames){
+        if(pos >= end){
+            if(run && pastEnd.load(std::memory_order_relaxed)){
+                pos += frames - i;  // oltre la fine: silenzio, il tempo continua
+            }
+            else if(run){
+                isPlaying.store(false, std::memory_order_relaxed);
+            }
+            break;
+        }
+        const auto n = static_cast<size_t>(std::min<int64_t>(std::min(frames - i, kMaxBlock), end - pos));
+        while(debt > 0){
+            const auto want = static_cast<size_t>(std::min<int64_t>(debt, kMaxBlock));
+            const size_t late = ring->pop(scratch.data(), want * stride) / stride;
+            if(late == 0){
+                break;
+            }
+            debt -= static_cast<int64_t>(late);
+        }
+        const size_t got = debt > 0 ? 0 : ring->pop(scratch.data(), n * stride) / stride;
+        for(size_t c = 0; c < stride; ++c){
+            const auto& ch = channels[c];
+            const float target = trackGain[ch.track].load(std::memory_order_relaxed) * lv;
+            if(ch.gain == 0.0f && target == 0.0f){
+                continue;
+            }
+            for(size_t k = 0; k < got; ++k){
+                const float t = static_cast<float>(i + k + 1) * inv;
+                const float s = scratch[k * stride + c] * (ch.gain + (target - ch.gain) * t);
+                if(ch.side != 1){
+                    outL[i + k] += s;
+                }
+                if(ch.side != 0){
+                    outR[i + k] += s;
+                }
+            }
+        }
+        if(got < n){
+            debt += static_cast<int64_t>(n - got);
+            underruns.fetch_add(n - got, std::memory_order_relaxed);
+        }
+        pos += static_cast<int64_t>(n);
+        i += static_cast<unsigned>(n);
+    }
+    for(auto& ch : channels){
+        ch.gain = trackGain[ch.track].load(std::memory_order_relaxed) * lv;
+    }
+    audible = run;
+    displayPos.store(pos, std::memory_order_relaxed);
+    return run;
 }
 
 }  // namespace zl8

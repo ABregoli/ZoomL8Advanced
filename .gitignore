@@ -21,6 +21,10 @@ _deps/
 /zl8_audiofile_impl.c
 /zl8_remote_page.cpp
 /zl8_conductor_page.cpp
+/zl8_risorse.rc
+
+# Pacchetti NuGet scaricati da Visual Studio (non usati dal progetto)
+/packages/
 *.vcxproj
 *.vcxproj.filters
 *.vcxproj.user

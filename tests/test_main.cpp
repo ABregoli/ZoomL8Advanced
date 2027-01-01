@@ -23,6 +23,8 @@
 //         (posizione, pausa, spostamento, loop, punti, fine), multitraccia
 //         sincronizzata, click al campione giusto, canali virtuali nel mixer,
 //         basi e click nel motore e nella registrazione.
+// Riascolto e sovraincisione: lettore delle registrazioni, allineamento al
+//         campione con ritardo compensato, registrazioni da salvare.
 // Effetti d'insert: vedi test_effects.cpp.
 // Fase 9: profili per brano (JSON, percorsi, archivio, copie, LOCK,
 //         esportazione), scalette, transizioni 50-500 ms, cambio di brano
@@ -2873,6 +2875,11 @@ static void testRecordingConfig()
     CHECK(r.ok && r.warnings.empty());
     CHECK(back.recording.format == zl8::SampleFormat::Float32);
     CHECK(back.recording.monitors && !back.recording.inputs && back.recording.master);
+    CHECK(back.review.outputPair == 0 && back.review.levelDb == 0.0f && back.review.latencyMs == -1.0f);
+    cfg.review = {1, -6.0f, 12.5f};
+    CHECK(zl8::saveConfig(tmp.path / "c.json", cfg, err));
+    r = zl8::loadConfig(tmp.path / "c.json", back);
+    CHECK(r.ok && r.warnings.empty() && back.review.outputPair == 1 && back.review.latencyMs == 12.5f);
     std::ofstream(tmp.path / "bad.json") << R"({"format":"ZoomL8Advanced.Config","version":1,"recording":{"format":"mp3"}})";
     r = zl8::loadConfig(tmp.path / "bad.json", back);
     CHECK(r.ok && !r.warnings.empty() && back.recording.format == zl8::SampleFormat::Pcm24);
@@ -4080,6 +4087,215 @@ static void testRecordingCrashSafety()
 }
 
 /**
+ * @brief Aspetta una condizione facendo girare il motore con ingressi muti.
+ * @param rig Motore di prova.
+ * @param done Condizione da aspettare.
+ * @return true se la condizione si avvera entro 5 secondi.
+ */
+template <typename F>
+static bool runUntil(OfflineRig& rig, F done)
+{
+    for(int i = 0; i < 2500 && !done(); ++i){
+        rig.run(1, [](unsigned, size_t) { return 0.0f; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return done();
+}
+
+/**
+ * @brief Verifica il riascolto: posizione, traccia che parte più avanti, volume, fine e pausa.
+ */
+static void testTakePlayer()
+{
+    TempDir tmp("take");
+    std::vector<float> a(48000), b(4800);
+    for(size_t i = 0; i < a.size(); ++i){
+        a[i] = 0.25f + static_cast<float>(i) * 1e-6f;
+    }
+    std::fill(b.begin(), b.end(), 0.5f);
+    CHECK(writeWavFloat(tmp.path / "a.wav", 1, 48000, a));
+    CHECK(writeWavFloat(tmp.path / "b.wav", 1, 48000, b));
+    zl8::TakePlayer p;
+    std::string err, warn;
+    CHECK(!p.load({}, err) && !p.loaded());
+    CHECK(!p.load({{tmp.path / "manca.wav", 0}}, err) && !err.empty());
+    CHECK(p.load({{tmp.path / "a.wav", 0}, {tmp.path / "manca.wav", 0}, {tmp.path / "b.wav", 24000}}, err, &warn));
+    CHECK(!warn.empty());
+    CHECK(std::fabs(p.duration() - 1.0) < 1e-9);
+
+    std::vector<float> l(256), r(256);
+    // Aspetta che la coda sia pronta: il primo blocco utile parte dalla posizione chiesta.
+    auto firstBlock = [&] {
+        for(int i = 0; i < 2500; ++i){
+            if(p.render(l.data(), r.data(), 256)){
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    CHECK(!p.render(l.data(), r.data(), 256));  // fermo
+    CHECK(p.seekFrame(23936) == 23936);
+    p.play();
+    CHECK(firstBlock());
+    CHECK(p.positionFrames() == 23936 + 256);
+    // Il primo blocco sale in rampa: il secondo è a regime.
+    CHECK(p.render(l.data(), r.data(), 256));
+    CHECK(std::fabs(l[0] - (a[24192] + 0.5f)) < 1e-5f && l[0] == r[0]);
+    // La seconda traccia finisce a 28800.
+    CHECK(p.seekFrame(28544) == 28544);
+    CHECK(firstBlock());
+    CHECK(p.render(l.data(), r.data(), 256));
+    CHECK(std::fabs(l[10] - a[28810]) < 1e-5f);
+    // Traccia esclusa dall'ascolto: effetto entro un blocco.
+    p.setTrackGain(0, 0.0f);
+    CHECK(p.render(l.data(), r.data(), 256));
+    CHECK(p.render(l.data(), r.data(), 256));
+    CHECK(l[0] == 0.0f);
+    p.setTrackGain(0, 1.0f);
+    // Pausa: un blocco in dissolvenza, che non conta come avanzamento, poi silenzio.
+    CHECK(p.render(l.data(), r.data(), 256));
+    p.pause();
+    CHECK(!p.render(l.data(), r.data(), 256));
+    CHECK(std::fabs(l[255]) < 1e-6f && std::fabs(l[0]) > 0.1f);
+    CHECK(!p.render(l.data(), r.data(), 256) && l[0] == 0.0f);
+    // Fine: si ferma da solo; con pastEnd il tempo prosegue in silenzio.
+    p.seekFrame(47900);
+    p.play();
+    CHECK(firstBlock());
+    CHECK(!p.playing() && p.positionFrames() == 48000);
+    p.seekFrame(47900);
+    p.play(true);
+    CHECK(firstBlock());
+    CHECK(p.render(l.data(), r.data(), 256));
+    CHECK(p.playing() && p.positionFrames() == 47900 + 512);
+    CHECK(p.underruns() == 0);
+    p.unload();
+    CHECK(!p.loaded() && !p.render(l.data(), r.data(), 256));
+}
+
+/**
+ * @brief Verifica la sovraincisione: la traccia nuova cade sul campione giusto, ritardo compensato.
+ */
+static void testOverdub()
+{
+    TempDir tmp("overdub");
+    // Registrazione originale: un impulso a 30000.
+    std::vector<float> orig(48000, 0.0f);
+    orig[30000] = 0.5f;
+    CHECK(writeWavFloat(tmp.path / "orig.wav", 1, 48000, orig));
+    constexpr size_t kDelay = 700;  // uscita 1 -> ingresso 1
+    OfflineRig rig(kDelay);
+    auto& p = rig.e.takes();
+    std::string err;
+    rig.e.setTakeOutput(0);
+    CHECK(p.load({{tmp.path / "orig.wav", 0}}, err));
+    constexpr int64_t kFrom = 20000;
+    CHECK(p.seekFrame(kFrom) == kFrom);
+    zl8::RecordOptions opt;
+    opt.followTransport = true;
+    opt.skipFrames = kDelay;
+    opt.firstNumber = 2;
+    auto& rec = rig.e.recorder();
+    const std::vector<zl8::RecordSource> one{{zl8::TapKind::Input, 0, 1, "In1 sovr. 1"}};
+    CHECK(rec.start(tmp.path / "Audio", one, 48000, zl8::SampleFormat::Float32, err, opt));
+    rig.run(8, [](unsigned, size_t) { return 0.0f; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    CHECK(rec.status().frames == 0);  // riascolto fermo: non registra niente
+    p.play(true);
+    CHECK(runUntil(rig, [&] { return p.positionFrames() >= 52000; }));  // oltre la fine dell'originale
+    auto st = rec.stop();
+    const int64_t end = p.positionFrames();
+    p.pause();
+    CHECK(st.frames == static_cast<uint64_t>(end - kFrom) - kDelay);
+    CHECK(rec.files()[0].filename() == "02_In1 sovr. 1.wav");
+    unsigned ch = 0, rate = 0, bits = 0;
+    const auto d = readWav(rec.files()[0], ch, rate, bits);
+    size_t best = 0;
+    for(size_t i = 0; i < d.size(); ++i){
+        best = std::fabs(d[i]) > std::fabs(d[best]) ? i : best;
+    }
+    // Se nessun campione è mancato, chi suona sul colpo viene registrato sul colpo.
+    CHECK(p.underruns() > 0 || (!d.empty() && best == 30000 - kFrom));
+    // Numero già usato: il file esistente non viene sovrascritto.
+    CHECK(rec.start(tmp.path / "Audio", one, 48000, zl8::SampleFormat::Float32, err, opt));
+    rec.stop();
+    CHECK(rec.files()[0].filename() == "02_In1 sovr. 1_2.wav");
+}
+
+/**
+ * @brief Verifica le registrazioni da salvare: elenco, salvataggio, scarto, sovraincisioni, recupero.
+ */
+static void testPendingSessions()
+{
+    TempDir tmp("pending");
+    const auto root = tmp.path / "Recordings";
+    const auto pend = root / zl8::kPendingFolder;
+    std::string err;
+    CHECK(zl8::findPendingSessions(root).empty());
+    fs::path dir;
+    CHECK(zl8::createSessionFolders(pend, "Prova", dir, err));
+    CHECK(writeWavFloat(dir / "Audio" / "01_A.wav", 1, 48000, std::vector<float>(4800, 0.1f)));
+    CHECK(writeWavFloat(dir / "Audio" / "02_A.wav", 1, 48000, std::vector<float>(1000, 0.1f)));
+    zl8::SessionInfo info;
+    info.name = "Prova";
+    info.stopped = "2027-01-01T10:00:00";
+    info.sampleRate = 48000;
+    info.sources = {{zl8::TapKind::Input, 0, 1, "A"}, {zl8::TapKind::Input, 0, 1, "A sovr. 1"}};
+    info.files = {"Audio/01_A.wav", "Audio/02_A.wav"};
+    info.takes = {{0, 4800, 0, true, 0.0f}, {4500, 1000, 1, false, -6.0f}};
+    CHECK(zl8::sessionLength(info) == 5500);
+    CHECK(zl8::writeSessionInfo(dir, info, err));
+    zl8::SessionInfo back;
+    CHECK(zl8::readSessionInfo(dir, back, err));
+    CHECK(back.takes.size() == 2 && back.takes[1].offsetFrames == 4500 && back.takes[1].take == 1);
+    CHECK(!back.takes[1].listen && back.takes[1].gainDb == -6.0f && back.sources[1].name == "A sovr. 1");
+    CHECK(zl8::sessionTrackPath(dir, back, 1) == dir / "Audio" / "02_A.wav");
+    CHECK(zl8::findPendingSessions(root).size() == 1);
+
+    // Blocco durante la sovraincisione: la durata resta la fine più lontana.
+    info.stopped.clear();
+    CHECK(zl8::writeSessionInfo(dir, info, err));
+    CHECK(zl8::findInterruptedSessions(pend).size() == 1);
+    uint64_t frames = 0;
+    CHECK(zl8::recoverSession(dir, frames, err));
+    CHECK(frames == 5500);
+    CHECK(zl8::readSessionInfo(dir, back, err) && back.recovered && back.takes[1].frames == 1000);
+
+    // Salvataggio: mai sopra una sessione esistente; "Da salvare" vuota viene tolta.
+    fs::create_directories(root / "Brano");
+    fs::path saved;
+    CHECK(zl8::savePendingSession(dir, root, "Brano", saved, err));
+    CHECK(saved.filename() == "Brano_2" && fs::exists(saved / "Audio" / "01_A.wav"));
+    CHECK(!fs::exists(dir) && !fs::exists(pend));
+    CHECK(zl8::readSessionInfo(saved, back, err) && back.name == "Brano_2");
+
+    // Si toglie solo l'ultima sovraincisione, mai l'originale.
+    CHECK(zl8::removeLastTake(saved, back, err));
+    CHECK(back.takes.size() == 1 && back.frames == 4800);
+    CHECK(!fs::exists(saved / "Audio" / "02_A.wav") && fs::exists(saved / "Audio" / "01_A.wav"));
+    CHECK(!zl8::removeLastTake(saved, back, err));
+
+    // Lo scarto elimina solo dentro "Da salvare".
+    CHECK(!zl8::discardPendingSession(saved, err) && fs::exists(saved));
+    CHECK(zl8::createSessionFolders(pend, "Via", dir, err));
+    CHECK(zl8::discardPendingSession(dir, err) && !fs::exists(dir));
+
+    // Percorsi fuori dalla sessione ignorati; sessioni vecchie: i mix non si ascoltano.
+    const auto old = root / "Vecchia";
+    fs::create_directories(old);
+    std::ofstream(old / "InfoSessione.json")
+        << R"({"format":"ZoomL8Advanced.Session","sampleRate":48000,"frames":480,"tracks":[)"
+           R"({"name":"CH1","source":"input","index":0,"channels":1,"file":"Audio/01_CH1.wav"},)"
+           R"({"name":"Mix Master","source":"master","index":0,"channels":2,"file":"Audio/02_Mix.wav"},)"
+           R"({"name":"X","source":"input","index":1,"channels":1,"file":"../fuori.wav"}]})";
+    CHECK(zl8::readSessionInfo(old, back, err));
+    CHECK(back.files.size() == 2 && back.takes[0].listen && !back.takes[1].listen && back.takes[0].frames == 480);
+    std::ofstream(old / "InfoSessione.json") << "rotto";
+    CHECK(!zl8::readSessionInfo(old, back, err) && !err.empty());
+}
+
+/**
  * @brief Verifica gli aggiornamenti e i nomi delle note.
  */
 static void testUpdatesAndNotes()
@@ -4314,6 +4530,9 @@ int main(int argc, char** argv)
     testSongSwitch();
     testUpdatesAndNotes();
     testRecordingCrashSafety();
+    testTakePlayer();
+    testOverdub();
+    testPendingSessions();
     testEffects();
     testScore();
     testTuner();
