@@ -136,61 +136,96 @@ constexpr MixerProfile kProfiles[] = {
 constexpr MixerProfile kStereoMix{"zoom-stereo-mix", "zoom-stereo-mix", "Zoom LiveTrak in Stereo Mix", K::LiveTrak,
                                   "zoom", "", 2, 2, "", &kStereoLayout, false, ""};
 
-std::string lowerCopy(std::string s) {
+/**
+ * @brief Restituisce una copia del testo in minuscolo.
+ * @param s Testo da elaborare.
+ * @return Una copia del testo in minuscolo.
+ */
+std::string lowerCopy(std::string s)
+{
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
 }
 
-// true se una delle parole di 'list' (separate da '|') soddisfa 'pred'.
+/**
+ * @brief Verifica se almeno una parola dell'elenco soddisfa una condizione.
+ *
+ * true se una delle parole di 'list' (separate da '|') soddisfa 'pred'.
+ * @param list Parole separate dal carattere '|'.
+ * @param pred Condizione da verificare.
+ * @return true se almeno una la soddisfa, altrimenti false.
+ */
 template <typename Pred>
-bool anyOf(std::string_view list, Pred pred) {
-    while (!list.empty()) {
+bool anyOf(std::string_view list, Pred pred)
+{
+    while(!list.empty()){
         const size_t bar = list.find('|');
-        if (pred(list.substr(0, bar))) return true;
-        if (bar == std::string_view::npos) break;
+        if(pred(list.substr(0, bar))){
+            return true;
+        }
+        if(bar == std::string_view::npos){
+            break;
+        }
         list.remove_prefix(bar + 1);
     }
     return false;
 }
 
-} // namespace
+}  // namespace
 
-bool hasWord(std::string_view text, std::string_view word) {
-    if (word.empty()) return false;
-    for (size_t pos = text.find(word); pos != std::string_view::npos; pos = text.find(word, pos + 1)) {
+bool hasWord(std::string_view text, std::string_view word)
+{
+    if(word.empty()){
+        return false;
+    }
+    for(size_t pos = text.find(word); pos != std::string_view::npos; pos = text.find(word, pos + 1)){
         const bool startOk = pos == 0 || !std::isalnum(static_cast<unsigned char>(text[pos - 1]));
         const size_t end = pos + word.size();
         const bool endOk = end >= text.size() || !std::isalnum(static_cast<unsigned char>(text[end]));
-        if (startOk && endOk) return true;
+        if(startOk && endOk){
+            return true;
+        }
     }
     return false;
 }
 
-std::span<const MixerProfile> mixerCatalog() { return kProfiles; }
+std::span<const MixerProfile> mixerCatalog()
+{
+    return kProfiles;
+}
 
-const char* deviceKindName(DeviceKind k) {
-    switch (k) {
-    case DeviceKind::LiveTrak: return "Mixer Zoom LiveTrak";
-    case DeviceKind::Interface: return "Interfacce audio Zoom";
-    case DeviceKind::Recorder: return "Registratori Zoom con funzione di interfaccia";
-    case DeviceKind::OtherBrand: return "Mixer USB di altre marche";
+const char* deviceKindName(DeviceKind k)
+{
+    switch(k){
+        case DeviceKind::LiveTrak: return "Mixer Zoom LiveTrak";
+        case DeviceKind::Interface: return "Interfacce audio Zoom";
+        case DeviceKind::Recorder: return "Registratori Zoom con funzione di interfaccia";
+        case DeviceKind::OtherBrand: return "Mixer USB di altre marche";
     }
     return "?";
 }
 
-const MixerProfile* findMixerProfile(std::string_view id) {
-    for (const auto& p : kProfiles)
-        if (p.id == id) return &p;
+const MixerProfile* findMixerProfile(std::string_view id)
+{
+    for(const auto& p : kProfiles){
+        if(p.id == id){
+            return &p;
+        }
+    }
     return id == kStereoMix.id ? &kStereoMix : nullptr;
 }
 
-const MixerProfile& referenceMixer() { return kProfiles[0]; }
+const MixerProfile& referenceMixer()
+{
+    return kProfiles[0];
+}
 
-const MixerProfile* detectMixer(const std::string& deviceName) {
+const MixerProfile* detectMixer(const std::string& deviceName)
+{
     const std::string n = lowerCopy(deviceName);
     const bool zoom = n.find("zoom") != std::string::npos || n.find("livetrak") != std::string::npos ||
                       n.find("podtrak") != std::string::npos;
-    for (const auto& p : kProfiles) {
+    for(const auto& p : kProfiles){
         const bool brand = p.brand == "zoom"
                                ? zoom
                                : anyOf(p.brand, [&](std::string_view b) { return n.find(b) != std::string::npos; });
@@ -200,42 +235,59 @@ const MixerProfile* detectMixer(const std::string& deviceName) {
             const bool distinctive = p.kind == DeviceKind::LiveTrak && w.size() > 1 && w[1] == '-';
             return (brand || distinctive) && hasWord(n, w);
         });
-        if (match) return &p;
+        if(match){
+            return &p;
+        }
     }
     return nullptr;
 }
 
-const MixerProfile* chooseMixer(const std::string& setting, const MixerProfile* detected, unsigned inputs) {
+const MixerProfile* chooseMixer(const std::string& setting, const MixerProfile* detected, unsigned inputs)
+{
     const MixerProfile* p = detected;
-    if (setting == kGenericMixerId) {
+    if(setting == kGenericMixerId){
         p = nullptr;
-    } else if (const auto* wanted = findMixerProfile(setting)) {
+    }
+    else if(const auto* wanted = findMixerProfile(setting)){
         // La scelta a mano vale per un dispositivo della stessa famiglia o, se
         // il nome non dice nulla, con lo stesso numero di ingressi. Altrimenti
         // (es. scheda del PC al posto del mixer) i nomi sarebbero sbagliati.
-        if (detected ? detected->family == wanted->family : inputs == wanted->inputs) p = wanted;
+        if(detected ? detected->family == wanted->family : inputs == wanted->inputs){
+            p = wanted;
+        }
     }
-    if (p && p->stereoMix && inputs > 0 && inputs <= 2) return &kStereoMix;
+    if(p && p->stereoMix && inputs > 0 && inputs <= 2){
+        return &kStereoMix;
+    }
     return p;
 }
 
-std::string mixerInputName(const MixerProfile* mixer, unsigned index) {
-    if (mixer && mixer->layout && index < mixer->layout->inputs.size()) return mixer->layout->inputs[index];
+std::string mixerInputName(const MixerProfile* mixer, unsigned index)
+{
+    if(mixer && mixer->layout && index < mixer->layout->inputs.size()){
+        return mixer->layout->inputs[index];
+    }
     return "In " + std::to_string(index + 1);
 }
 
-std::string mixerOutputName(const MixerProfile* mixer, unsigned index) {
-    if (mixer && mixer->layout && index < 4) {
+std::string mixerOutputName(const MixerProfile* mixer, unsigned index)
+{
+    if(mixer && mixer->layout && index < 4){
         const auto& r = mixer->layout->returns[index / 2];
         const int in = r.firstInput < 0 ? -1 : r.firstInput + static_cast<int>(index % 2);
-        if (in >= 0) return "USB" + std::to_string(index + 1) + " > " + mixer->layout->inputs[static_cast<size_t>(in)];
+        if(in >= 0){
+            return "USB" + std::to_string(index + 1) + " > " + mixer->layout->inputs[static_cast<size_t>(in)];
+        }
     }
     return "Out " + std::to_string(index + 1);
 }
 
-std::string returnRoutingLabel(const MixerProfile* mixer) {
-    if (!mixer || !mixer->layout || mixer->layout->returns[0].firstInput < 0) return "RITORNO USB";
+std::string returnRoutingLabel(const MixerProfile* mixer)
+{
+    if(!mixer || !mixer->layout || mixer->layout->returns[0].firstInput < 0){
+        return "RITORNO USB";
+    }
     return std::string("RITORNO ") + mixer->layout->returns[0].channel + " / " + mixer->layout->returns[1].channel;
 }
 
-} // namespace zl8
+}  // namespace zl8

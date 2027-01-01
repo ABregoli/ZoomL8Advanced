@@ -46,7 +46,7 @@ typedef struct ElementData
 ## 3. Formattazione del codice
 
 - Usare le parentesi graffe `{}` per tutti i blocchi `if`, `else`, `while`, `for`, `switch`, `try` e `catch`, anche quando contengono una sola istruzione.
-- Posizionare la parentesi graffa di apertura su una nuova riga rispetto alla dichiarazione del costrutto o della funzione. La parentesi di chiusura deve essere allineata con l'inizio del costrutto.
+- Posizionare la parentesi graffa di apertura sulla stessa riga della dichiarazione del costrutto di controllo. Per funzioni, classi, strutture e blocchi `case`, posizionarla su una nuova riga. La parentesi di chiusura deve essere allineata con l'inizio del costrutto.
 - Non inserire spazi tra il nome di una funzione o di un costrutto di controllo e la parentesi tonda: `funzione()`, `if(condizione)`, `for(...)`.
 - Non inserire spazi tra il nome di un array e le parentesi quadre: `buffer[indice]`.
 - Le etichette `case` e `default` devono terminare con `:`; racchiudere il corpo di ciascun caso tra parentesi graffe quando serve a delimitare chiaramente il relativo ambito. Non aggiungere parentesi graffe attorno alle sole etichette, perché non costituiscono blocchi autonomi.

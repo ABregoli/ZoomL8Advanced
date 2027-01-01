@@ -13,18 +13,24 @@ extern int g_failures;
 extern int g_checks;
 
 #define CHECK(cond)                                                                 \
-    do {                                                                            \
+    do{                                                                            \
         ++g_checks;                                                                 \
-        if (!(cond)) {                                                              \
+        if(!(cond)){                                                               \
             ++g_failures;                                                           \
             std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << "  " #cond "\n"; \
         }                                                                           \
-    } while (0)
+    } while(0)
 
 namespace fs = std::filesystem;
 
 namespace {
-void writeFile(const fs::path& p, const std::string& text) {
+/**
+ * @brief Scrive un file di testo.
+ * @param p Percorso del file.
+ * @param text Contenuto da scrivere.
+ */
+void writeFile(const fs::path& p, const std::string& text)
+{
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
     f << text;
 }
@@ -34,10 +40,15 @@ const char* kExeSuffix = ".exe";
 #else
 const char* kExeSuffix = "";
 #endif
-} // namespace
+}  // namespace
 
-// File e risposte costruiti male o apposta: rifiutati senza eccezioni.
-static void testHostileInput() {
+/**
+ * @brief Verifica che file e risposte costruiti male siano rifiutati.
+ *
+ * File e risposte costruiti male o apposta: rifiutati senza eccezioni.
+ */
+static void testHostileInput()
+{
     std::string err;
     zl8::SongProfile p;
     zl8::Setlist sl;
@@ -63,24 +74,31 @@ static void testHostileInput() {
     // Spartiti: testo non UTF-8, durate infinite, numeri enormi, ripetizioni senza fine.
     auto score = [&](const std::string& measures, zl8::Score& s) {
         return zl8::parseMusicXml("<score-partwise><part-list><score-part id=\"P\"/></part-list><part id=\"P\">" + measures +
-                                      "</part></score-partwise>", s, err);
+                                      "</part></score-partwise>",
+                                  s, err);
     };
     const std::string pitch = "<note><pitch><step>C</step><octave>4</octave></pitch><duration>";
     zl8::Score s;
     CHECK(score("<measure number=\"1\"><direction><direction-type><rehearsal>A\xFF\xC3\xA8</rehearsal></direction-type></direction>" +
-                    pitch + "1</duration></note></measure>", s));
+                    pitch + "1</duration></note></measure>",
+                s));
     CHECK(s.marks.size() == 1 && s.marks[0].text == "A?\xC3\xA8");
-    for (const char* d : {"1e300", "inf", "nan", "-5", "100000000"}) {
+    for(const char* d : {"1e300", "inf", "nan", "-5", "100000000"}){
         CHECK(score("<measure number=\"1\">" + pitch + d + "</duration></note></measure>", s));
         CHECK(s.length() > 0 && s.length() <= 1024);
     }
     CHECK(score("<measure number=\"1\"><attributes><time><beats>99999999999</beats><beat-type>4</beat-type></time></attributes>"
-                "<note><pitch><step>C</step><octave>2000000000</octave></pitch><duration>1</duration></note></measure>", s));
+                "<note><pitch><step>C</step><octave>2000000000</octave></pitch><duration>1</duration></note></measure>",
+                s));
     CHECK(s.notes.size() == 1 && s.notes[0].midi < 200);
     std::string many;
-    for (int i = 0; i < 400; ++i) many += pitch + "900</duration></note>";
+    for(int i = 0; i < 400; ++i){
+        many += pitch + "900</duration></note>";
+    }
     std::string rep;
-    for (int i = 0; i < 40; ++i) rep += "<measure>" + many + "<barline><repeat direction=\"backward\" times=\"16\"/></barline></measure>";
+    for(int i = 0; i < 40; ++i){
+        rep += "<measure>" + many + "<barline><repeat direction=\"backward\" times=\"16\"/></barline></measure>";
+    }
     CHECK(score(rep, s) && s.length() <= 200000 && s.notes.size() <= 2000000);
 
     // Nomi fuori dalla codifica di Windows (path::string() lancerebbe un'eccezione).
@@ -90,7 +108,9 @@ static void testHostileInput() {
     zl8::scanSdCard(root);
     const auto card = zl8::scanSdCard(odd);
     CHECK(card.l8 && card.projects.size() == 1 && card.projects[0].name == "\xE9\x9F\xB3\xE6\xA5\xBD \xF0\x9F\x8E\xBB");
-    if (!card.projects.empty()) CHECK(zl8::sdCopyPlan(card.projects[0], root / "copie").size() == 1);
+    if(!card.projects.empty()){
+        CHECK(zl8::sdCopyPlan(card.projects[0], root / "copie").size() == 1);
+    }
 #ifndef _WIN32
     zl8::AppConfig cfg;
     CHECK(zl8::saveConfig(root / "user.json", cfg, err));
@@ -100,7 +120,11 @@ static void testHostileInput() {
     fs::remove_all(root, ec);
 }
 
-void testRebuildProgram() {
+/**
+ * @brief Verifica la ricompilazione e la reinstallazione del programma.
+ */
+void testRebuildProgram()
+{
     testHostileInput();
     zl8::AppConfig cfg;
     CHECK(cfg.updates.autoInstall);
@@ -133,20 +157,23 @@ void testRebuildProgram() {
     writeFile(src / "main.c", "int main(void) { return 1; }\n");
     int code = -1;
     std::vector<std::string> conf = {ZL8_TEST_CMAKE, "-S", src.string(), "-B", bin.string(), "-G", ZL8_TEST_GENERATOR};
-    if (std::string(ZL8_TEST_GENERATOR_PLATFORM).size()) {
+    if(std::string(ZL8_TEST_GENERATOR_PLATFORM).size()){
         conf.push_back("-A");
         conf.push_back(ZL8_TEST_GENERATOR_PLATFORM);
     }
     const bool configured = zl8::runProgram(conf, out, code, err) && code == 0;
     CHECK(configured);
-    if (!configured) {
-        std::cerr << "configurazione del progetto di prova non riuscita:\n" << out << err << "\n";
+    if(!configured){
+        std::cerr << "configurazione del progetto di prova non riuscita:\n"
+                  << out << err << "\n";
         return;
     }
     b.binaryDir = bin.string();
     b.buildConfig = "Debug";
     const bool multiConfig = fs::exists(bin / "prova.sln");
-    if (!multiConfig) b.buildConfig.clear();  // Ninja / Makefile: configurazione singola
+    if(!multiConfig){
+        b.buildConfig.clear();  // Ninja / Makefile: configurazione singola
+    }
     const fs::path exe = (multiConfig ? bin / "Debug" : bin) / (std::string("ZoomL8Advanced") + kExeSuffix);
 
     // 1. Prima compilazione (eseguibile non ancora presente).
@@ -174,7 +201,9 @@ void testRebuildProgram() {
     const fs::path installed = prefix / "bin" / (std::string("ZoomL8Advanced") + kExeSuffix);
     CHECK(zl8::rebuildProgram(b, installed, out, err));
     CHECK(fs::exists(installed));
-    if (fs::exists(installed)) CHECK(zl8::runProgram({installed.string()}, out, code, err) && code == 9);
+    if(fs::exists(installed)){
+        CHECK(zl8::runProgram({installed.string()}, out, code, err) && code == 9);
+    }
 
     std::error_code ec;
     fs::remove_all(root, ec);

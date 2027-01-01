@@ -16,56 +16,96 @@ extern int g_failures;
 extern int g_checks;
 
 #define CHECK(cond)                                                                 \
-    do {                                                                            \
+    do{                                                                            \
         ++g_checks;                                                                 \
-        if (!(cond)) {                                                              \
+        if(!(cond)){                                                               \
             ++g_failures;                                                           \
             std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << "  " #cond "\n"; \
         }                                                                           \
-    } while (0)
+    } while(0)
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kFs = 48000;
 
-// Elabora un segnale a blocchi di 256 campioni.
-std::vector<float> run(zl8::FxChain& fx, const std::vector<float>& in) {
+/**
+ * @brief Elabora un segnale a blocchi di 256 campioni.
+ * @param fx Impostazioni della catena di effetti.
+ * @param in Segnale di ingresso.
+ * @return Segnale elaborato.
+ */
+std::vector<float> run(zl8::FxChain& fx, const std::vector<float>& in)
+{
     std::vector<float> out(in.size());
-    for (size_t i = 0; i < in.size(); i += 256) {
+    for(size_t i = 0; i < in.size(); i += 256){
         const auto n = static_cast<unsigned>(std::min<size_t>(256, in.size() - i));
         fx.process(in.data() + i, out.data() + i, n);
     }
     return out;
 }
 
-std::vector<float> sine(double hz, float amp, size_t n) {
+/**
+ * @brief Genera una sinusoide.
+ * @param hz Frequenza in Hz.
+ * @param amp Ampiezza del segnale.
+ * @param n Numero di campioni.
+ * @return Campioni generati.
+ */
+std::vector<float> sine(double hz, float amp, size_t n)
+{
     std::vector<float> v(n);
-    for (size_t i = 0; i < n; ++i) v[i] = amp * static_cast<float>(std::sin(2 * kPi * hz * static_cast<double>(i) / kFs));
+    for(size_t i = 0; i < n; ++i){
+        v[i] = amp * static_cast<float>(std::sin(2 * kPi * hz * static_cast<double>(i) / kFs));
+    }
     return v;
 }
 
-// Rumore pseudo-casuale riproducibile in [-a, a].
-std::vector<float> noise(float amp, size_t n) {
+/**
+ * @brief Rumore pseudo-casuale riproducibile in [-a, a].
+ * @param amp Ampiezza del segnale.
+ * @param n Numero di campioni.
+ * @return Campioni generati.
+ */
+std::vector<float> noise(float amp, size_t n)
+{
     std::vector<float> v(n);
     uint32_t s = 12345;
-    for (auto& x : v) {
+    for(auto& x : v){
         s = s * 1664525u + 1013904223u;
         x = amp * (static_cast<float>(s >> 8) / 8388608.0f - 1.0f);
     }
     return v;
 }
 
-double rms(const std::vector<float>& v, size_t from, size_t to) {
+/**
+ * @brief Restituisce il valore efficace di un tratto del segnale.
+ * @param v Campioni da esaminare.
+ * @param from Primo campione dell'intervallo.
+ * @param to Campione finale escluso.
+ * @return Il valore efficace di un tratto del segnale.
+ */
+double rms(const std::vector<float>& v, size_t from, size_t to)
+{
     double s = 0;
-    for (size_t i = from; i < to; ++i) s += double(v[i]) * v[i];
+    for(size_t i = from; i < to; ++i){
+        s += double(v[i]) * v[i];
+    }
     return std::sqrt(s / double(std::max<size_t>(1, to - from)));
 }
 
-// Ampiezza di una frequenza (Goertzel) nel tratto [from, to).
-double toneAmp(const std::vector<float>& v, size_t from, size_t to, double hz) {
+/**
+ * @brief Ampiezza di una frequenza (Goertzel) nel tratto [from, to).
+ * @param v Campioni da esaminare.
+ * @param from Primo campione dell'intervallo.
+ * @param to Campione finale escluso.
+ * @param hz Frequenza in Hz.
+ * @return Ampiezza della frequenza.
+ */
+double toneAmp(const std::vector<float>& v, size_t from, size_t to, double hz)
+{
     const double w = 2 * kPi * hz / kFs, c = 2 * std::cos(w);
     double s1 = 0, s2 = 0;
-    for (size_t i = from; i < to; ++i) {
+    for(size_t i = from; i < to; ++i){
         const double s0 = v[i] + c * s1 - s2;
         s2 = s1;
         s1 = s0;
@@ -74,25 +114,49 @@ double toneAmp(const std::vector<float>& v, size_t from, size_t to, double hz) {
     return 2 * std::sqrt(re * re + im * im) / double(to - from);
 }
 
-bool allFinite(const std::vector<float>& v) {
+/**
+ * @brief Indica se tutti i campioni sono finiti.
+ * @param v Campioni da esaminare.
+ * @return true se tutti i campioni sono finiti, altrimenti false.
+ */
+bool allFinite(const std::vector<float>& v)
+{
     return std::all_of(v.begin(), v.end(), [](float x) { return std::isfinite(x); });
 }
 
-float maxStep(const std::vector<float>& v) {
+/**
+ * @brief Restituisce la differenza massima fra campioni vicini.
+ * @param v Campioni da esaminare.
+ * @return La differenza massima fra campioni vicini.
+ */
+float maxStep(const std::vector<float>& v)
+{
     float m = 0;
-    for (size_t i = 1; i < v.size(); ++i) m = std::max(m, std::fabs(v[i] - v[i - 1]));
+    for(size_t i = 1; i < v.size(); ++i){
+        m = std::max(m, std::fabs(v[i] - v[i - 1]));
+    }
     return m;
 }
 
-zl8::FxChain makeChain(const zl8::FxSettings& s) {
+/**
+ * @brief Crea una catena di effetti già preparata.
+ * @param s Impostazioni della catena di effetti.
+ * @return Catena pronta.
+ */
+zl8::FxChain makeChain(const zl8::FxSettings& s)
+{
     zl8::FxChain fx;
     fx.prepare(kFs);
     fx.setTarget(s);
     return fx;
 }
-} // namespace
+}  // namespace
 
-static void testFxNeutral() {
+/**
+ * @brief Verifica che la catena spenta non cambi il segnale.
+ */
+static void testFxNeutral()
+{
     // Catena spenta: uscita identica all'ingresso, nessun lavoro.
     zl8::FxSettings s;
     auto fx = makeChain(s);
@@ -120,7 +184,11 @@ static void testFxNeutral() {
     CHECK(!fx.active());
 }
 
-static void testFxCompressor() {
+/**
+ * @brief Verifica il compressore.
+ */
+static void testFxCompressor()
+{
     zl8::FxSettings s;
     s.enabled = true;
     s.comp.on = true;
@@ -139,7 +207,11 @@ static void testFxCompressor() {
     CHECK(std::fabs(rms(quiet, 24000, 48000) - 0.01 / std::sqrt(2.0)) < 0.001);
 }
 
-static void testFxBody() {
+/**
+ * @brief Verifica il corpo acustico.
+ */
+static void testFxBody()
+{
     zl8::FxSettings s;
     s.enabled = true;
     s.body.on = true;
@@ -171,7 +243,11 @@ static void testFxBody() {
     CHECK(std::fabs(rms(o2, 48000, 96000) - rms(in, 48000, 96000)) < 1e-3);
 }
 
-static void testFxDrive() {
+/**
+ * @brief Verifica la saturazione.
+ */
+static void testFxDrive()
+{
     zl8::FxSettings s;
     s.enabled = true;
     s.drive.on = true;
@@ -205,7 +281,11 @@ static void testFxDrive() {
     CHECK(toneAmp(out, 24000, 48000, 3000) < 0.01 * toneAmp(out, 24000, 48000, 1000));
 }
 
-static void testFxTimeEffects() {
+/**
+ * @brief Verifica chorus, delay e riverbero.
+ */
+static void testFxTimeEffects()
+{
     // Delay: eco al tempo impostato.
     zl8::FxSettings s;
     s.enabled = true;
@@ -252,12 +332,18 @@ static void testFxTimeEffects() {
     out = run(ch, tone);
     CHECK(allFinite(out));
     double diff = 0;
-    for (size_t i = 24000; i < 48000; ++i) diff = std::max(diff, double(std::fabs(out[i] - tone[i])));
+    for(size_t i = 24000; i < 48000; ++i){
+        diff = std::max(diff, double(std::fabs(out[i] - tone[i])));
+    }
     CHECK(diff > 0.01);
     CHECK(rms(out, 24000, 48000) > 0.5 * rms(tone, 24000, 48000));
 }
 
-static void testFxNoClicks() {
+/**
+ * @brief Verifica che i cambi di impostazione non producano click.
+ */
+static void testFxNoClicks()
+{
     // Accensioni, spegnimenti e cambi di modello/tipo durante un suono: nessun salto.
     zl8::FxSettings s;
     s.enabled = true;
@@ -273,21 +359,53 @@ static void testFxNoClicks() {
         worst = std::max(worst, maxStep(joined));
         prev = out;
     };
-    s.body.on = true; fx.setTarget(s); step();
-    s.drive.on = true; fx.setTarget(s); step();
-    s.body.model = zl8::BodyModel::Viola; fx.setTarget(s); step(); step();
-    s.drive.type = zl8::DriveType::Fuzz; fx.setTarget(s); step(); step();
-    s.comp.on = true; s.tone.on = true; s.chorus.on = true; s.delay.on = true; s.reverb.on = true;
-    fx.setTarget(s); step(); step();
-    s.tone.warmthDb = 12; s.delay.timeMs = 900; s.body.size = 1.3f; fx.setTarget(s); step(); step();
-    s.drive.on = false; s.body.on = false; fx.setTarget(s); step(); step();
-    s.enabled = false; fx.setTarget(s); step(); step();
+    s.body.on = true;
+    fx.setTarget(s);
+    step();
+    s.drive.on = true;
+    fx.setTarget(s);
+    step();
+    s.body.model = zl8::BodyModel::Viola;
+    fx.setTarget(s);
+    step();
+    step();
+    s.drive.type = zl8::DriveType::Fuzz;
+    fx.setTarget(s);
+    step();
+    step();
+    s.comp.on = true;
+    s.tone.on = true;
+    s.chorus.on = true;
+    s.delay.on = true;
+    s.reverb.on = true;
+    fx.setTarget(s);
+    step();
+    step();
+    s.tone.warmthDb = 12;
+    s.delay.timeMs = 900;
+    s.body.size = 1.3f;
+    fx.setTarget(s);
+    step();
+    step();
+    s.drive.on = false;
+    s.body.on = false;
+    fx.setTarget(s);
+    step();
+    step();
+    s.enabled = false;
+    fx.setTarget(s);
+    step();
+    step();
     // Il fuzz alza il livello: soglia larga, ma un click arriverebbe a ~0,5-1.
     CHECK(worst < sineStep * 8);
     CHECK(!fx.active());
 }
 
-static void testFxJsonAndPresets() {
+/**
+ * @brief Verifica JSON e preset pronti degli effetti.
+ */
+static void testFxJsonAndPresets()
+{
     zl8::FxSettings s;
     s.enabled = true;
     s.inputDb = 3;
@@ -331,7 +449,7 @@ static void testFxJsonAndPresets() {
     const auto& presets = zl8::builtinFxPresets();
     CHECK(presets.size() >= 6);
     const auto in = noise(0.1f, 96000);
-    for (const auto& pr : presets) {
+    for(const auto& pr : presets){
         zl8::FxSettings copy = pr.fx;
         zl8::sanitizeFx(copy);
         CHECK(copy == pr.fx);
@@ -340,12 +458,18 @@ static void testFxJsonAndPresets() {
         const auto out = run(fx, in);
         CHECK(allFinite(out));
         const double db = 20 * std::log10(rms(out, 48000, 96000) / rms(in, 48000, 96000));
-        if (!(db > -12 && db < 12)) std::cerr << "  preset " << pr.name << ": " << db << " dB\n";
+        if(!(db > -12 && db < 12)){
+            std::cerr << "  preset " << pr.name << ": " << db << " dB\n";
+        }
         CHECK(db > -12 && db < 12);
     }
 }
 
-static void testFxMixerAndEngine() {
+/**
+ * @brief Verifica gli effetti nel mixer e nel motore.
+ */
+static void testFxMixerAndEngine()
+{
     zl8::MixerModel m;
     m.setChannels(std::vector<std::string>(12, "ch"), nullptr);
     m.channel(3).fx = zl8::builtinFxPresets()[0].fx;
@@ -362,7 +486,9 @@ static void testFxMixerAndEngine() {
 
     // File precedente agli effetti: la catena attuale resta.
     auto j = nlohmann::json::parse(json);
-    for (auto& c : j["channels"]) c.erase("effects");
+    for(auto& c : j["channels"]){
+        c.erase("effects");
+    }
     CHECK(m2.fromJson(j.dump(), err));
     CHECK(m2.channel(3).fx.enabled);
 
@@ -372,14 +498,20 @@ static void testFxMixerAndEngine() {
     e.prepare(48000, 4096, 12, 4);
     zl8::MixerModel mm;
     mm.setChannels(std::vector<std::string>(12, "ch"), nullptr);
-    for (size_t i = 0; i < 12; ++i) mm.channel(i).mute = (i != 2);
+    for(size_t i = 0; i < 12; ++i){
+        mm.channel(i).mute = (i != 2);
+    }
     mm.channel(2).fx.enabled = true;
     mm.channel(2).fx.inputDb = 6.0206f;
     e.setMixer(mm.snapshot());
     e.setEffects(mm.fxSnapshot());
     std::vector<float> in(12 * 256, 0.0f), out(4 * 256, 0.0f);
-    for (unsigned i = 0; i < 256; ++i) in[2 * 256 + i] = 0.25f;
-    for (int b = 0; b < 20; ++b) e.process(in.data(), out.data(), 256, false, false);
+    for(unsigned i = 0; i < 256; ++i){
+        in[2 * 256 + i] = 0.25f;
+    }
+    for(int b = 0; b < 20; ++b){
+        e.process(in.data(), out.data(), 256, false, false);
+    }
     CHECK(std::fabs(out[100] - 0.35355f) < 1e-3f);
     CHECK(std::fabs(e.readInputMeter(2).peak - 0.25f) < 1e-3f);
     CHECK(std::fabs(e.readFxMeter(2).peak - 0.5f) < 1e-3f);
@@ -387,7 +519,11 @@ static void testFxMixerAndEngine() {
 }
 
 
-static void testFxUserPresets() {
+/**
+ * @brief Verifica i preset dell'utente.
+ */
+static void testFxUserPresets()
+{
     namespace fs = std::filesystem;
     const auto dir = fs::temp_directory_path() / "zl8_fx_presets_test";
     std::error_code ec;
@@ -428,15 +564,23 @@ static void testFxUserPresets() {
     // Elimina; un file non valido nella cartella viene ignorato.
     CHECK(store.remove("Assolo rock", err));
     CHECK(!store.remove("Assolo rock", err));
-    { std::ofstream(dir / "rotto.json") << "{non json"; }
+    {
+        std::ofstream(dir / "rotto.json") << "{non json";
+    }
     CHECK(store.list().size() == 2);
     // File di un preset salvato dalla versione precedente (senza descrizione).
-    { std::ofstream(dir / "vecchio.json") << zl8::fxPresetToJson(a, "Vecchio"); }
+    {
+        std::ofstream(dir / "vecchio.json") << zl8::fxPresetToJson(a, "Vecchio");
+    }
     CHECK(store.find("Vecchio") && store.find("Vecchio")->description.empty());
     fs::remove_all(dir, ec);
 }
 
-void testEffects() {
+/**
+ * @brief Esegue tutti i test degli effetti.
+ */
+void testEffects()
+{
     testFxNeutral();
     testFxCompressor();
     testFxBody();

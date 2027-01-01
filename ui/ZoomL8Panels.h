@@ -20,25 +20,25 @@ using zl8::gui::LitButton;
 class SettingsPanelUI : public Fl_Group {
 public:
   SettingsPanelUI(int X, int Y, int W, int H, const char *L = 0);
-  Fl_Choice *api;
-  Fl_Choice *inDev;
-  Fl_Choice *outDev;
-  Fl_Choice *model;
-  Fl_Button *models;
-  Fl_Choice *rate;
-  Fl_Choice *buffer;
-  Fl_Check_Button *demo;
-  Fl_Button *refresh;
-  Fl_Button *start;
-  Fl_Button *stop;
-  Fl_Button *save;
-  Fl_Choice *toneOut;
-  Fl_Light_Button *toneBtn;
-  Fl_Choice *latOut;
-  Fl_Choice *latIn;
-  Fl_Button *latBtn;
-  Fl_Box *latResult;
-  Fl_Box *engineInfo;
+  Fl_Choice *m_api;
+  Fl_Choice *m_inDev;
+  Fl_Choice *m_outDev;
+  Fl_Choice *m_model;
+  Fl_Button *m_models;
+  Fl_Choice *m_rate;
+  Fl_Choice *m_buffer;
+  Fl_Check_Button *m_demo;
+  Fl_Button *m_refresh;
+  Fl_Button *m_start;
+  Fl_Button *m_stop;
+  Fl_Button *m_save;
+  Fl_Choice *m_toneOut;
+  Fl_Light_Button *m_toneBtn;
+  Fl_Choice *m_latOut;
+  Fl_Choice *m_latIn;
+  Fl_Button *m_latBtn;
+  Fl_Box *m_latResult;
+  Fl_Box *m_engineInfo;
 };
 // RECORDING, colonna sinistra: trasporto, sessione, formato e tracce.
 #include <FL/Fl_Input.H>
@@ -46,21 +46,21 @@ public:
 class RecordingPanelUI : public Fl_Group {
 public:
   RecordingPanelUI(int X, int Y, int W, int H, const char *L = 0);
-  LitButton *recBtn;
-  LitButton *recPause;
-  Fl_Button *recStop;
-  Fl_Box *recTime;
-  Fl_Input *recName;
-  Fl_Button *newName;
-  Fl_Box *recFolder;
-  Fl_Button *recFolderBtn;
-  Fl_Choice *recFormat;
-  static Fl_Menu_Item menu_recFormat[];
-  Fl_Check_Button *recInputs;
-  Fl_Check_Button *recMaster;
-  Fl_Check_Button *recMonitors;
-  Fl_Check_Button *recBacking;
-  Fl_Check_Button *recClick;
-  Fl_Box *recInfoBox;
+  LitButton *m_recBtn;
+  LitButton *m_recPause;
+  Fl_Button *m_recStop;
+  Fl_Box *m_recTime;
+  Fl_Input *m_recName;
+  Fl_Button *m_newName;
+  Fl_Box *m_recFolder;
+  Fl_Button *m_recFolderBtn;
+  Fl_Choice *m_recFormat;
+  static Fl_Menu_Item menu_m_recFormat[];
+  Fl_Check_Button *m_recInputs;
+  Fl_Check_Button *m_recMaster;
+  Fl_Check_Button *m_recMonitors;
+  Fl_Check_Button *m_recBacking;
+  Fl_Check_Button *m_recClick;
+  Fl_Box *m_recInfoBox;
 };
 #endif

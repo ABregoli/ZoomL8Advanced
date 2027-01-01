@@ -29,33 +29,49 @@ namespace zl8 {
 namespace {
 
 constexpr double kTwoPi = 6.283185307179586;
-constexpr unsigned kMaxFrames = 8192;          // buffer interno massimo per callback
+constexpr unsigned kMaxFrames = 8192;  // buffer interno massimo per callback
 constexpr float kRmsWindowSec = 0.3f;
-constexpr float kClipThreshold = 0.999f;       // ~ -0,01 dBFS
-constexpr double kLatencyNoiseSec = 0.15;      // misura del rumore prima dell'impulso
-constexpr double kLatencyTimeoutSec = 1.5;     // ricerca dell'impulso
+constexpr float kClipThreshold = 0.999f;    // ~ -0,01 dBFS
+constexpr double kLatencyNoiseSec = 0.15;   // misura del rumore prima dell'impulso
+constexpr double kLatencyTimeoutSec = 1.5;  // ricerca dell'impulso
 constexpr unsigned kImpulseSamples = 4;
 constexpr float kImpulseLevel = 0.8f;
-constexpr double kMixRampSec = 0.010;          // rampe anti-click dei guadagni (10 ms)
+constexpr double kMixRampSec = 0.010;  // rampe anti-click dei guadagni (10 ms)
 
-float dbToLin(float db) { return std::pow(10.0f, db / 20.0f); }
+/**
+ * @brief Converte un livello in dB in guadagno lineare.
+ * @param db Livello in dB.
+ * @return Guadagno lineare.
+ */
+float dbToLin(float db)
+{
+    return std::pow(10.0f, db / 20.0f);
+}
 
-// Massimo atomico lock-free (usato dal callback, mai bloccante).
-void atomicMax(std::atomic<float>& a, float v) {
+/**
+ * @brief Aggiorna un valore atomico con il massimo fra quello attuale e uno nuovo.
+ *
+ * Massimo atomico lock-free (usato dal callback, mai bloccante).
+ * @param a Valore da aggiornare.
+ * @param v Valore da elaborare.
+ */
+void atomicMax(std::atomic<float>& a, float v)
+{
     float cur = a.load(std::memory_order_relaxed);
-    while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {
+    while(v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)){
     }
 }
 
-} // namespace
+}  // namespace
 
-const char* engineStateName(EngineState s) {
-    switch (s) {
-    case EngineState::Stopped: return "Fermo";
-    case EngineState::Running: return "In funzione";
-    case EngineState::Demo: return "DEMO";
-    case EngineState::Reconnecting: return "Riconnessione";
-    case EngineState::Error: return "Errore";
+const char* engineStateName(EngineState s)
+{
+    switch(s){
+        case EngineState::Stopped: return "Fermo";
+        case EngineState::Running: return "In funzione";
+        case EngineState::Demo: return "DEMO";
+        case EngineState::Reconnecting: return "Riconnessione";
+        case EngineState::Error: return "Errore";
     }
     return "?";
 }
@@ -63,19 +79,23 @@ const char* engineStateName(EngineState s) {
 // ---------------------------------------------------------------------------
 // DemoSource
 // ---------------------------------------------------------------------------
-void DemoSource::prepare(unsigned sampleRate, unsigned channels) {
-    sampleRate_ = sampleRate;
-    channels_ = std::min<unsigned>(channels, static_cast<unsigned>(phase_.size()));
-    frame_ = 0;
-    phase_.fill(0.0);
-    for (auto& p : pink_) p.fill(0.0f);
+void DemoSource::prepare(unsigned sampleRate, unsigned channels)
+{
+    m_sampleRate = sampleRate;
+    m_channels = std::min<unsigned>(channels, static_cast<unsigned>(m_phase.size()));
+    m_frame = 0;
+    m_phase.fill(0.0);
+    for(auto& p : m_pink){
+        p.fill(0.0f);
+    }
 }
 
-void DemoSource::render(float* out, unsigned channels, unsigned frames) noexcept {
-    const unsigned n = std::min(channels, channels_);
-    for (unsigned c = 0; c < channels; ++c) {
+void DemoSource::render(float* out, unsigned channels, unsigned frames) noexcept
+{
+    const unsigned n = std::min(channels, m_channels);
+    for(unsigned c = 0; c < channels; ++c){
         float* dst = out + static_cast<size_t>(c) * frames;
-        if (c >= n) {
+        if(c >= n){
             std::memset(dst, 0, sizeof(float) * frames);
             continue;
         }
@@ -84,97 +104,120 @@ void DemoSource::render(float* out, unsigned channels, unsigned frames) noexcept
         // muovere i meter.
         // Ingressi MASTER L/R (0 e 1 sullo L-8): rumore rosa basso, così il
         // loopback DEMO delle uscite resta riconoscibile (misura di latenza).
-        const bool master = c == master_ || c == master_ + 1;
+        const bool master = c == m_master || c == m_master + 1;
         const unsigned kind = master ? 1 : c % 4;
         const float levelScale = master ? 0.03f : 1.0f;
         const double freq = 110.0 * std::pow(2.0, (c % 12) / 4.0);
-        const double inc = kTwoPi * freq / sampleRate_;
-        double ph = phase_[c];
-        auto& pk = pink_[c];
-        for (unsigned i = 0; i < frames; ++i) {
-            const uint64_t f = frame_ + i;
-            const double t = static_cast<double>(f) / sampleRate_;
+        const double inc = kTwoPi * freq / m_sampleRate;
+        double ph = m_phase[c];
+        auto& pk = m_pink[c];
+        for(unsigned i = 0; i < frames; ++i){
+            const uint64_t f = m_frame + i;
+            const double t = static_cast<double>(f) / m_sampleRate;
             const float env = 0.35f + 0.25f * static_cast<float>(std::sin(kTwoPi * (0.2 + 0.05 * c) * t));
             float v = 0.0f;
-            switch (kind) {
-            case 0:
-            case 2:
-                v = static_cast<float>(std::sin(ph)) * env;
-                ph += inc;
-                if (ph > kTwoPi) ph -= kTwoPi;
-                break;
-            case 1: {
-                // Rumore rosa (filtro di Paul Kellet, versione economica).
-                rng_ ^= rng_ << 13;
-                rng_ ^= rng_ >> 17;
-                rng_ ^= rng_ << 5;
-                const float white = (static_cast<float>(rng_) / 4294967296.0f) * 2.0f - 1.0f;
-                pk[0] = 0.99765f * pk[0] + white * 0.0990460f;
-                pk[1] = 0.96300f * pk[1] + white * 0.2965164f;
-                pk[2] = 0.57000f * pk[2] + white * 1.0526913f;
-                v = (pk[0] + pk[1] + pk[2] + white * 0.1848f) * 0.12f * env;
-                break;
-            }
-            default: {
-                // Impulso tipo cassa a 120 BPM.
-                const uint64_t beat = sampleRate_ / 2;
-                const double tb = static_cast<double>(f % beat) / sampleRate_;
-                v = static_cast<float>(std::sin(kTwoPi * 60.0 * tb) * std::exp(-tb * 18.0)) * 0.7f;
-                break;
-            }
+            switch(kind){
+                case 0:
+                case 2:
+                    v = static_cast<float>(std::sin(ph)) * env;
+                    ph += inc;
+                    if(ph > kTwoPi){
+                        ph -= kTwoPi;
+                    }
+                    break;
+                case 1:
+                {
+                    // Rumore rosa (filtro di Paul Kellet, versione economica).
+                    m_rng ^= m_rng << 13;
+                    m_rng ^= m_rng >> 17;
+                    m_rng ^= m_rng << 5;
+                    const float white = (static_cast<float>(m_rng) / 4294967296.0f) * 2.0f - 1.0f;
+                    pk[0] = 0.99765f * pk[0] + white * 0.0990460f;
+                    pk[1] = 0.96300f * pk[1] + white * 0.2965164f;
+                    pk[2] = 0.57000f * pk[2] + white * 1.0526913f;
+                    v = (pk[0] + pk[1] + pk[2] + white * 0.1848f) * 0.12f * env;
+                    break;
+                }
+                default:
+                {
+                    // Impulso tipo cassa a 120 BPM.
+                    const uint64_t beat = m_sampleRate / 2;
+                    const double tb = static_cast<double>(f % beat) / m_sampleRate;
+                    v = static_cast<float>(std::sin(kTwoPi * 60.0 * tb) * std::exp(-tb * 18.0)) * 0.7f;
+                    break;
+                }
             }
             dst[i] = v * levelScale;
         }
-        phase_[c] = ph;
+        m_phase[c] = ph;
     }
-    frame_ += frames;
+    m_frame += frames;
 }
 
 // ---------------------------------------------------------------------------
 // OutputLimiter
 // ---------------------------------------------------------------------------
-void OutputLimiter::prepare(unsigned sampleRate, float ceilingDb) {
-    ceiling_ = dbToLin(ceilingDb);
-    gain_ = 1.0f;
-    releaseCoef_ = static_cast<float>(std::exp(-1.0 / (0.080 * sampleRate)));
-    lastReductionDb_ = 0;
+void OutputLimiter::prepare(unsigned sampleRate, float ceilingDb)
+{
+    m_ceiling = dbToLin(ceilingDb);
+    m_gain = 1.0f;
+    m_releaseCoef = static_cast<float>(std::exp(-1.0 / (0.080 * sampleRate)));
+    m_lastReductionDb = 0;
 }
 
-void OutputLimiter::process(float* const* channels, unsigned nChannels, unsigned frames) noexcept {
+void OutputLimiter::process(float* const* channels, unsigned nChannels, unsigned frames) noexcept
+{
     float minGain = 1.0f;
-    for (unsigned i = 0; i < frames; ++i) {
+    for(unsigned i = 0; i < frames; ++i){
         float peak = 0.0f;
-        for (unsigned c = 0; c < nChannels; ++c) peak = std::max(peak, std::fabs(channels[c][i]));
-        const float needed = peak > ceiling_ ? ceiling_ / peak : 1.0f;
-        if (needed < gain_) {
-            gain_ = needed; // attacco istantaneo
-        } else {
-            gain_ = needed + (gain_ - needed) * releaseCoef_; // rilascio esponenziale
-            if (gain_ > 1.0f) gain_ = 1.0f;
+        for(unsigned c = 0; c < nChannels; ++c){
+            peak = std::max(peak, std::fabs(channels[c][i]));
         }
-        minGain = std::min(minGain, gain_);
-        for (unsigned c = 0; c < nChannels; ++c) {
-            float v = channels[c][i] * gain_;
+        const float needed = peak > m_ceiling ? m_ceiling / peak : 1.0f;
+        if(needed < m_gain){
+            m_gain = needed;  // attacco istantaneo
+        }
+        else{
+            m_gain = needed + (m_gain - needed) * m_releaseCoef;  // rilascio esponenziale
+            if(m_gain > 1.0f){
+                m_gain = 1.0f;
+            }
+        }
+        minGain = std::min(minGain, m_gain);
+        for(unsigned c = 0; c < nChannels; ++c){
+            float v = channels[c][i] * m_gain;
             // Clamp finale: garantisce il tetto anche con NaN/Inf a monte.
-            if (!(v <= ceiling_)) v = (v != v) ? 0.0f : ceiling_;
-            if (v < -ceiling_) v = -ceiling_;
+            if(!(v <= m_ceiling)){
+                v = (v != v) ? 0.0f : m_ceiling;
+            }
+            if(v < -m_ceiling){
+                v = -m_ceiling;
+            }
             channels[c][i] = v;
         }
     }
-    lastReductionDb_ = minGain < 1.0f ? 20.0f * std::log10(minGain) : 0.0f;
+    m_lastReductionDb = minGain < 1.0f ? 20.0f * std::log10(minGain) : 0.0f;
 }
 
 // ---------------------------------------------------------------------------
 // Stato interno del motore
 // ---------------------------------------------------------------------------
-struct AtomicMeter {
+/**
+ * @brief Misuratore di livello condiviso fra i thread.
+ */
+typedef struct AtomicMeter
+{
     std::atomic<float> peak{0};
     std::atomic<float> rms{0};
     std::atomic<bool> clip{false};
-    float meanSquare = 0; // usato solo dal thread audio
-};
+    float meanSquare = 0;  // usato solo dal thread audio
+} AtomicMeter;
 
-struct AudioEngine::Impl {
+/**
+ * @brief Stato interno del motore audio.
+ */
+struct AudioEngine::Impl
+{
     // --- Controllo (thread GUI / watchdog), protetto da control ------------
     std::mutex control;
     AudioSettings settings;
@@ -207,9 +250,9 @@ struct AudioEngine::Impl {
     std::array<float*, kMaxChannels> outPtr{};
     DemoSource demoSource;
     OutputLimiter limiter;
-    SpectrumAnalyzer analyzer;   // Fase 4
-    ScoreFollower follower;      // spartito che segue l'esecuzione
-    Tuner tuner;                 // accordatore
+    SpectrumAnalyzer analyzer;  // Fase 4
+    ScoreFollower follower;     // spartito che segue l'esecuzione
+    Tuner tuner;                // accordatore
 
     std::array<AtomicMeter, kMaxChannels> inMeters;
     std::array<AtomicMeter, kMaxChannels> outMeters;
@@ -217,7 +260,7 @@ struct AudioEngine::Impl {
 
     // Mixer (Fase 3): parametri dalla GUI e stato delle rampe (solo thread audio).
     TripleBuffer<MixerSnapshot> mixerIn;
-    MixerSnapshot mixTarget;              // destinazione delle rampe
+    MixerSnapshot mixTarget;  // destinazione delle rampe
     std::array<float, kMaxChannels> startL{}, startR{};
     float startMaster = 0.0f;
     unsigned rampLen = 480, rampPos = 480;
@@ -226,12 +269,12 @@ struct AudioEngine::Impl {
     // Bus monitor (Fase 5): mandate pre-fader con rampe, EQ, fader del bus.
     TripleBuffer<MonitorSnapshot> monIn;
     MonitorSnapshot monTarget;
-    MonitorSnapshot monScratch;           // lettura dal TripleBuffer (niente copie sullo stack)
+    MonitorSnapshot monScratch;  // lettura dal TripleBuffer (niente copie sullo stack)
     std::array<std::array<float, kMaxChannels>, kMonitorBuses> monStartL{}, monStartR{};
     unsigned monRampPos = 480, monRampLen = 480;
     std::array<EqProcessor, kMonitorBuses> monEq;
-    std::vector<float> monBuf;            // kMonitorBuses x (L, R) x maxFrames
-    std::vector<float> monSum;            // somma mono per l'analizzatore
+    std::vector<float> monBuf;  // kMonitorBuses x (L, R) x maxFrames
+    std::vector<float> monSum;  // somma mono per l'analizzatore
     std::array<AtomicMeter, kMonitorBuses * 2> monMeters;
     float rmsCoef = 0.999f;
 
@@ -248,23 +291,23 @@ struct AudioEngine::Impl {
     BackingPlayer* multiSlot[2] = {&multiA, &multiB};
     std::atomic<int> activeSlot{0};
     std::atomic<float> slotFadeSec{0.1f};
-    int audioSlot = 0;                             // slot visto dal callback
-    int fadeFrom = -1;                             // slot in dissolvenza (-1 = nessuno)
+    int audioSlot = 0;  // slot visto dal callback
+    int fadeFrom = -1;  // slot in dissolvenza (-1 = nessuno)
     unsigned fadePos = 0, fadeLen = 1;
-    std::vector<float> fadeBuf;                    // kVirtClick canali x maxFrames (slot uscente)
+    std::vector<float> fadeBuf;  // kVirtClick canali x maxFrames (slot uscente)
     std::array<float*, kVirtualChannels> fadePtr{};
     ClickGenerator click;
-    std::vector<float> virtBuf;                    // kVirtualChannels x maxFrames
-    std::vector<int64_t> posBacking, posMulti;     // posizione delle basi per campione
+    std::vector<float> virtBuf;                 // kVirtualChannels x maxFrames
+    std::vector<int64_t> posBacking, posMulti;  // posizione delle basi per campione
     std::array<float*, kVirtualChannels> virtPtr{};
     std::array<const float*, kMaxChannels> chPtr{};  // sorgente di ogni canale del mixer
     std::array<AtomicMeter, kVirtualChannels> virtMeters;
 
     // Effetti d'insert degli ingressi fisici.
     TripleBuffer<FxSnapshot> fxIn;
-    FxSnapshot fxScratch;                          // lettura dal TripleBuffer
+    FxSnapshot fxScratch;  // lettura dal TripleBuffer
     std::array<FxChain, kPhysicalMaxChannels> fx;
-    std::vector<float> fxBuf;                      // kPhysicalMaxChannels x maxFrames
+    std::vector<float> fxBuf;  // kPhysicalMaxChannels x maxFrames
     std::array<AtomicMeter, kPhysicalMaxChannels> fxMeters;
 
     // Tono di prova
@@ -277,7 +320,7 @@ struct AudioEngine::Impl {
     std::atomic<int> latState{0};
     std::atomic<unsigned> latOut{0}, latIn{0};
     std::atomic<uint64_t> latFrames{0};
-    std::atomic<uint32_t> latGen{0}; // incrementato a ogni nuova misura
+    std::atomic<uint32_t> latGen{0};  // incrementato a ogni nuova misura
     uint32_t latSeenGen = 0;          // solo thread audio
     uint64_t latPhaseStart = 0;
     uint64_t latImpulseFrame = 0;
@@ -296,13 +339,22 @@ struct AudioEngine::Impl {
     std::atomic<unsigned> bufferFrames{0};
     std::atomic<double> streamLatencyMs{0};
     std::atomic<bool> deviceLost{false};
-    std::atomic<uint64_t> lostCount{0};   // perdite del dispositivo (per l'avviso nella GUI)
+    std::atomic<uint64_t> lostCount{0};  // perdite del dispositivo (per l'avviso nella GUI)
 
-    void setMessage(const std::string& m) {
+    /**
+     * @brief Memorizza un messaggio per l'utente.
+     * @param m Messaggio da memorizzare.
+     */
+    void setMessage(const std::string& m)
+    {
         std::lock_guard<std::mutex> lk(msgMutex);
         message = m;
     }
-    void publishDeviceInfo() {
+    /**
+     * @brief Copia i dati del dispositivo per la lettura dello stato.
+     */
+    void publishDeviceInfo()
+    {
         std::lock_guard<std::mutex> lk(msgMutex);
         infoApi = api;
         infoIn = inName;
@@ -311,32 +363,58 @@ struct AudioEngine::Impl {
     }
 };
 
-// Funzioni statiche richiamate da RtAudio.
-struct EngineCallbacks {
+/**
+ * @brief Funzioni statiche richiamate da RtAudio.
+ */
+typedef struct EngineCallbacks
+{
+    /**
+     * @brief Callback di RtAudio che elabora un blocco.
+     * @param output Campioni da inviare al dispositivo.
+     * @param input Campioni ricevuti dal dispositivo.
+     * @param frames Numero di campioni per canale.
+     * @param status Segnalazioni di RtAudio sullo stream.
+     * @param user Motore audio passato a RtAudio.
+     * @return 0 per continuare lo stream.
+     */
     static int audio(void* output, void* input, unsigned frames, double, RtAudioStreamStatus status,
-                     void* user) {
+                     void* user)
+    {
         auto* e = static_cast<AudioEngine*>(user);
-        const auto& im = *e->impl_;
+        const auto& im = *e->m_impl;
         const float* in = input ? static_cast<const float*>(input) : im.zeros.data();
         e->process(in, static_cast<float*>(output), frames, (status & RTAUDIO_INPUT_OVERFLOW) != 0,
                    (status & RTAUDIO_OUTPUT_UNDERFLOW) != 0);
         return 0;
     }
-    // Apre e avvia lo stream hardware. Chiamare con impl_->control bloccato.
-    // reconnect: solo lo stesso dispositivo con gli stessi canali e la stessa
-    // frequenza, senza riallocare i buffer (prepare) mentre GUI e thread girano.
+    /**
+     * @brief Apre e avvia lo stream hardware.
+     *
+     * Chiamare con m_impl->control bloccato. reconnect: solo lo stesso dispositivo con gli stessi
+     * canali e la stessa frequenza, senza riallocare i buffer (prepare) mentre GUI e thread girano.
+     * @param engine Motore audio.
+     * @param error Messaggio in caso di errore.
+     * @param reconnect true per riaprire solo lo stesso dispositivo.
+     * @return true se l'operazione riesce; altrimenti false e il motivo in error.
+     */
     static bool openHardware(AudioEngine& engine, std::string& error, bool reconnect = false);
-};
+} EngineCallbacks;
 
 // ---------------------------------------------------------------------------
 // AudioEngine
 // ---------------------------------------------------------------------------
-AudioEngine::AudioEngine() : impl_(std::make_unique<Impl>()) {}
+AudioEngine::AudioEngine()
+    : m_impl(std::make_unique<Impl>())
+{}
 
-AudioEngine::~AudioEngine() { stop(); }
+AudioEngine::~AudioEngine()
+{
+    stop();
+}
 
-void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn, unsigned nOut) {
-    auto& m = *impl_;
+void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn, unsigned nOut)
+{
+    auto& m = *m_impl;
     nIn = std::min(nIn, kMaxChannels);
     nOut = std::min(nOut, kMaxChannels);
     m.sampleRate = sampleRate;
@@ -351,41 +429,78 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.virtBuf.assign(static_cast<size_t>(kVirtualChannels) * m.maxFrames, 0.0f);
     m.posBacking.assign(m.maxFrames, -1);
     m.posMulti.assign(m.maxFrames, -1);
-    for (unsigned v = 0; v < kVirtualChannels; ++v) m.virtPtr[v] = m.virtBuf.data() + static_cast<size_t>(v) * m.maxFrames;
-    for (int k = 0; k < 2; ++k) {
+    for(unsigned v = 0; v < kVirtualChannels; ++v){
+        m.virtPtr[v] = m.virtBuf.data() + static_cast<size_t>(v) * m.maxFrames;
+    }
+    for(int k = 0; k < 2; ++k){
         m.backingSlot[k]->setOutputRate(sampleRate);
         m.multiSlot[k]->setOutputRate(sampleRate);
     }
     m.fadeBuf.assign(static_cast<size_t>(kVirtualChannels) * m.maxFrames, 0.0f);
-    for (unsigned v = 0; v < kVirtualChannels; ++v) m.fadePtr[v] = m.fadeBuf.data() + static_cast<size_t>(v) * m.maxFrames;
+    for(unsigned v = 0; v < kVirtualChannels; ++v){
+        m.fadePtr[v] = m.fadeBuf.data() + static_cast<size_t>(v) * m.maxFrames;
+    }
     m.audioSlot = m.activeSlot.load();
     m.fadeFrom = -1;
     m.click.prepare(sampleRate);
     m.fxBuf.assign(static_cast<size_t>(kPhysicalMaxChannels) * m.maxFrames, 0.0f);
     {
         FxSnapshot* pending = &m.fxScratch;
-        if (!m.fxIn.read(*pending)) pending = nullptr;
-        for (unsigned c = 0; c < kPhysicalMaxChannels; ++c) {
+        if(!m.fxIn.read(*pending)){
+            pending = nullptr;
+        }
+        for(unsigned c = 0; c < kPhysicalMaxChannels; ++c){
             m.fx[c].prepare(sampleRate);
-            if (pending) m.fx[c].setTarget(pending->ch[c]);
+            if(pending){
+                m.fx[c].setTarget(pending->ch[c]);
+            }
         }
     }
-    for (auto& mt : m.fxMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
-    for (auto& mt : m.virtMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
-    { MonitorSnapshot pending; if (m.monIn.read(pending)) m.monTarget = pending; }
-    for (auto& a : m.monStartL) a.fill(0.0f);
-    for (auto& a : m.monStartR) a.fill(0.0f);
+    for(auto& mt : m.fxMeters){
+        mt.peak = 0;
+        mt.rms = 0;
+        mt.clip = false;
+        mt.meanSquare = 0;
+    }
+    for(auto& mt : m.virtMeters){
+        mt.peak = 0;
+        mt.rms = 0;
+        mt.clip = false;
+        mt.meanSquare = 0;
+    }
+    {
+        MonitorSnapshot pending;
+        if(m.monIn.read(pending)){
+            m.monTarget = pending;
+        }
+    }
+    for(auto& a : m.monStartL){
+        a.fill(0.0f);
+    }
+    for(auto& a : m.monStartR){
+        a.fill(0.0f);
+    }
     m.monRampPos = 0;
-    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+    for(unsigned b = 0; b < kMonitorBuses; ++b){
         m.monEq[b].prepare(sampleRate);
         m.monEq[b].setTarget(m.monTarget.bus[b].eq);
     }
-    for (auto& mt : m.monMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
+    for(auto& mt : m.monMeters){
+        mt.peak = 0;
+        mt.rms = 0;
+        mt.clip = false;
+        mt.meanSquare = 0;
+    }
     m.rampLen = std::max(1u, static_cast<unsigned>(kMixRampSec * sampleRate));
     m.monRampLen = m.rampLen;
     // All'avvio il mixer parte dal silenzio e sale in rampa (10 ms) verso
     // l'ultimo snapshot ricevuto: nessun click all'apertura dello stream.
-    { MixerSnapshot pending; if (m.mixerIn.read(pending)) m.mixTarget = pending; }
+    {
+        MixerSnapshot pending;
+        if(m.mixerIn.read(pending)){
+            m.mixTarget = pending;
+        }
+    }
     m.startL.fill(0.0f);
     m.startR.fill(0.0f);
     m.startMaster = 0.0f;
@@ -396,42 +511,64 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.tuner.prepare(sampleRate);
     m.limiter.prepare(sampleRate);
     m.rmsCoef = static_cast<float>(std::exp(-1.0 / (kRmsWindowSec * sampleRate)));
-    for (auto& mt : m.inMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
-    for (auto& mt : m.outMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
-    for (auto& mt : m.masterMeters) { mt.peak = 0; mt.rms = 0; mt.clip = false; mt.meanSquare = 0; }
+    for(auto& mt : m.inMeters){
+        mt.peak = 0;
+        mt.rms = 0;
+        mt.clip = false;
+        mt.meanSquare = 0;
+    }
+    for(auto& mt : m.outMeters){
+        mt.peak = 0;
+        mt.rms = 0;
+        mt.clip = false;
+        mt.meanSquare = 0;
+    }
+    for(auto& mt : m.masterMeters){
+        mt.peak = 0;
+        mt.rms = 0;
+        mt.clip = false;
+        mt.meanSquare = 0;
+    }
     m.tonePhase = 0;
     m.latState = 0;
     m.frameCounter = 0;
     m.callbacks = 0;
     m.overflows = 0;
     m.underflows = 0;
-    nIn_ = nIn;
-    nOut_ = nOut;
+    m_nIn = nIn;
+    m_nOut = nOut;
 }
 
 void AudioEngine::process(const float* in, float* out, unsigned frames, bool inputOverflow,
-                          bool outputUnderflow) noexcept {
-    auto& m = *impl_;
+                          bool outputUnderflow) noexcept
+{
+    auto& m = *m_impl;
     const auto t0 = std::chrono::steady_clock::now();
-    const unsigned nIn = nIn_.load(std::memory_order_relaxed);
-    const unsigned nOut = nOut_.load(std::memory_order_relaxed);
-    if (inputOverflow) m.overflows.fetch_add(1, std::memory_order_relaxed);
-    if (outputUnderflow) m.underflows.fetch_add(1, std::memory_order_relaxed);
+    const unsigned nIn = m_nIn.load(std::memory_order_relaxed);
+    const unsigned nOut = m_nOut.load(std::memory_order_relaxed);
+    if(inputOverflow){
+        m.overflows.fetch_add(1, std::memory_order_relaxed);
+    }
+    if(outputUnderflow){
+        m.underflows.fetch_add(1, std::memory_order_relaxed);
+    }
 
-    if (frames > m.maxFrames) {
+    if(frames > m.maxFrames){
         // Buffer più grande del previsto: uscita muta, mai scrivere fuori dai limiti.
-        if (out) std::memset(out, 0, sizeof(float) * frames * nOut);
+        if(out){
+            std::memset(out, 0, sizeof(float) * frames * nOut);
+        }
         m.overflows.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     const uint64_t frame0 = m.frameCounter.load(std::memory_order_relaxed);
 
     // 1. Meter di ingresso.
-    for (unsigned c = 0; c < nIn; ++c) {
+    for(unsigned c = 0; c < nIn; ++c){
         const float* x = in + static_cast<size_t>(c) * frames;
         auto& mt = m.inMeters[c];
         float pk = 0.0f, ms = mt.meanSquare;
-        for (unsigned i = 0; i < frames; ++i) {
+        for(unsigned i = 0; i < frames; ++i){
             const float a = std::fabs(x[i]);
             pk = std::max(pk, a);
             ms = x[i] * x[i] + (ms - x[i] * x[i]) * m.rmsCoef;
@@ -439,20 +576,26 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         mt.meanSquare = ms;
         atomicMax(mt.peak, pk);
         mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
-        if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
-        m.analyzer.push(c, x, frames); // copia in coda lock-free (solo se attivo)
+        if(pk >= kClipThreshold){
+            mt.clip.store(true, std::memory_order_relaxed);
+        }
+        m.analyzer.push(c, x, frames);  // copia in coda lock-free (solo se attivo)
     }
     {
         const int fc = m.follower.inputChannel();
-        if (fc >= 0 && static_cast<unsigned>(fc) < nIn) m.follower.push(in + static_cast<size_t>(fc) * frames, frames);
+        if(fc >= 0 && static_cast<unsigned>(fc) < nIn){
+            m.follower.push(in + static_cast<size_t>(fc) * frames, frames);
+        }
         const int tc = m.tuner.inputChannel();
-        if (tc >= 0 && static_cast<unsigned>(tc) < nIn) m.tuner.push(in + static_cast<size_t>(tc) * frames, frames);
+        if(tc >= 0 && static_cast<unsigned>(tc) < nIn){
+            m.tuner.push(in + static_cast<size_t>(tc) * frames, frames);
+        }
     }
 
     // 1b. Canali virtuali (Fase 8): base stereo, multitraccia, click.
     {
         const int slot = m.activeSlot.load(std::memory_order_acquire) & 1;
-        if (slot != m.audioSlot) {
+        if(slot != m.audioSlot){
             // Cambio di brano: il vecchio slot si dissolve, il nuovo entra subito
             // (di norma è fermo: la nuova base non parte da sola).
             m.fadeFrom = m.audioSlot;
@@ -462,21 +605,21 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         }
         m.backingSlot[slot]->render(m.virtPtr.data() + kVirtBackingL, frames, m.posBacking.data());
         m.multiSlot[slot]->render(m.virtPtr.data() + kVirtMultiFirst, frames, m.posMulti.data());
-        if (m.fadeFrom >= 0) {
+        if(m.fadeFrom >= 0){
             auto* ob = m.backingSlot[m.fadeFrom];
             auto* om = m.multiSlot[m.fadeFrom];
             ob->render(m.fadePtr.data() + kVirtBackingL, frames, nullptr);
             om->render(m.fadePtr.data() + kVirtMultiFirst, frames, nullptr);
-            for (unsigned v = 0; v < kVirtClick; ++v) {
+            for(unsigned v = 0; v < kVirtClick; ++v){
                 float* y = m.virtPtr[v];
                 const float* x = m.fadePtr[v];
-                for (unsigned i = 0; i < frames; ++i) {
+                for(unsigned i = 0; i < frames; ++i){
                     const float g = 1.0f - std::min(1.0f, static_cast<float>(m.fadePos + i) / m.fadeLen);
                     y[i] += x[i] * g;
                 }
             }
             m.fadePos += frames;
-            if (m.fadePos >= m.fadeLen) {
+            if(m.fadePos >= m.fadeLen){
                 // Fine della dissolvenza: il brano precedente resta in pausa.
                 ob->pause();
                 om->pause();
@@ -487,32 +630,34 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     {
         // Il click segue la base stereo se suona, altrimenti la multitraccia.
         const int64_t* pos = m.posBacking[0] >= 0 || m.posBacking[frames ? frames - 1 : 0] >= 0 ? m.posBacking.data()
-                             : m.posMulti.data();
+                                                                                                : m.posMulti.data();
         m.click.render(m.virtPtr[kVirtClick], frames, pos);
     }
-    for (unsigned v = 0; v < kVirtualChannels; ++v) {
+    for(unsigned v = 0; v < kVirtualChannels; ++v){
         const float* x = m.virtPtr[v];
         auto& mt = m.virtMeters[v];
         float pk = 0.0f, ms = mt.meanSquare;
-        for (unsigned i = 0; i < frames; ++i) {
+        for(unsigned i = 0; i < frames; ++i){
             pk = std::max(pk, std::fabs(x[i]));
             ms = x[i] * x[i] + (ms - x[i] * x[i]) * m.rmsCoef;
         }
         mt.meanSquare = ms;
         atomicMax(mt.peak, pk);
         mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
-        if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
+        if(pk >= kClipThreshold){
+            mt.clip.store(true, std::memory_order_relaxed);
+        }
     }
     // Sorgente di ogni canale del mixer: ingressi fisici, poi i virtuali.
     unsigned mixIdx[kMaxChannels];
     unsigned nMixIdx = 0;
     {
         const unsigned nPhys = std::min(nIn, kPhysicalMaxChannels);
-        for (unsigned c = 0; c < nPhys; ++c) {
+        for(unsigned c = 0; c < nPhys; ++c){
             m.chPtr[c] = in + static_cast<size_t>(c) * frames;
             mixIdx[nMixIdx++] = c;
         }
-        for (unsigned v = 0; v < kVirtualChannels; ++v) {
+        for(unsigned v = 0; v < kVirtualChannels; ++v){
             m.chPtr[kVirtualBase + v] = m.virtPtr[v];
             mixIdx[nMixIdx++] = kVirtualBase + v;
         }
@@ -520,33 +665,40 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         // segnale elaborato; meter di ingresso, analizzatore e registrazione
         // restano sul segnale diretto.
         static_assert(std::is_trivially_copyable_v<FxSnapshot>);
-        if (m.fxIn.read(m.fxScratch))
-            for (unsigned c = 0; c < kPhysicalMaxChannels; ++c) m.fx[c].setTarget(m.fxScratch.ch[c]);
-        for (unsigned c = 0; c < nPhys; ++c) {
-            if (!m.fx[c].active()) continue;
+        if(m.fxIn.read(m.fxScratch)){
+            for(unsigned c = 0; c < kPhysicalMaxChannels; ++c){
+                m.fx[c].setTarget(m.fxScratch.ch[c]);
+            }
+        }
+        for(unsigned c = 0; c < nPhys; ++c){
+            if(!m.fx[c].active()){
+                continue;
+            }
             float* y = m.fxBuf.data() + static_cast<size_t>(c) * m.maxFrames;
             m.fx[c].process(m.chPtr[c], y, frames);
             m.chPtr[c] = y;
             auto& mt = m.fxMeters[c];
             float pk = 0.0f, ms = mt.meanSquare;
-            for (unsigned i = 0; i < frames; ++i) {
+            for(unsigned i = 0; i < frames; ++i){
                 pk = std::max(pk, std::fabs(y[i]));
                 ms = y[i] * y[i] + (ms - y[i] * y[i]) * m.rmsCoef;
             }
             mt.meanSquare = ms;
             atomicMax(mt.peak, pk);
             mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
-            if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
+            if(pk >= kClipThreshold){
+                mt.clip.store(true, std::memory_order_relaxed);
+            }
         }
     }
 
     // 2. Mixer: ingressi -> bus Master stereo, con rampe sui guadagni.
     {
         MixerSnapshot fresh;
-        if (m.mixerIn.read(fresh)) {
+        if(m.mixerIn.read(fresh)){
             // La nuova rampa parte dal valore raggiunto finora.
             const float t = static_cast<float>(std::min(m.rampPos, m.rampLen)) / m.rampLen;
-            for (unsigned c = 0; c < kMaxChannels; ++c) {
+            for(unsigned c = 0; c < kMaxChannels; ++c){
                 m.startL[c] += (m.mixTarget.gainL[c] - m.startL[c]) * t;
                 m.startR[c] += (m.mixTarget.gainR[c] - m.startR[c]) * t;
             }
@@ -565,20 +717,25 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     const bool ramping = m.rampPos < m.rampLen;
     const float invLen = 1.0f / static_cast<float>(m.rampLen);
     const unsigned nMix = std::min(nIn, m.mixTarget.channels);
-    for (unsigned k = 0; k < nMixIdx; ++k) {
+    for(unsigned k = 0; k < nMixIdx; ++k){
         const unsigned c = mixIdx[k];
-        if (c < kVirtualBase && c >= nMix) continue;
+        if(c < kVirtualBase && c >= nMix){
+            continue;
+        }
         const float* x = m.chPtr[c];
         const float tL = m.mixTarget.gainL[c], tR = m.mixTarget.gainR[c];
-        if (!ramping) {
-            if (tL == 0.0f && tR == 0.0f) continue;
-            for (unsigned i = 0; i < frames; ++i) {
+        if(!ramping){
+            if(tL == 0.0f && tR == 0.0f){
+                continue;
+            }
+            for(unsigned i = 0; i < frames; ++i){
                 mL[i] += x[i] * tL;
                 mR[i] += x[i] * tR;
             }
-        } else {
+        }
+        else{
             const float sL = m.startL[c], sR = m.startR[c];
-            for (unsigned i = 0; i < frames; ++i) {
+            for(unsigned i = 0; i < frames; ++i){
                 const float k = std::min(1.0f, static_cast<float>(m.rampPos + i + 1) * invLen);
                 mL[i] += x[i] * (sL + (tL - sL) * k);
                 mR[i] += x[i] * (sR + (tR - sR) * k);
@@ -587,37 +744,44 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     }
     {
         const float sM = m.startMaster, tM = m.mixTarget.masterGain;
-        for (unsigned i = 0; i < frames; ++i) {
+        for(unsigned i = 0; i < frames; ++i){
             const float k = ramping ? std::min(1.0f, static_cast<float>(m.rampPos + i + 1) * invLen) : 1.0f;
             const float g = sM + (tM - sM) * k;
             mL[i] *= g;
             mR[i] *= g;
         }
     }
-    if (ramping) {
+    if(ramping){
         m.rampPos += frames;
-        if (m.rampPos >= m.rampLen) {
+        if(m.rampPos >= m.rampLen){
             m.rampPos = m.rampLen;
-            for (unsigned c = 0; c < kMaxChannels; ++c) { m.startL[c] = m.mixTarget.gainL[c]; m.startR[c] = m.mixTarget.gainR[c]; }
+            for(unsigned c = 0; c < kMaxChannels; ++c){
+                m.startL[c] = m.mixTarget.gainL[c];
+                m.startR[c] = m.mixTarget.gainR[c];
+            }
             m.startMaster = m.mixTarget.masterGain;
         }
     }
     // Meter del Master (dopo il fader, prima del limiter).
-    for (unsigned side = 0; side < 2; ++side) {
+    for(unsigned side = 0; side < 2; ++side){
         const float* y = side ? mR : mL;
         auto& mt = m.masterMeters[side];
         float pk = 0.0f, ms = mt.meanSquare;
-        for (unsigned i = 0; i < frames; ++i) {
+        for(unsigned i = 0; i < frames; ++i){
             pk = std::max(pk, std::fabs(y[i]));
             ms = y[i] * y[i] + (ms - y[i] * y[i]) * m.rmsCoef;
         }
         mt.meanSquare = ms;
         atomicMax(mt.peak, pk);
         mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
-        if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
+        if(pk >= kClipThreshold){
+            mt.clip.store(true, std::memory_order_relaxed);
+        }
     }
-    if (m.analyzer.wants(kMasterAnalyzerSource)) {
-        for (unsigned i = 0; i < frames; ++i) m.monSum[i] = 0.5f * (mL[i] + mR[i]);
+    if(m.analyzer.wants(kMasterAnalyzerSource)){
+        for(unsigned i = 0; i < frames; ++i){
+            m.monSum[i] = 0.5f * (mL[i] + mR[i]);
+        }
         m.analyzer.push(kMasterAnalyzerSource, m.monSum.data(), frames);
     }
 
@@ -625,11 +789,13 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     {
         MonitorSnapshot* fresh = nullptr;
         static_assert(std::is_trivially_copyable_v<MonitorSnapshot>);
-        if (m.monIn.read(m.monScratch)) fresh = &m.monScratch;
-        if (fresh) {
+        if(m.monIn.read(m.monScratch)){
+            fresh = &m.monScratch;
+        }
+        if(fresh){
             const float t = static_cast<float>(std::min(m.monRampPos, m.monRampLen)) / m.monRampLen;
-            for (unsigned b = 0; b < kMonitorBuses; ++b) {
-                for (unsigned c = 0; c < kMaxChannels; ++c) {
+            for(unsigned b = 0; b < kMonitorBuses; ++b){
+                for(unsigned c = 0; c < kMaxChannels; ++c){
                     m.monStartL[b][c] += (m.monTarget.bus[b].gainL[c] - m.monStartL[b][c]) * t;
                     m.monStartR[b][c] += (m.monTarget.bus[b].gainR[c] - m.monStartR[b][c]) * t;
                 }
@@ -643,26 +809,31 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     const bool monRamping = m.monRampPos < m.monRampLen;
     const float monInvLen = 1.0f / static_cast<float>(m.monRampLen);
     const unsigned nMon = std::min(nIn, m.monTarget.channels);
-    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+    for(unsigned b = 0; b < kMonitorBuses; ++b){
         const auto& tb = m.monTarget.bus[b];
         float* bL = m.monBuf.data() + (static_cast<size_t>(b) * 2) * m.maxFrames;
         float* bR = bL + m.maxFrames;
         std::memset(bL, 0, sizeof(float) * frames);
         std::memset(bR, 0, sizeof(float) * frames);
-        for (unsigned k = 0; k < nMixIdx; ++k) {
+        for(unsigned k = 0; k < nMixIdx; ++k){
             const unsigned c = mixIdx[k];
-            if (c < kVirtualBase && c >= nMon) continue;
+            if(c < kVirtualBase && c >= nMon){
+                continue;
+            }
             const float* x = m.chPtr[c];
             const float tL = tb.gainL[c], tR = tb.gainR[c];
-            if (!monRamping) {
-                if (tL == 0.0f && tR == 0.0f) continue;
-                for (unsigned i = 0; i < frames; ++i) {
+            if(!monRamping){
+                if(tL == 0.0f && tR == 0.0f){
+                    continue;
+                }
+                for(unsigned i = 0; i < frames; ++i){
                     bL[i] += x[i] * tL;
                     bR[i] += x[i] * tR;
                 }
-            } else {
+            }
+            else{
                 const float sL = m.monStartL[b][c], sR = m.monStartR[b][c];
-                for (unsigned i = 0; i < frames; ++i) {
+                for(unsigned i = 0; i < frames; ++i){
                     const float k = std::min(1.0f, static_cast<float>(m.monRampPos + i + 1) * monInvLen);
                     bL[i] += x[i] * (sL + (tL - sL) * k);
                     bR[i] += x[i] * (sR + (tR - sR) * k);
@@ -671,50 +842,61 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         }
         // Mono: un solo canale filtrato, copiato su R.
         m.monEq[b].process(bL, tb.mono ? nullptr : bR, frames);
-        if (tb.mono) std::memcpy(bR, bL, sizeof(float) * frames);
-        for (unsigned side = 0; side < 2; ++side) {
+        if(tb.mono){
+            std::memcpy(bR, bL, sizeof(float) * frames);
+        }
+        for(unsigned side = 0; side < 2; ++side){
             const float* y = side ? bR : bL;
             auto& mt = m.monMeters[b * 2 + side];
             float pk = 0.0f, ms = mt.meanSquare;
-            for (unsigned i = 0; i < frames; ++i) {
+            for(unsigned i = 0; i < frames; ++i){
                 pk = std::max(pk, std::fabs(y[i]));
                 ms = y[i] * y[i] + (ms - y[i] * y[i]) * m.rmsCoef;
             }
             mt.meanSquare = ms;
             atomicMax(mt.peak, pk);
             mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
-            if (pk >= kClipThreshold) mt.clip.store(true, std::memory_order_relaxed);
+            if(pk >= kClipThreshold){
+                mt.clip.store(true, std::memory_order_relaxed);
+            }
         }
-        if (m.analyzer.wants(kMonitorSourceBase + b)) {
-            for (unsigned i = 0; i < frames; ++i) m.monSum[i] = 0.5f * (bL[i] + bR[i]);
+        if(m.analyzer.wants(kMonitorSourceBase + b)){
+            for(unsigned i = 0; i < frames; ++i){
+                m.monSum[i] = 0.5f * (bL[i] + bR[i]);
+            }
             m.analyzer.push(kMonitorSourceBase + b, m.monSum.data(), frames);
         }
     }
-    if (monRamping) {
+    if(monRamping){
         m.monRampPos += frames;
-        if (m.monRampPos >= m.monRampLen) {
+        if(m.monRampPos >= m.monRampLen){
             m.monRampPos = m.monRampLen;
-            for (unsigned b = 0; b < kMonitorBuses; ++b)
-                for (unsigned c = 0; c < kMaxChannels; ++c) {
+            for(unsigned b = 0; b < kMonitorBuses; ++b){
+                for(unsigned c = 0; c < kMaxChannels; ++c){
                     m.monStartL[b][c] = m.monTarget.bus[b].gainL[c];
                     m.monStartR[b][c] = m.monTarget.bus[b].gainR[c];
                 }
+            }
         }
     }
 
     // 2b'. Spartito che segue il Master del software.
-    if (m.follower.inputChannel() == kFollowInputMaster) m.follower.push(mL, frames);
+    if(m.follower.inputChannel() == kFollowInputMaster){
+        m.follower.push(mL, frames);
+    }
 
     // 2c. Registrazione: stessi buffer, nello stesso callback (tracce allineate).
-    if (m.recorder.active()) {
+    if(m.recorder.active()){
         RecordTaps taps;
         const unsigned nTap = std::min(nIn, kMaxChannels);
-        for (unsigned c = 0; c < nTap; ++c) m.inPtrs[c] = in + static_cast<size_t>(c) * frames;
+        for(unsigned c = 0; c < nTap; ++c){
+            m.inPtrs[c] = in + static_cast<size_t>(c) * frames;
+        }
         taps.inputs = m.inPtrs.data();
         taps.inputCount = nTap;
         taps.masterL = mL;
         taps.masterR = mR;
-        for (unsigned b = 0; b < kMonitorBuses; ++b) {
+        for(unsigned b = 0; b < kMonitorBuses; ++b){
             taps.monitorL[b] = m.monBuf.data() + (static_cast<size_t>(b) * 2) * m.maxFrames;
             taps.monitorR[b] = taps.monitorL[b] + m.maxFrames;
         }
@@ -726,73 +908,92 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     // 3. Uscite: Master e bus monitor sulle uscite scelte (si sommano se
     //    condividono un'uscita) + tono di prova + impulso di latenza.
     float* outBase = out ? out : m.demoOut.data();
-    for (unsigned c = 0; c < nOut; ++c) {
+    for(unsigned c = 0; c < nOut; ++c){
         m.outPtr[c] = outBase + static_cast<size_t>(c) * frames;
         std::memset(m.outPtr[c], 0, sizeof(float) * frames);
     }
     const int oL = m.mixTarget.outLeft, oR = m.mixTarget.outRight;
-    if (oL >= 0 && static_cast<unsigned>(oL) < nOut)
-        for (unsigned i = 0; i < frames; ++i) m.outPtr[oL][i] += mL[i];
-    if (oR >= 0 && static_cast<unsigned>(oR) < nOut)
-        for (unsigned i = 0; i < frames; ++i) m.outPtr[oR][i] += mR[i];
-    for (unsigned b = 0; b < kMonitorBuses; ++b) {
+    if(oL >= 0 && static_cast<unsigned>(oL) < nOut){
+        for(unsigned i = 0; i < frames; ++i){
+            m.outPtr[oL][i] += mL[i];
+        }
+    }
+    if(oR >= 0 && static_cast<unsigned>(oR) < nOut){
+        for(unsigned i = 0; i < frames; ++i){
+            m.outPtr[oR][i] += mR[i];
+        }
+    }
+    for(unsigned b = 0; b < kMonitorBuses; ++b){
         const float* bL = m.monBuf.data() + (static_cast<size_t>(b) * 2) * m.maxFrames;
         const float* bR = bL + m.maxFrames;
         const int ml = m.monTarget.bus[b].outLeft, mr = m.monTarget.bus[b].outRight;
-        if (ml >= 0 && static_cast<unsigned>(ml) < nOut)
-            for (unsigned i = 0; i < frames; ++i) m.outPtr[ml][i] += bL[i];
-        if (mr >= 0 && static_cast<unsigned>(mr) < nOut)
-            for (unsigned i = 0; i < frames; ++i) m.outPtr[mr][i] += bR[i];
+        if(ml >= 0 && static_cast<unsigned>(ml) < nOut){
+            for(unsigned i = 0; i < frames; ++i){
+                m.outPtr[ml][i] += bL[i];
+            }
+        }
+        if(mr >= 0 && static_cast<unsigned>(mr) < nOut){
+            for(unsigned i = 0; i < frames; ++i){
+                m.outPtr[mr][i] += bR[i];
+            }
+        }
     }
 
-    const int tone = toneChannel_.load(std::memory_order_relaxed);
-    if (tone >= 0 && static_cast<unsigned>(tone) < nOut) {
+    const int tone = m_toneChannel.load(std::memory_order_relaxed);
+    if(tone >= 0 && static_cast<unsigned>(tone) < nOut){
         const double inc = kTwoPi * m.toneFreq.load(std::memory_order_relaxed) / m.sampleRate;
         const float g = m.toneGain.load(std::memory_order_relaxed);
         float* y = m.outPtr[tone];
-        for (unsigned i = 0; i < frames; ++i) {
+        for(unsigned i = 0; i < frames; ++i){
             y[i] += g * static_cast<float>(std::sin(m.tonePhase));
             m.tonePhase += inc;
-            if (m.tonePhase > kTwoPi) m.tonePhase -= kTwoPi;
+            if(m.tonePhase > kTwoPi){
+                m.tonePhase -= kTwoPi;
+            }
         }
     }
 
     // 4. Misura di latenza (macchina a stati interamente nel thread audio).
     const int ls = m.latState.load(std::memory_order_acquire);
-    if (ls == 1 || ls == 2) {
+    if(ls == 1 || ls == 2){
         const unsigned li = m.latIn.load(std::memory_order_relaxed);
         const unsigned lo = m.latOut.load(std::memory_order_relaxed);
         const float* x = li < nIn ? in + static_cast<size_t>(li) * frames : nullptr;
         // Nuova misura avviata subito dopo la precedente: si riparte dalla fase del rumore.
-        if (const uint32_t g = m.latGen.load(std::memory_order_acquire); g != m.latSeenGen) {
+        if(const uint32_t g = m.latGen.load(std::memory_order_acquire); g != m.latSeenGen){
             m.latSeenGen = g;
             m.latPhaseStart = 0;
         }
-        if (m.latPhaseStart == 0) {
-            m.latPhaseStart = frame0 + 1; // +1: 0 indica "non iniziato"
+        if(m.latPhaseStart == 0){
+            m.latPhaseStart = frame0 + 1;  // +1: 0 indica "non iniziato"
             m.latNoisePeak = 0;
         }
-        if (ls == 1) {
-            if (x)
-                for (unsigned i = 0; i < frames; ++i) m.latNoisePeak = std::max(m.latNoisePeak, std::fabs(x[i]));
-            if (frame0 + frames - (m.latPhaseStart - 1) >= kLatencyNoiseSec * m.sampleRate) {
+        if(ls == 1){
+            if(x){
+                for(unsigned i = 0; i < frames; ++i){
+                    m.latNoisePeak = std::max(m.latNoisePeak, std::fabs(x[i]));
+                }
+            }
+            if(frame0 + frames - (m.latPhaseStart - 1) >= kLatencyNoiseSec * m.sampleRate){
                 // Impulso all'inizio del prossimo buffer, soglia sopra il rumore.
                 m.latThreshold = std::max(0.02f, m.latNoisePeak * 4.0f);
                 m.latImpulseFrame = frame0 + frames;
                 // Se l'ingresso è troppo rumoroso l'impulso non sarebbe distinguibile.
                 m.latState.store(m.latThreshold > 0.5f * kImpulseLevel ? 5 : 2, std::memory_order_release);
             }
-        } else {
-            if (lo < nOut && frame0 <= m.latImpulseFrame && m.latImpulseFrame < frame0 + frames) {
+        }
+        else{
+            if(lo < nOut && frame0 <= m.latImpulseFrame && m.latImpulseFrame < frame0 + frames){
                 const unsigned start = static_cast<unsigned>(m.latImpulseFrame - frame0);
-                for (unsigned i = start; i < std::min(frames, start + kImpulseSamples); ++i)
-                    m.outPtr[lo][i] += kImpulseLevel; // sommato all'audio, poi limitato
+                for(unsigned i = start; i < std::min(frames, start + kImpulseSamples); ++i){
+                    m.outPtr[lo][i] += kImpulseLevel;  // sommato all'audio, poi limitato
+                }
             }
             bool found = false;
-            if (x && frame0 + frames > m.latImpulseFrame) {
+            if(x && frame0 + frames > m.latImpulseFrame){
                 const unsigned from = frame0 >= m.latImpulseFrame ? 0 : static_cast<unsigned>(m.latImpulseFrame - frame0);
-                for (unsigned i = from; i < frames; ++i) {
-                    if (std::fabs(x[i]) > m.latThreshold) {
+                for(unsigned i = from; i < frames; ++i){
+                    if(std::fabs(x[i]) > m.latThreshold){
                         m.latFrames.store(frame0 + i - m.latImpulseFrame, std::memory_order_relaxed);
                         m.latState.store(3, std::memory_order_release);
                         found = true;
@@ -800,27 +1001,31 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
                     }
                 }
             }
-            if (!found && frame0 + frames > m.latImpulseFrame + static_cast<uint64_t>(kLatencyTimeoutSec * m.sampleRate))
+            if(!found && frame0 + frames > m.latImpulseFrame + static_cast<uint64_t>(kLatencyTimeoutSec * m.sampleRate)){
                 m.latState.store(4, std::memory_order_release);
+            }
         }
-    } else {
+    }
+    else{
         m.latPhaseStart = 0;
     }
 
     // 5. Protezione dai picchi e meter di uscita.
     m.limiter.process(m.outPtr.data(), nOut, frames);
-    for (unsigned c = 0; c < nOut; ++c) {
+    for(unsigned c = 0; c < nOut; ++c){
         const float* y = m.outPtr[c];
         auto& mt = m.outMeters[c];
         float pk = 0.0f, ms = mt.meanSquare;
-        for (unsigned i = 0; i < frames; ++i) {
+        for(unsigned i = 0; i < frames; ++i){
             pk = std::max(pk, std::fabs(y[i]));
             ms = y[i] * y[i] + (ms - y[i] * y[i]) * m.rmsCoef;
         }
         mt.meanSquare = ms;
         atomicMax(mt.peak, pk);
         mt.rms.store(std::sqrt(ms), std::memory_order_relaxed);
-        if (pk >= m.limiter.ceiling() * 0.999f) mt.clip.store(true, std::memory_order_relaxed);
+        if(pk >= m.limiter.ceiling() * 0.999f){
+            mt.clip.store(true, std::memory_order_relaxed);
+        }
     }
     m.limiterDb.store(m.limiter.lastReductionDb(), std::memory_order_relaxed);
 
@@ -833,9 +1038,10 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
     m.dspLoad.store(m.dspLoad.load(std::memory_order_relaxed) * 0.9f + load * 0.1f, std::memory_order_relaxed);
 }
 
-bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
+bool AudioEngine::start(const AudioSettings& settings, std::string& error)
+{
     stop();
-    auto& m = *impl_;
+    auto& m = *m_impl;
     std::lock_guard<std::mutex> lk(m.control);
     m.settings = settings;
     m.deviceLost = false;
@@ -846,26 +1052,28 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
 
     // Valori impossibili (es. da zl8_diag, che non passa per sanitizeConfig):
     // rifiutati qui, prima di allocare o di far girare la DEMO.
-    if (settings.sampleRate < 8000 || settings.sampleRate > 384000 || settings.bufferFrames == 0 ||
-        settings.bufferFrames > kMaxFrames) {
+    if(settings.sampleRate < 8000 || settings.sampleRate > 384000 || settings.bufferFrames == 0 ||
+       settings.bufferFrames > kMaxFrames){
         error = "frequenza (" + std::to_string(settings.sampleRate) + " Hz) o buffer (" +
                 std::to_string(settings.bufferFrames) + ") non validi; buffer massimo " + std::to_string(kMaxFrames);
         m.state = EngineState::Error;
         m.setMessage(error);
         return false;
     }
-    m.analyzer.startThread(); // solo dopo la validazione: un avvio rifiutato non lo lascia attivo
+    m.analyzer.startThread();  // solo dopo la validazione: un avvio rifiutato non lo lascia attivo
     m.follower.startThread();
     m.tuner.startThread();
 
-    if (settings.demoMode || settings.api == "demo") {
+    if(settings.demoMode || settings.api == "demo"){
         m.demo = true;
         m.api = "demo";
         m.inName = "DEMO (sorgenti virtuali)";
         m.outName = "DEMO (uscite scartate)";
         // La DEMO simula il modello scelto in SETTINGS (con "auto" lo L-8).
         const MixerProfile* sim = findMixerProfile(settings.mixerModel);
-        if (!sim || sim->inputs == 0 || sim->outputs == 0) sim = &referenceMixer();
+        if(!sim || sim->inputs == 0 || sim->outputs == 0){
+            sim = &referenceMixer();
+        }
         m.mixer = settings.mixerModel == kGenericMixerId ? nullptr : sim;
         const unsigned masterIn = m.mixer && m.mixer->layout ? m.mixer->layout->masterLeft : kMaxChannels;
         m.demoSource.setMaster(masterIn);
@@ -877,24 +1085,26 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
         m.state = EngineState::Demo;
         // Thread che simula il callback hardware al ritmo del buffer scelto.
         m.demoThread = std::thread([this, masterIn] {
-            auto& im = *impl_;
+            auto& im = *m_impl;
             const unsigned frames = im.settings.bufferFrames;
             const auto period = std::chrono::duration<double>(static_cast<double>(frames) / im.sampleRate);
             auto next = std::chrono::steady_clock::now();
             std::unique_lock<std::mutex> wl(im.wakeMutex);
-            while (!im.stopThreads) {
+            while(!im.stopThreads){
                 wl.unlock();
-                const unsigned n = nIn_.load();
-                const unsigned no = nOut_.load();
+                const unsigned n = m_nIn.load();
+                const unsigned no = m_nOut.load();
                 im.demoSource.render(im.demoIn.data(), n, frames);
                 // Loopback virtuale: le uscite 1 e 2 del buffer precedente
                 // rientrano nel MASTER, le altre sull'ingresso successivo (come
                 // USB1 > CH7 > MASTER L sullo L-8). Mai sui canali degli
                 // strumenti dei modelli con il MASTER in fondo, né con canali
                 // generici: sarebbe un anello.
-                for (unsigned c = 0; c < no && masterIn + c < n; ++c)
-                    for (unsigned i = 0; i < frames; ++i)
+                for(unsigned c = 0; c < no && masterIn + c < n; ++c){
+                    for(unsigned i = 0; i < frames; ++i){
                         im.demoIn[static_cast<size_t>(masterIn + c) * frames + i] += im.demoOut[static_cast<size_t>(c) * frames + i];
+                    }
+                }
                 process(im.demoIn.data(), im.demoOut.data(), frames, false, false);
                 next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(period);
                 wl.lock();
@@ -905,71 +1115,81 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
     }
 
     m.demo = false;
-    if (!EngineCallbacks::openHardware(*this, error)) {
+    if(!EngineCallbacks::openHardware(*this, error)){
         m.state = EngineState::Error;
         m.setMessage(error);
         m.rt.reset();
-        m.analyzer.stopThread(); // nessun thread di analisi se il motore non parte
+        m.analyzer.stopThread();  // nessun thread di analisi se il motore non parte
         m.follower.stopThread();
         m.tuner.stopThread();
         // Nessuno stream: niente canali, così una misura di latenza viene rifiutata.
-        nIn_ = 0;
-        nOut_ = 0;
+        m_nIn = 0;
+        m_nOut = 0;
         m.latState = 0;
         return false;
     }
     m.wantRunning = true;
     m.state = EngineState::Running;
     // Uscita scelta ma non trovata: il motore parte (gli ingressi servono), ma va detto.
-    if (!settings.outputDevice.empty() && m.outName.empty())
+    if(!settings.outputDevice.empty() && m.outName.empty()){
         m.setMessage("Uscita '" + settings.outputDevice + "' non trovata: nessun suono in uscita");
+    }
 
     // Watchdog: rileva la perdita del dispositivo e prova a riaprirlo.
     m.watchdog = std::thread([this] {
-        auto& im = *impl_;
+        auto& im = *m_impl;
         std::unique_lock<std::mutex> wl(im.wakeMutex);
         auto lastAttempt = std::chrono::steady_clock::time_point{};
         // Rilevamento di stallo: alcuni driver (es. ASIO) non segnalano lo
         // scollegamento ma smettono di chiamare il callback.
         uint64_t lastCallbacks = im.callbacks.load();
         auto lastProgress = std::chrono::steady_clock::now();
-        while (!im.stopThreads) {
+        while(!im.stopThreads){
             im.wake.wait_for(wl, std::chrono::milliseconds(250), [&] { return im.stopThreads; });
-            if (im.stopThreads) break;
+            if(im.stopThreads){
+                break;
+            }
             wl.unlock();
             {
                 std::lock_guard<std::mutex> ck(im.control);
                 const bool running = im.rt && im.rt->isStreamOpen() && im.rt->isStreamRunning();
                 const auto now0 = std::chrono::steady_clock::now();
                 const uint64_t cb = im.callbacks.load();
-                if (cb != lastCallbacks || im.state != EngineState::Running) {
+                if(cb != lastCallbacks || im.state != EngineState::Running){
                     lastCallbacks = cb;
                     lastProgress = now0;
                 }
                 const bool stalled = now0 - lastProgress > std::chrono::milliseconds(1500);
-                if (im.wantRunning && (im.deviceLost || !running || stalled)) {
-                    if (im.state != EngineState::Reconnecting) {
+                if(im.wantRunning && (im.deviceLost || !running || stalled)){
+                    if(im.state != EngineState::Reconnecting){
                         im.state = EngineState::Reconnecting;
                         // Una misura in corso non può finire senza callback: timeout.
-                        for (int s : {1, 2}) im.latState.compare_exchange_strong(s, 4);
+                        for(int s : {1, 2}){
+                            im.latState.compare_exchange_strong(s, 4);
+                        }
                         im.setMessage("Dispositivo perso, tentativo di riconnessione...");
                         im.lostCount.fetch_add(1);
-                        if (im.rt && im.rt->isStreamRunning()) im.rt->abortStream();
-                        if (im.rt && im.rt->isStreamOpen()) im.rt->closeStream();
+                        if(im.rt && im.rt->isStreamRunning()){
+                            im.rt->abortStream();
+                        }
+                        if(im.rt && im.rt->isStreamOpen()){
+                            im.rt->closeStream();
+                        }
                         im.rt.reset();
                     }
                     const auto now = std::chrono::steady_clock::now();
-                    if (now - lastAttempt > std::chrono::seconds(2)) {
+                    if(now - lastAttempt > std::chrono::seconds(2)){
                         lastAttempt = now;
                         std::string err;
                         im.deviceLost = false;
-                        if (EngineCallbacks::openHardware(*this, err, true)) {
+                        if(EngineCallbacks::openHardware(*this, err, true)){
                             im.state = EngineState::Running;
                             lastCallbacks = im.callbacks.load();
                             lastProgress = std::chrono::steady_clock::now();
                             im.reconnections.fetch_add(1);
                             im.setMessage("Riconnesso");
-                        } else {
+                        }
+                        else{
                             im.rt.reset();
                             im.setMessage("Riconnessione fallita: " + err);
                         }
@@ -982,39 +1202,50 @@ bool AudioEngine::start(const AudioSettings& settings, std::string& error) {
     return true;
 }
 
-bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool reconnect) {
-    auto& m = *engine.impl_;
+bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool reconnect)
+{
+    auto& m = *engine.m_impl;
     const AudioSettings& s = m.settings;
     m.api = ZoomL8Device::resolveApi(s.api);
-    if (m.api.empty()) {
+    if(m.api.empty()){
         error = s.api == "auto" ? "nessun dispositivo audio trovato" : "API audio '" + s.api + "' non disponibile";
         return false;
     }
     std::string listErr;
     const auto devices = ZoomL8Device::listDevices(m.api, listErr);
-    if (devices.empty()) {
+    if(devices.empty()){
         error = "nessun dispositivo per l'API " + m.api + (listErr.empty() ? "" : " (" + listErr + ")");
         return false;
     }
 
     std::optional<AudioDeviceInfo> inDev, outDev;
-    if (s.inputDevice.empty()) inDev = ZoomL8Device::findMixer(devices);
-    if (!inDev) inDev = ZoomL8Device::findByName(devices, s.inputDevice, true);
-    if (s.outputDevice.empty() && inDev && inDev->outputs > 0) outDev = inDev;
-    if (!outDev) outDev = ZoomL8Device::findByName(devices, s.outputDevice, false);
-    if (!inDev && !outDev) {
+    if(s.inputDevice.empty()){
+        inDev = ZoomL8Device::findMixer(devices);
+    }
+    if(!inDev){
+        inDev = ZoomL8Device::findByName(devices, s.inputDevice, true);
+    }
+    if(s.outputDevice.empty() && inDev && inDev->outputs > 0){
+        outDev = inDev;
+    }
+    if(!outDev){
+        outDev = ZoomL8Device::findByName(devices, s.outputDevice, false);
+    }
+    if(!inDev && !outDev){
         error = "dispositivo non trovato: '" + s.inputDevice + "'";
         return false;
     }
-    if (!s.inputDevice.empty() && !inDev) {
+    if(!s.inputDevice.empty() && !inDev){
         error = "dispositivo di ingresso non trovato: '" + s.inputDevice + "'";
         return false;
     }
     const AudioDeviceInfo& ref = inDev ? *inDev : *outDev;
-    if (!ref.sampleRates.empty() &&
-        std::find(ref.sampleRates.begin(), ref.sampleRates.end(), s.sampleRate) == ref.sampleRates.end()) {
+    if(!ref.sampleRates.empty() &&
+       std::find(ref.sampleRates.begin(), ref.sampleRates.end(), s.sampleRate) == ref.sampleRates.end()){
         std::string list;
-        for (unsigned r : ref.sampleRates) list += (list.empty() ? "" : ", ") + std::to_string(r);
+        for(unsigned r : ref.sampleRates){
+            list += (list.empty() ? "" : ", ") + std::to_string(r);
+        }
         error = "il dispositivo '" + ref.name + "' non supporta " + std::to_string(s.sampleRate) +
                 " Hz (supportate: " + list + ")";
         return false;
@@ -1022,15 +1253,15 @@ bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool
 
     const unsigned nIn = inDev ? std::min(inDev->inputs, AudioEngine::kMaxChannels) : 0;
     const unsigned nOut = outDev ? std::min(outDev->outputs, AudioEngine::kMaxChannels) : 0;
-    if (reconnect) {
+    if(reconnect){
         // Mai su un altro dispositivo (es. la scheda del PC quando il mixer è
         // spento) né con un'altra disposizione dei canali: si aspetta quello perso.
         const std::string inName = inDev ? inDev->name : "", outName = outDev ? outDev->name : "";
-        if (inName != m.inName || outName != m.outName) {
+        if(inName != m.inName || outName != m.outName){
             error = "in attesa di " + (m.inName.empty() ? m.outName : m.inName);
             return false;
         }
-        if (nIn != engine.nIn_.load() || nOut != engine.nOut_.load()) {
+        if(nIn != engine.m_nIn.load() || nOut != engine.m_nOut.load()){
             error = "il dispositivo è tornato con un numero di canali diverso: riavvia il motore da SETTINGS";
             return false;
         }
@@ -1049,8 +1280,12 @@ bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool
     auto* mp = &m;
     m.rt = std::make_unique<RtAudio>(RtAudio::getCompiledApiByName(m.api),
                                      [mp](RtAudioErrorType type, const std::string& text) {
-                                         if (type == RTAUDIO_WARNING) return;
-                                         if (type == RTAUDIO_DEVICE_DISCONNECT) mp->deviceLost = true;
+                                         if(type == RTAUDIO_WARNING){
+                                             return;
+                                         }
+                                         if(type == RTAUDIO_DEVICE_DISCONNECT){
+                                             mp->deviceLost = true;
+                                         }
                                          std::lock_guard<std::mutex> lk(mp->msgMutex);
                                          mp->lastRtError = text;
                                          mp->message = text;
@@ -1063,42 +1298,55 @@ bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool
 
     // Prepara i buffer prima di aprire lo stream: il callback può partire subito.
     // In riconnessione restano quelli di prima (stessi canali e frequenza).
-    if (!reconnect) {
+    if(!reconnect){
         engine.prepare(s.sampleRate, kMaxFrames, nIn, nOut);
-    } else {
+    }
+    else{
         // Callback fermo: l'audio riparte dal silenzio con la rampa di 10 ms.
         m.startL.fill(0.0f);
         m.startR.fill(0.0f);
         m.startMaster = 0.0f;
         m.rampPos = 0;
-        for (auto& a : m.monStartL) a.fill(0.0f);
-        for (auto& a : m.monStartR) a.fill(0.0f);
+        for(auto& a : m.monStartL){
+            a.fill(0.0f);
+        }
+        for(auto& a : m.monStartR){
+            a.fill(0.0f);
+        }
         m.monRampPos = 0;
         m.limiter.prepare(s.sampleRate);
     }
 
     RtAudio::StreamParameters inP, outP;
-    if (nIn) { inP.deviceId = inDev->id; inP.nChannels = nIn; inP.firstChannel = 0; }
-    if (nOut) { outP.deviceId = outDev->id; outP.nChannels = nOut; outP.firstChannel = 0; }
+    if(nIn){
+        inP.deviceId = inDev->id;
+        inP.nChannels = nIn;
+        inP.firstChannel = 0;
+    }
+    if(nOut){
+        outP.deviceId = outDev->id;
+        outP.nChannels = nOut;
+        outP.firstChannel = 0;
+    }
     RtAudio::StreamOptions opt;
     opt.flags = RTAUDIO_NONINTERLEAVED | RTAUDIO_SCHEDULE_REALTIME;
     opt.streamName = "ZoomL8Advanced";
     unsigned frames = s.bufferFrames;
     const auto rc = m.rt->openStream(nOut ? &outP : nullptr, nIn ? &inP : nullptr, RTAUDIO_FLOAT32, s.sampleRate,
                                      &frames, &EngineCallbacks::audio, &engine, &opt);
-    if (rc != RTAUDIO_NO_ERROR) {
+    if(rc != RTAUDIO_NO_ERROR){
         error = "apertura dello stream fallita: " + rtError();
         m.rt.reset();
         return false;
     }
-    if (frames > kMaxFrames) {
+    if(frames > kMaxFrames){
         m.rt->closeStream();
         error = "il driver ha imposto un buffer di " + std::to_string(frames) + " campioni, troppo grande";
         m.rt.reset();
         return false;
     }
     m.bufferFrames = frames;
-    if (m.rt->startStream() != RTAUDIO_NO_ERROR) {
+    if(m.rt->startStream() != RTAUDIO_NO_ERROR){
         error = "avvio dello stream fallito: " + rtError();
         m.rt->closeStream();
         m.rt.reset();
@@ -1109,55 +1357,68 @@ bool EngineCallbacks::openHardware(AudioEngine& engine, std::string& error, bool
     return true;
 }
 
-void AudioEngine::stop() {
-    auto& m = *impl_;
+void AudioEngine::stop()
+{
+    auto& m = *m_impl;
     {
         std::lock_guard<std::mutex> wl(m.wakeMutex);
         m.stopThreads = true;
     }
     m.wake.notify_all();
     setShutdownStage("motore: attesa del controllo dispositivo (watchdog)");
-    if (m.watchdog.joinable()) m.watchdog.join();
+    if(m.watchdog.joinable()){
+        m.watchdog.join();
+    }
     setShutdownStage("motore: attesa del generatore DEMO");
-    if (m.demoThread.joinable()) m.demoThread.join();
+    if(m.demoThread.joinable()){
+        m.demoThread.join();
+    }
     setShutdownStage("motore: arresto degli analizzatori");
     m.analyzer.stopThread();
     m.follower.stopThread();
     m.tuner.stopThread();
     setShutdownStage("motore: chiusura della registrazione");
-    if (m.recorder.active()) m.recorder.stop();
+    if(m.recorder.active()){
+        m.recorder.stop();
+    }
 
     std::lock_guard<std::mutex> lk(m.control);
     m.wantRunning = false;
-    if (m.rt) {
+    if(m.rt){
         setShutdownStage("motore: stopStream del driver audio");
-        if (m.rt->isStreamRunning()) m.rt->stopStream();
+        if(m.rt->isStreamRunning()){
+            m.rt->stopStream();
+        }
         setShutdownStage("motore: closeStream del driver audio");
-        if (m.rt->isStreamOpen()) m.rt->closeStream();
+        if(m.rt->isStreamOpen()){
+            m.rt->closeStream();
+        }
         setShutdownStage("motore: rilascio del driver audio");
         m.rt.reset();
     }
     setShutdownStage("motore fermo");
-    toneChannel_ = -1;
+    m_toneChannel = -1;
     m.latState = 0;
-    nIn_ = 0;
-    nOut_ = 0;
+    m_nIn = 0;
+    m_nOut = 0;
     m.state = EngineState::Stopped;
 }
 
-bool AudioEngine::isActive() const {
-    const auto s = impl_->state.load();
+bool AudioEngine::isActive() const
+{
+    const auto s = m_impl->state.load();
     return s == EngineState::Running || s == EngineState::Demo;
 }
 
-EngineStatus AudioEngine::status() const {
-    auto& m = *impl_;
+EngineStatus AudioEngine::status() const
+{
+    auto& m = *m_impl;
     EngineStatus st;
     st.state = m.state.load();
     st.sampleRate = st.state == EngineState::Stopped ? 0 : m.sampleRate;
     st.bufferFrames = m.bufferFrames.load();
-    st.inputs = nIn_.load();
-    st.outputs = nOut_.load();
+    st.inputs = m_nIn.load();
+    st.outputs = m_nOut.load();
     st.streamLatencyMs = m.streamLatencyMs.load();
     st.callbacks = m.callbacks.load();
     st.inputOverflows = m.overflows.load();
@@ -1177,17 +1438,25 @@ EngineStatus AudioEngine::status() const {
     return st;
 }
 
-std::string AudioEngine::inputChannelName(unsigned ch) const {
-    std::lock_guard<std::mutex> lk(impl_->msgMutex);
-    return mixerInputName(impl_->infoMixer, ch);
+std::string AudioEngine::inputChannelName(unsigned ch) const
+{
+    std::lock_guard<std::mutex> lk(m_impl->msgMutex);
+    return mixerInputName(m_impl->infoMixer, ch);
 }
 
-std::string AudioEngine::outputChannelName(unsigned ch) const {
-    std::lock_guard<std::mutex> lk(impl_->msgMutex);
-    return mixerOutputName(impl_->infoMixer, ch);
+std::string AudioEngine::outputChannelName(unsigned ch) const
+{
+    std::lock_guard<std::mutex> lk(m_impl->msgMutex);
+    return mixerOutputName(m_impl->infoMixer, ch);
 }
 
-static MeterReading readMeter(AtomicMeter& mt) {
+/**
+ * @brief Legge un misuratore e ne azzera il picco.
+ * @param mt Misuratore da leggere.
+ * @return Livello misurato.
+ */
+static MeterReading readMeter(AtomicMeter& mt)
+{
     MeterReading r;
     r.peak = mt.peak.exchange(0.0f, std::memory_order_relaxed);
     r.rms = mt.rms.load(std::memory_order_relaxed);
@@ -1195,95 +1464,151 @@ static MeterReading readMeter(AtomicMeter& mt) {
     return r;
 }
 
-MeterReading AudioEngine::readInputMeter(unsigned ch) {
-    return ch < kMaxChannels ? readMeter(impl_->inMeters[ch]) : MeterReading{};
+MeterReading AudioEngine::readInputMeter(unsigned ch)
+{
+    return ch < kMaxChannels ? readMeter(m_impl->inMeters[ch]) : MeterReading{};
 }
 
-MeterReading AudioEngine::readOutputMeter(unsigned ch) {
-    return ch < kMaxChannels ? readMeter(impl_->outMeters[ch]) : MeterReading{};
+MeterReading AudioEngine::readOutputMeter(unsigned ch)
+{
+    return ch < kMaxChannels ? readMeter(m_impl->outMeters[ch]) : MeterReading{};
 }
 
-MeterReading AudioEngine::readMasterMeter(unsigned side) {
-    return side < 2 ? readMeter(impl_->masterMeters[side]) : MeterReading{};
+MeterReading AudioEngine::readMasterMeter(unsigned side)
+{
+    return side < 2 ? readMeter(m_impl->masterMeters[side]) : MeterReading{};
 }
 
-MeterReading AudioEngine::readMonitorMeter(unsigned bus, unsigned side) {
-    return (bus < kMonitorBuses && side < 2) ? readMeter(impl_->monMeters[bus * 2 + side]) : MeterReading{};
+MeterReading AudioEngine::readMonitorMeter(unsigned bus, unsigned side)
+{
+    return (bus < kMonitorBuses && side < 2) ? readMeter(m_impl->monMeters[bus * 2 + side]) : MeterReading{};
 }
 
-MeterReading AudioEngine::readVirtualMeter(unsigned v) {
-    return v < kVirtualChannels ? readMeter(impl_->virtMeters[v]) : MeterReading{};
+MeterReading AudioEngine::readVirtualMeter(unsigned v)
+{
+    return v < kVirtualChannels ? readMeter(m_impl->virtMeters[v]) : MeterReading{};
 }
 
-void AudioEngine::setMonitors(const MonitorSnapshot& snapshot) {
-    impl_->monIn.write(snapshot);
+void AudioEngine::setMonitors(const MonitorSnapshot& snapshot)
+{
+    m_impl->monIn.write(snapshot);
 }
 
-void AudioEngine::setEffects(const FxSnapshot& snapshot) {
-    impl_->fxIn.write(snapshot);
+void AudioEngine::setEffects(const FxSnapshot& snapshot)
+{
+    m_impl->fxIn.write(snapshot);
 }
 
-MeterReading AudioEngine::readFxMeter(unsigned ch) {
-    return ch < kPhysicalMaxChannels ? readMeter(impl_->fxMeters[ch]) : MeterReading{};
+MeterReading AudioEngine::readFxMeter(unsigned ch)
+{
+    return ch < kPhysicalMaxChannels ? readMeter(m_impl->fxMeters[ch]) : MeterReading{};
 }
 
-float AudioEngine::fxGainReduction(unsigned ch) const {
-    return ch < kPhysicalMaxChannels ? impl_->fx[ch].gainReductionDb() : 0.0f;
+float AudioEngine::fxGainReduction(unsigned ch) const
+{
+    return ch < kPhysicalMaxChannels ? m_impl->fx[ch].gainReductionDb() : 0.0f;
 }
 
-void AudioEngine::resetClips() {
-    for (auto& mt : impl_->inMeters) mt.clip = false;
-    for (auto& mt : impl_->outMeters) mt.clip = false;
-    for (auto& mt : impl_->masterMeters) mt.clip = false;
-    for (auto& mt : impl_->monMeters) mt.clip = false;
-    for (auto& mt : impl_->virtMeters) mt.clip = false;
-    for (auto& mt : impl_->fxMeters) mt.clip = false;
+void AudioEngine::resetClips()
+{
+    for(auto& mt : m_impl->inMeters){
+        mt.clip = false;
+    }
+    for(auto& mt : m_impl->outMeters){
+        mt.clip = false;
+    }
+    for(auto& mt : m_impl->masterMeters){
+        mt.clip = false;
+    }
+    for(auto& mt : m_impl->monMeters){
+        mt.clip = false;
+    }
+    for(auto& mt : m_impl->virtMeters){
+        mt.clip = false;
+    }
+    for(auto& mt : m_impl->fxMeters){
+        mt.clip = false;
+    }
 }
 
-void AudioEngine::setMixer(const MixerSnapshot& snapshot) {
-    impl_->mixerIn.write(snapshot);
+void AudioEngine::setMixer(const MixerSnapshot& snapshot)
+{
+    m_impl->mixerIn.write(snapshot);
 }
 
-Recorder& AudioEngine::recorder() { return impl_->recorder; }
-BackingPlayer& AudioEngine::backing() { return *impl_->backingSlot[impl_->activeSlot.load() & 1]; }
-BackingPlayer& AudioEngine::multitrack() { return *impl_->multiSlot[impl_->activeSlot.load() & 1]; }
-BackingPlayer& AudioEngine::backingSlot(int slot) { return *impl_->backingSlot[slot & 1]; }
-BackingPlayer& AudioEngine::multitrackSlot(int slot) { return *impl_->multiSlot[slot & 1]; }
-int AudioEngine::activeSlot() const { return impl_->activeSlot.load() & 1; }
-void AudioEngine::setActiveSlot(int slot, float fadeSec) {
-    impl_->slotFadeSec.store(std::clamp(fadeSec, 0.001f, 2.0f));
-    impl_->activeSlot.store(slot & 1, std::memory_order_release);
+Recorder& AudioEngine::recorder()
+{
+    return m_impl->recorder;
 }
-ClickGenerator& AudioEngine::click() { return impl_->click; }
-ScoreFollower& AudioEngine::follower() { return impl_->follower; }
-Tuner& AudioEngine::tuner() { return impl_->tuner; }
-
-SpectrumAnalyzer& AudioEngine::analyzer() { return impl_->analyzer; }
-
-void AudioEngine::setTestTone(int outputChannel, float frequencyHz, float levelDb) {
-    impl_->toneFreq = std::clamp(frequencyHz, 20.0f, 20000.0f);
-    impl_->toneGain = dbToLin(std::clamp(levelDb, -60.0f, -6.0f));
-    toneChannel_ = outputChannel;
+BackingPlayer& AudioEngine::backing()
+{
+    return *m_impl->backingSlot[m_impl->activeSlot.load() & 1];
+}
+BackingPlayer& AudioEngine::multitrack()
+{
+    return *m_impl->multiSlot[m_impl->activeSlot.load() & 1];
+}
+BackingPlayer& AudioEngine::backingSlot(int slot)
+{
+    return *m_impl->backingSlot[slot & 1];
+}
+BackingPlayer& AudioEngine::multitrackSlot(int slot)
+{
+    return *m_impl->multiSlot[slot & 1];
+}
+int AudioEngine::activeSlot() const
+{
+    return m_impl->activeSlot.load() & 1;
+}
+void AudioEngine::setActiveSlot(int slot, float fadeSec)
+{
+    m_impl->slotFadeSec.store(std::clamp(fadeSec, 0.001f, 2.0f));
+    m_impl->activeSlot.store(slot & 1, std::memory_order_release);
+}
+ClickGenerator& AudioEngine::click()
+{
+    return m_impl->click;
+}
+ScoreFollower& AudioEngine::follower()
+{
+    return m_impl->follower;
+}
+Tuner& AudioEngine::tuner()
+{
+    return m_impl->tuner;
 }
 
-bool AudioEngine::startLatencyMeasurement(unsigned outputChannel, unsigned inputChannel, std::string& error) {
-    auto& m = *impl_;
-    if (nIn_.load() == 0 || nOut_.load() == 0) {
+SpectrumAnalyzer& AudioEngine::analyzer()
+{
+    return m_impl->analyzer;
+}
+
+void AudioEngine::setTestTone(int outputChannel, float frequencyHz, float levelDb)
+{
+    m_impl->toneFreq = std::clamp(frequencyHz, 20.0f, 20000.0f);
+    m_impl->toneGain = dbToLin(std::clamp(levelDb, -60.0f, -6.0f));
+    m_toneChannel = outputChannel;
+}
+
+bool AudioEngine::startLatencyMeasurement(unsigned outputChannel, unsigned inputChannel, std::string& error)
+{
+    auto& m = *m_impl;
+    if(m_nIn.load() == 0 || m_nOut.load() == 0){
         error = "motore audio non attivo o senza ingressi/uscite";
         return false;
     }
-    if (outputChannel >= nOut_.load() || inputChannel >= nIn_.load()) {
+    if(outputChannel >= m_nOut.load() || inputChannel >= m_nIn.load()){
         error = "canale di ingresso o uscita non valido";
         return false;
     }
     // Passaggio atomico a 6 (in preparazione): con chiamate simultanee ne vince una sola.
     int s = m.latState.load();
-    do {
-        if (s == 1 || s == 2 || s == 6) {
+    do{
+        if(s == 1 || s == 2 || s == 6){
             error = "misura già in corso";
             return false;
         }
-    } while (!m.latState.compare_exchange_weak(s, 6));
+    } while(!m.latState.compare_exchange_weak(s, 6));
     m.latOut = outputChannel;
     m.latIn = inputChannel;
     m.latFrames = 0;
@@ -1292,21 +1617,22 @@ bool AudioEngine::startLatencyMeasurement(unsigned outputChannel, unsigned input
     return true;
 }
 
-AudioEngine::LatencyState AudioEngine::pollLatency(double& latencyMs, unsigned& latencyFrames) {
-    auto& m = *impl_;
-    switch (m.latState.load(std::memory_order_acquire)) {
-    case 1:
-    case 2:
-    case 6: return LatencyState::Running;
-    case 3:
-        latencyFrames = static_cast<unsigned>(m.latFrames.load());
-        latencyMs = 1000.0 * latencyFrames / m.sampleRate;
-        m.latState = 0;
-        return LatencyState::Done;
-    case 4: m.latState = 0; return LatencyState::TimedOut;
-    case 5: m.latState = 0; return LatencyState::TooNoisy;
-    default: return LatencyState::Idle;
+AudioEngine::LatencyState AudioEngine::pollLatency(double& latencyMs, unsigned& latencyFrames)
+{
+    auto& m = *m_impl;
+    switch(m.latState.load(std::memory_order_acquire)){
+        case 1:
+        case 2:
+        case 6: return LatencyState::Running;
+        case 3:
+            latencyFrames = static_cast<unsigned>(m.latFrames.load());
+            latencyMs = 1000.0 * latencyFrames / m.sampleRate;
+            m.latState = 0;
+            return LatencyState::Done;
+        case 4: m.latState = 0; return LatencyState::TimedOut;
+        case 5: m.latState = 0; return LatencyState::TooNoisy;
+        default: return LatencyState::Idle;
     }
 }
 
-} // namespace zl8
+}  // namespace zl8

@@ -24,51 +24,51 @@ widget_class SettingsPanelUI {open
     label {DISPOSITIVO AUDIO}
     xywh {0 20 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
-  Fl_Choice api {
+  Fl_Choice m_api {
     label {API audio} open
     xywh {150 52 410 28} down_box BORDER_BOX
   } {}
-  Fl_Choice inDev {
+  Fl_Choice m_inDev {
     label {Ingresso} open
     xywh {150 88 410 28} down_box BORDER_BOX
   } {}
-  Fl_Choice outDev {
+  Fl_Choice m_outDev {
     label {Uscita} open
     xywh {150 124 410 28} down_box BORDER_BOX
   } {}
-  Fl_Choice model {
+  Fl_Choice m_model {
     label Mixer open
     tooltip {Modello del mixer: nomi dei canali, ritorno USB e protezione dagli anelli audio. In DEMO sceglie il mixer simulato. Vale dal prossimo Avvia.} xywh {150 160 300 28} down_box BORDER_BOX
   } {}
-  Fl_Button models {
+  Fl_Button m_models {
     label {Modelli...}
     tooltip {Elenco dei mixer e delle interfacce conosciute} xywh {460 160 100 28}
   }
-  Fl_Choice rate {
+  Fl_Choice m_rate {
     label {Frequenza} open
     xywh {150 196 150 28} down_box BORDER_BOX
   } {}
-  Fl_Choice buffer {
+  Fl_Choice m_buffer {
     label {Buffer} open
     xywh {410 196 150 28} down_box BORDER_BOX
   } {}
-  Fl_Check_Button demo {
+  Fl_Check_Button m_demo {
     label {Modalità DEMO (sorgenti virtuali, senza mixer)}
     xywh {150 232 410 28} down_box DOWN_BOX
   }
-  Fl_Button refresh {
+  Fl_Button m_refresh {
     label {Aggiorna elenco}
     xywh {150 272 130 32}
   }
-  Fl_Button start {
+  Fl_Button m_start {
     label {Avvia}
     xywh {290 272 80 32}
   }
-  Fl_Button stop {
+  Fl_Button m_stop {
     label {Ferma}
     xywh {380 272 80 32}
   }
-  Fl_Button save {
+  Fl_Button m_save {
     label Salva
     tooltip {Salva le impostazioni in config/user.json} xywh {470 272 90 32}
   }
@@ -76,11 +76,11 @@ widget_class SettingsPanelUI {open
     label {TONO DI PROVA (1 kHz, -20 dBFS)}
     xywh {0 322 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
-  Fl_Choice toneOut {
+  Fl_Choice m_toneOut {
     label {Uscita} open
     xywh {150 354 280 28} down_box BORDER_BOX
   } {}
-  Fl_Light_Button toneBtn {
+  Fl_Light_Button m_toneBtn {
     label {Tono ON/OFF}
     xywh {440 354 120 28} selection_color 4035059200
   }
@@ -88,19 +88,19 @@ widget_class SettingsPanelUI {open
     label {MISURA DI LATENZA (andata e ritorno)}
     xywh {0 400 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
-  Fl_Choice latOut {
+  Fl_Choice m_latOut {
     label {Impulso su} open
     xywh {150 432 410 28} down_box BORDER_BOX
   } {}
-  Fl_Choice latIn {
+  Fl_Choice m_latIn {
     label {Ascolta su} open
     xywh {150 468 410 28} down_box BORDER_BOX
   } {}
-  Fl_Button latBtn {
+  Fl_Button m_latBtn {
     label {Misura}
     xywh {150 504 130 32}
   }
-  Fl_Box latResult {
+  Fl_Box m_latResult {
     xywh {290 504 270 32} align 20
   }
   Fl_Box {} {
@@ -112,7 +112,7 @@ Sul mixer: ingresso USB attivo sul canale di ritorno, il suo fader e MASTER alza
     label {STATO DEL MOTORE}
     xywh {0 602 560 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
-  Fl_Box engineInfo {
+  Fl_Box m_engineInfo {
     xywh {0 630 560 120} labelfont 4 labelsize 13 align 21
   }
 }
@@ -127,23 +127,23 @@ widget_class RecordingPanelUI {open
     label {TRASPORTO}
     xywh {0 12 600 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
-  Fl_Button recBtn {
+  Fl_Button m_recBtn {
     label {@circle  REC}
     tooltip {Avvia la registrazione di tutte le tracce scelte, sincronizzate sullo stesso campione} xywh {0 42 130 56} labelfont 1 labelsize 18
     code0 {o->litColor(fl_rgb_color(225, 40, 40));}
     class LitButton
   }
-  Fl_Button recPause {
+  Fl_Button m_recPause {
     label {@||  PAUSA}
     tooltip {Sospende tutte le tracce insieme; alla ripresa continuano negli stessi file} xywh {140 42 110 56} labelfont 1 labelsize 16
     code0 {o->litColor(fl_rgb_color(240, 200, 40));}
     class LitButton
   }
-  Fl_Button recStop {
+  Fl_Button m_recStop {
     label {@square  STOP}
     xywh {260 42 110 56} labelfont 1 labelsize 16
   }
-  Fl_Box recTime {
+  Fl_Box m_recTime {
     label {00:00:00}
     xywh {380 42 220 56} box FLAT_BOX color 303174656 labelfont 5 labelsize 34 labelcolor 3958106880
   }
@@ -151,11 +151,11 @@ widget_class RecordingPanelUI {open
     label {SESSIONE}
     xywh {0 112 600 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
-  Fl_Input recName {
+  Fl_Input m_recName {
     label Nome
     tooltip {Nome della cartella della sessione. Se esiste già si aggiunge _2, _3...} xywh {130 142 470 30}
   }
-  Fl_Button newName {
+  Fl_Button m_newName {
     label {Nome con data/ora}
     xywh {130 176 150 26} labelsize 12
   }
@@ -163,10 +163,10 @@ widget_class RecordingPanelUI {open
     label Cartella
     xywh {0 210 125 30} align 24
   }
-  Fl_Box recFolder {
+  Fl_Box m_recFolder {
     xywh {130 210 470 30} box DOWN_BOX labelsize 12 align 84
   }
-  Fl_Button recFolderBtn {
+  Fl_Button m_recFolderBtn {
     label {Cambia cartella...}
     xywh {130 244 150 26} labelsize 12
   }
@@ -174,7 +174,7 @@ widget_class RecordingPanelUI {open
     label {FORMATO E TRACCE}
     xywh {0 284 600 24} labelfont 1 labelsize 15 labelcolor 4035059200 align 20
   }
-  Fl_Choice recFormat {
+  Fl_Choice m_recFormat {
     label {Formato WAV} open
     xywh {130 314 200 30} down_box BORDER_BOX
   } {
@@ -195,27 +195,27 @@ widget_class RecordingPanelUI {open
       xywh {0 0 100 20}
     }
   }
-  Fl_Check_Button recInputs {
+  Fl_Check_Button m_recInputs {
     label {Ingressi (una traccia mono per ingresso)}
     xywh {130 352 470 26} down_box DOWN_BOX
   }
-  Fl_Check_Button recMaster {
+  Fl_Check_Button m_recMaster {
     label {Mix Master del programma (stereo, dopo il fader, prima del limiter)}
     xywh {130 380 470 26} down_box DOWN_BOX
   }
-  Fl_Check_Button recMonitors {
+  Fl_Check_Button m_recMonitors {
     label {Mix monitor 1-4 (stereo, dopo EQ e fader)}
     xywh {130 408 470 26} down_box DOWN_BOX
   }
-  Fl_Check_Button recBacking {
+  Fl_Check_Button m_recBacking {
     label {Basi caricate (base stereo e ogni traccia della multitraccia)}
     xywh {130 436 470 26} down_box DOWN_BOX
   }
-  Fl_Check_Button recClick {
+  Fl_Check_Button m_recClick {
     label {Click (mono)}
     xywh {130 464 470 26} down_box DOWN_BOX
   }
-  Fl_Box recInfoBox {
+  Fl_Box m_recInfoBox {
     xywh {0 500 600 120} labelfont 4 labelsize 13 align 21
   }
 }

@@ -37,332 +37,1065 @@ class Fl_Window;
 
 namespace zl8::gui {
 
-// Palette ispirata al pannello dello Zoom L-8 (CustomWidgets.cpp).
+/**
+ * @brief Applica il tema grafico dell'applicazione.
+ *
+ * Palette ispirata al pannello dello Zoom L-8 (CustomWidgets.cpp).
+ */
 void applyL8Theme();
 
-// Libreria di icone delle sorgenti (sourceTypes()): disegno vettoriale nel
-// riquadro x,y,w,h, quindi nitido a ogni dimensione. Id sconosciuto = "other".
+/**
+ * @brief Disegna l'icona di un tipo di sorgente.
+ *
+ * Libreria di icone delle sorgenti (sourceTypes()): disegno vettoriale nel riquadro x,y,w,h,
+ * quindi nitido a ogni dimensione. Id sconosciuto = "other".
+ * @param id Identificativo.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param color Colore da usare.
+ */
 void drawSourceIcon(const std::string& id, int x, int y, int w, int h, Fl_Color color);
 
-// Etichetta di un canale nelle strisce: icona della sorgente + descrizione.
-// Clic = callback (modifica). Testo e icona sono copiati.
-class SourceBadge : public Fl_Button {
-public:
-    SourceBadge(int x, int y, int w, int h);
-    void set(const std::string& source, const std::string& label);
-    void adoptState(const SourceBadge& o) { set(o.source_, o.label_); }
-    void draw() override;
-
+/**
+ * @brief Etichetta di un canale nelle strisce: icona della sorgente + descrizione.
+ *
+ * Clic = callback (modifica). Testo e icona sono copiati.
+ */
+class SourceBadge : public Fl_Button
+{
 private:
-    std::string source_, label_;
+    std::string m_source, m_label;
+
+public:
+/**
+ * @brief Crea un oggetto SourceBadge.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+SourceBadge(int x, int y, int w, int h);
+/**
+ * @brief Imposta icona e descrizione del canale.
+ * @param source Identificativo del tipo di sorgente.
+ * @param label Descrizione del canale.
+ */
+void set(const std::string& source, const std::string& label);
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const SourceBadge& o)
+{
+    set(o.m_source, o.m_label);
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
 };
 
-// Pulsante della libreria: icona grande e nome del tipo di sorgente.
-class SourceIconButton : public Fl_Button {
-public:
-    SourceIconButton(int x, int y, int w, int h, const char* sourceId, const char* name);
-    void draw() override;
-    const char* sourceId() const { return id_; }
-
+/**
+ * @brief Pulsante della libreria: icona grande e nome del tipo di sorgente.
+ */
+class SourceIconButton : public Fl_Button
+{
 private:
-    const char* id_;
+    const char* m_id;
+
+public:
+/**
+ * @brief Crea un oggetto SourceIconButton.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param sourceId Identificativo del tipo di sorgente.
+ * @param name Nome del tipo di sorgente.
+ */
+SourceIconButton(int x, int y, int w, int h, const char* sourceId, const char* name);
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Restituisce l'identificativo della sorgente.
+ * @return L'identificativo della sorgente.
+ */
+const char* sourceId() const
+{
+    return m_id;
+}
 };
 
-// QR code di un testo (indirizzo della pagina per il telefono), con margine bianco.
-class QrView : public Fl_Widget {
-public:
-    QrView(int x, int y, int w, int h);
-    void setText(const std::string& text);
-    void adoptState(const QrView& o) { text_ = o.text_; modules_ = o.modules_; size_ = o.size_; redraw(); }
-    void draw() override;
-
+/**
+ * @brief QR code di un testo (indirizzo della pagina per il telefono), con margine bianco.
+ */
+class QrView : public Fl_Widget
+{
 private:
-    std::string text_;
-    std::vector<bool> modules_;
-    int size_ = 0;
+    std::string m_text;
+    std::vector<bool> m_modules;
+    int m_size = 0;
+
+public:
+/**
+ * @brief Crea un oggetto QrView.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+QrView(int x, int y, int w, int h);
+/**
+ * @brief Imposta il testo da codificare.
+ * @param text Testo da mostrare.
+ */
+void setText(const std::string& text);
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const QrView& o)
+{
+    m_text = o.m_text;
+    m_modules = o.m_modules;
+    m_size = o.m_size;
+    redraw();
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
 };
 
-// Mappa del palco: le sorgenti posizionate (coordinate 0..1), ciascuna con
-// icona, nome, etichetta, livello e stato del fader. Trascinamento = sposta,
-// clic = onClick (mini mixer), clic destro = onRemove.
-class StageMap : public Fl_Widget {
+/**
+ * @brief Mappa del palco: le sorgenti posizionate (coordinate 0..1), ciascuna con icona, nome, etichetta, livello e stato del fader.
+ *
+ * Trascinamento = sposta, clic = m_onClick (mini mixer), clic destro = m_onRemove.
+ */
+class StageMap : public Fl_Widget
+{
 public:
-    struct Token {
-        size_t id = 0;           // indice globale della striscia
+    /**
+     * @brief Sorgente posizionata sulla mappa.
+     */
+    typedef struct Token
+    {
+        size_t id = 0;  // indice globale della striscia
         float x = 0.5f, y = 0.5f;
         std::string source, name, label, dbText;
         float levelDb = -90.0f;  // livello di ingresso (picco con decadimento)
         float faderDb = 0.0f;
         bool mute = false, solo = false, audible = true, selected = false;
-    };
-    StageMap(int x, int y, int w, int h);
-    void setTokens(std::vector<Token> tokens);
-    void adoptState(const StageMap& o) { tokens_ = o.tokens_; topId_ = o.topId_; hasTop_ = o.hasTop_; redraw(); }
-    void draw() override;
-    int handle(int event) override;
+    } Token;
 
-    std::function<void(size_t id, float x, float y)> onMove;
-    std::function<void(size_t id, int screenX, int screenY)> onClick;  // angolo alto-destro del token (schermo)
-    std::function<void(size_t id)> onRemove;
-    std::function<void(size_t id)> onSelect;
+private:
+    std::vector<Token> m_tokens;
+    int m_drag = -1;     // indice del token trascinato (sempre l'ultimo)
+    size_t m_topId = 0;  // ultimo token preso: resta disegnato sopra
+    bool m_hasTop = false;
+    int m_dragDx = 0, m_dragDy = 0, m_pushX = 0, m_pushY = 0;
+    bool m_moved = false;
+
+/**
+ * @brief Trova la sorgente sotto il puntatore.
+ * @param ex Coordinata orizzontale del puntatore.
+ * @param ey Coordinata verticale del puntatore.
+ * @return Indice in m_tokens, -1 se nessuna.
+ */
+int hit(int ex, int ey) const;  // indice in m_tokens o -1
+/**
+ * @brief Calcola l'angolo in alto a sinistra di una sorgente, in pixel.
+ * @param t Sorgente sulla mappa.
+ * @param tx Coordinata sinistra calcolata.
+ * @param ty Coordinata superiore calcolata.
+ */
+void tokenRect(const Token& t, int& tx, int& ty) const;
+
+public:
+    std::function<void(size_t id, float x, float y)> m_onMove;
+    std::function<void(size_t id, int screenX, int screenY)> m_onClick;  // angolo alto-destro del token (schermo)
+    std::function<void(size_t id)> m_onRemove;
+    std::function<void(size_t id)> m_onSelect;
 
     static constexpr int kTokenW = 104, kTokenH = 96;
 
-private:
-    int hit(int ex, int ey) const;  // indice in tokens_ o -1
-    void tokenRect(const Token& t, int& tx, int& ty) const;
-    std::vector<Token> tokens_;
-    int drag_ = -1;                 // indice del token trascinato (sempre l'ultimo)
-    size_t topId_ = 0;              // ultimo token preso: resta disegnato sopra
-    bool hasTop_ = false;
-    int dragDx_ = 0, dragDy_ = 0, pushX_ = 0, pushY_ = 0;
-    bool moved_ = false;
+/**
+ * @brief Crea un oggetto StageMap.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+StageMap(int x, int y, int w, int h);
+/**
+ * @brief Imposta le sorgenti da mostrare.
+ * @param tokens Sorgenti da mostrare.
+ */
+void setTokens(std::vector<Token> tokens);
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const StageMap& o)
+{
+    m_tokens = o.m_tokens;
+    m_topId = o.m_topId;
+    m_hasTop = o.m_hasTop;
+    redraw();
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
 };
 
-// Fila di meter verticali a LED (picco con decadimento e peak hold, RMS,
-// indicatore di clip). Versione base della Fase 2; la grafica definitiva in
-// stile L-8 arriva in Fase 3/10.
-class LevelMeterBank : public Fl_Widget {
-public:
-    LevelMeterBank(int x, int y, int w, int h, const char* label = nullptr);
-
-    void setChannels(const std::vector<std::string>& names);
-    void adoptState(const LevelMeterBank& o) { ch_ = o.ch_; compact_ = o.compact_; redraw(); }
-    size_t channels() const { return ch_.size(); }
-    // Valori lineari letti dal motore; dt = secondi dall'ultimo aggiornamento.
-    void update(size_t ch, float peak, float rms, bool clip, float dt);
-    // Senza scala in dB e senza nomi: per i meter stretti delle strisce.
-    void setCompact(bool compact) { compact_ = compact; redraw(); }
-    // Larghezza massima di una barra (px): più larga sul secondo monitor.
-    void setMaxBarWidth(int px) { maxBarW_ = std::max(1, px); redraw(); }
-    void draw() override;
-
+/**
+ * @brief Fila di meter verticali a LED (picco con decadimento e peak hold, RMS, indicatore di clip).
+ *
+ * Versione base della Fase 2; la grafica definitiva in stile L-8 arriva in Fase 3/10.
+ */
+class LevelMeterBank : public Fl_Widget
+{
 private:
-    void drawBars();
-    bool compact_ = false;
-    int maxBarW_ = 28;
-    struct Ch {
+    bool m_compact = false;
+    int m_maxBarW = 28;
+    /**
+     * @brief Stato di un meter della fila.
+     */
+    typedef struct Ch
+    {
         std::string name;
         float peakDb = -90, holdDb = -90, rmsDb = -90;
         float holdTime = 0;
         bool clip = false;
-    };
-    std::vector<Ch> ch_;
+    } Ch;
+    std::vector<Ch> m_ch;
+
+/**
+ * @brief Disegna le barre dei livelli.
+ */
+void drawBars();
+
+public:
+/**
+ * @brief Crea un oggetto LevelMeterBank.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param label Etichetta del widget.
+ */
+LevelMeterBank(int x, int y, int w, int h, const char* label = nullptr);
+
+/**
+ * @brief Imposta il numero e i nomi dei canali.
+ * @param names Nomi dei canali.
+ */
+void setChannels(const std::vector<std::string>& names);
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const LevelMeterBank& o)
+{
+    m_ch = o.m_ch;
+    m_compact = o.m_compact;
+    redraw();
+}
+/**
+ * @brief Restituisce il numero di canali mostrati.
+ * @return Il numero di canali mostrati.
+ */
+size_t channels() const
+{
+    return m_ch.size();
+}
+/**
+ * @brief Aggiorna il livello di un canale.
+ *
+ * Valori lineari letti dal motore; dt = secondi dall'ultimo aggiornamento.
+ * @param ch Indice del canale.
+ * @param peak Livello di picco lineare.
+ * @param rms Livello efficace lineare.
+ * @param clip true se il segnale ha saturato.
+ * @param dt Secondi dall'ultimo aggiornamento.
+ */
+void update(size_t ch, float peak, float rms, bool clip, float dt);
+/**
+ * @brief Attiva o disattiva l'aspetto compatto.
+ *
+ * Senza scala in dB e senza nomi: per i meter stretti delle strisce.
+ * @param compact true per l'aspetto compatto.
+ */
+void setCompact(bool compact)
+{
+    m_compact = compact;
+    redraw();
+}
+/**
+ * @brief Imposta la larghezza massima di una barra.
+ *
+ * Larghezza massima di una barra (px): più larga sul secondo monitor.
+ * @param px Larghezza massima in pixel.
+ */
+void setMaxBarWidth(int px)
+{
+    m_maxBarW = std::max(1, px);
+    redraw();
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
 };
 
-// Fader verticale in stile L-8: valore = corsa 0..1 (convertita in dB con
-// faderPosToDb). Trascinamento relativo (con Shift: movimento fine), rotella,
-// doppio clic = 0 dB. Scala stampata a sinistra.
-class L8Fader : public Fl_Valuator {
-public:
-    L8Fader(int x, int y, int w, int h, const char* label = nullptr);
-    float db() const { return faderPosToDb(static_cast<float>(value())); }
-    void setDb(float db) { value(faderDbToPos(db)); }
-    void draw() override;
-    int handle(int event) override;
-
+/**
+ * @brief Fader verticale in stile L-8: valore = corsa 0..1 (convertita in dB con faderPosToDb).
+ *
+ * Trascinamento relativo (con Shift: movimento fine), rotella, doppio clic = 0 dB. Scala stampata
+ * a sinistra.
+ */
+class L8Fader : public Fl_Valuator
+{
 private:
-    int dragStartY_ = 0;
-    double dragStartValue_ = 0;
-    bool dragFine_ = false;
-    int slotTop() const;
-    int slotBottom() const;
+    int m_dragStartY = 0;
+    double m_dragStartValue = 0;
+    bool m_dragFine = false;
+
+/**
+ * @brief Restituisce la coordinata superiore della corsa.
+ * @return La coordinata superiore della corsa.
+ */
+int slotTop() const;
+/**
+ * @brief Restituisce la coordinata inferiore della corsa.
+ * @return La coordinata inferiore della corsa.
+ */
+int slotBottom() const;
+
+public:
+/**
+ * @brief Crea un oggetto L8Fader.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param label Etichetta del widget.
+ */
+L8Fader(int x, int y, int w, int h, const char* label = nullptr);
+/**
+ * @brief Restituisce il livello del fader in dB.
+ * @return Il livello del fader in dB.
+ */
+float db() const
+{
+    return faderPosToDb(static_cast<float>(value()));
+}
+/**
+ * @brief Imposta il livello del fader in dB.
+ * @param db Livello in dB.
+ */
+void setDb(float db)
+{
+    value(faderDbToPos(db));
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
 };
 
-// Manopola rotante (pan): -1..+1, trascinamento verticale, doppio clic = centro.
-class PanKnob : public Fl_Valuator {
-public:
-    PanKnob(int x, int y, int w, int h, const char* label = nullptr);
-    void draw() override;
-    int handle(int event) override;
-
+/**
+ * @brief Manopola rotante (pan): -1..+1, trascinamento verticale, doppio clic = centro.
+ */
+class PanKnob : public Fl_Valuator
+{
 private:
-    int dragStartY_ = 0;
-    double dragStartValue_ = 0;
+    int m_dragStartY = 0;
+    double m_dragStartValue = 0;
+
+public:
+/**
+ * @brief Crea un oggetto PanKnob.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param label Etichetta del widget.
+ */
+PanKnob(int x, int y, int w, int h, const char* label = nullptr);
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
 };
 
-// Manopola degli effetti: nome sopra, valore sotto. Il valore è nelle unità
-// del parametro (dB, ms, Hz, 0..1); 'scale' moltiplica il valore mostrato
-// (0..1 -> 0..100 %), 'logScale' per tempi e frequenze. Trascina in verticale
-// (Shift = fine), rotella, doppio clic = valore predefinito.
-class FxKnob : public Fl_Valuator {
-public:
-    FxKnob(int x, int y, int w, int h, const char* label, double lo, double hi, double def, const char* format,
-           double scale = 1.0, bool logScale = false);
-    void draw() override;
-    int handle(int event) override;
-    double defaultValue() const { return def_; }
-    void ringColor(Fl_Color c) { ring_ = c; redraw(); }
-
+/**
+ * @brief Manopola degli effetti: nome sopra, valore sotto.
+ *
+ * Il valore è nelle unità del parametro (dB, ms, Hz, 0..1); 'scale' moltiplica il valore mostrato
+ * (0..1 -> 0..100 %), 'logScale' per tempi e frequenze. Trascina in verticale (Shift = fine),
+ * rotella, doppio clic = valore predefinito.
+ */
+class FxKnob : public Fl_Valuator
+{
 private:
-    double toPos(double v) const;
-    double fromPos(double p) const;
-    double def_;
-    std::string format_;
-    double scale_;
-    bool log_;
-    Fl_Color ring_;
-    int dragStartY_ = 0;
-    double dragStartPos_ = 0;
+    double m_def;
+    std::string m_format;
+    double m_scale;
+    bool m_log;
+    Fl_Color m_ring;
+    int m_dragStartY = 0;
+    double m_dragStartPos = 0;
+
+/**
+ * @brief Converte un valore nella posizione della manopola.
+ * @param v Valore da elaborare.
+ * @return Posizione, 0..1.
+ */
+double toPos(double v) const;
+/**
+ * @brief Converte la posizione della manopola nel valore.
+ * @param p Posizione della manopola, 0..1.
+ * @return Valore del parametro.
+ */
+double fromPos(double p) const;
+
+public:
+/**
+ * @brief Crea un oggetto FxKnob.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param label Etichetta del widget.
+ * @param lo Valore minimo.
+ * @param hi Valore massimo.
+ * @param def Valore predefinito.
+ * @param format Formato del testo, come in printf.
+ * @param scale Fattore applicato al valore mostrato.
+ * @param logScale true per la scala logaritmica.
+ */
+FxKnob(int x, int y, int w, int h, const char* label, double lo, double hi, double def, const char* format,
+       double scale = 1.0, bool logScale = false);
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
+/**
+ * @brief Restituisce il valore predefinito.
+ * @return Il valore predefinito.
+ */
+double defaultValue() const
+{
+    return m_def;
+}
+/**
+ * @brief Imposta il colore dell'anello.
+ * @param c Colore da usare.
+ */
+void ringColor(Fl_Color c)
+{
+    m_ring = c;
+    redraw();
+}
 };
 
-// Pulsante a levetta illuminato (MUTE rosso, SOLO giallo...).
-class LitButton : public Fl_Button {
-public:
-    LitButton(int x, int y, int w, int h, const char* label = nullptr, Fl_Color litColor = FL_RED);
-    void litColor(Fl_Color c) { lit_ = c; redraw(); }  // per i pannelli FLUID
-    void adoptState(const LitButton& o) { lit_ = o.lit_; }
-    // Stato mostrato aggiornato dal timer della GUI. Non tocca il pulsante mentre
-    // il mouse lo tiene premuto: Fl_Button::value() riscrive anche il valore di
-    // partenza del clic, e al rilascio FLTK non vedrebbe più il cambio e non
-    // chiamerebbe la callback (clic perso). Restituisce true se è cambiato.
-    bool showState(int v);
-    void draw() override;
-
+/**
+ * @brief Pulsante a levetta illuminato (MUTE rosso, SOLO giallo...).
+ */
+class LitButton : public Fl_Button
+{
 private:
-    Fl_Color lit_;
+    Fl_Color m_lit;
+
+public:
+/**
+ * @brief Crea un oggetto LitButton.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param label Etichetta del widget.
+ * @param litColor Colore del pulsante acceso.
+ */
+LitButton(int x, int y, int w, int h, const char* label = nullptr, Fl_Color litColor = FL_RED);
+/**
+ * @brief Imposta il colore del pulsante acceso.
+ * @param c Colore da usare.
+ */
+void litColor(Fl_Color c)
+{
+    m_lit = c;
+    redraw();
+}  // per i pannelli FLUID
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const LitButton& o)
+{
+    m_lit = o.m_lit;
+}
+/**
+ * @brief Aggiorna lo stato mostrato senza disturbare un clic in corso.
+ *
+ * Stato mostrato aggiornato dal timer della GUI. Non tocca il pulsante mentre il mouse lo tiene
+ * premuto: Fl_Button::value() riscrive anche il valore di partenza del clic, e al rilascio FLTK
+ * non vedrebbe più il cambio e non chiamerebbe la callback (clic perso). Restituisce true se è
+ * cambiato.
+ * @param v Stato da mostrare, 0 o 1.
+ * @return true se lo stato è cambiato, altrimenti false.
+ */
+bool showState(int v);
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
 };
 
-// Analizzatore di spettro (Fase 4): asse logaritmico 20 Hz - 20 kHz, spettro
-// mediato riempito, linea di peak hold, frequenze dominanti. Le classi derivate
-// possono disegnare sopra lo spettro (curva dell'EQ, Fase 5) con drawOverlay().
-class SpectrumView : public Fl_Widget {
-public:
-    SpectrumView(int x, int y, int w, int h, const char* label = nullptr);
+/**
+ * @brief Analizzatore di spettro (Fase 4): asse logaritmico 20 Hz - 20 kHz, spettro mediato riempito, linea di peak hold, frequenze dominanti.
+ *
+ * Le classi derivate possono disegnare sopra lo spettro (curva dell'EQ, Fase 5) con drawOverlay().
+ */
+class SpectrumView : public Fl_Widget
+{
+private:
+    bool m_showHold = true;
+    bool m_compact = false;
+    std::string m_title, m_badge;
 
-    // Copia il frame; restituisce true se è nuovo (serial diverso).
-    bool setFrame(const SpectrumFrame& f);
-    void clearFrame();
-    void setShowHold(bool on) { showHold_ = on; redraw(); }
-    void setTitle(const std::string& t) { title_ = t; redraw(); }
-    void setBadge(const std::string& b) { if (b != badge_) { badge_ = b; redraw(); } }
-    void setCompact(bool c) { compact_ = c; redraw(); }
-    void setRange(float minDb, float maxDb) { minDb_ = minDb; maxDb_ = maxDb; redraw(); }
-    // Copia dati, impostazioni e segnaposto (non la misura) da un'altra vista.
-    void adoptState(const SpectrumView& o);
-    void draw() override;
-    // Lettura col mouse: frequenza (e nota), livello medio e di picco sotto il
-    // puntatore, con linea verticale. Clic = segnaposto fisso; clic destro lo toglie.
-    int handle(int event) override;
-
-    // Conversioni nell'area del grafico (anche per le classi derivate).
-    int plotX() const { return x() + (compact_ ? 2 : 34); }
-    int plotY() const { return y() + 2; }
-    int plotW() const { return std::max(1, w() - (compact_ ? 4 : 36)); }
-    int plotH() const { return std::max(1, h() - (compact_ ? 14 : 18)); }
-    float hzToX(float hz) const;
-    float xToHz(float px) const;
-    float dbToY(float db) const;
-    float yToDb(float py) const;
+/**
+ * @brief Calcola il livello in un intervallo di frequenze.
+ * @param db Spettro in dB.
+ * @param f0 Frequenza iniziale in Hz.
+ * @param f1 Frequenza finale in Hz.
+ * @return Livello in dB.
+ */
+float binValue(const std::vector<float>& db, float f0, float f1) const;
 
 protected:
-    bool levelScale_ = true;  // scala dB dell'analizzatore nel margine sinistro
-    virtual void drawOverlay() {}
-    virtual void drawScale() {}  // scala propria nel margine (se levelScale_ è false)
-    void drawProbe();
-    bool probeAt(int mx, int my) const;     // dentro l'area del grafico
-    int probeX_ = -1, probeY_ = -1;         // puntatore (-1 = fuori)
-    float pinHz_ = 0;                       // segnaposto (0 = nessuno)
-    SpectrumFrame frame_;
-    bool hasFrame_ = false;
-    float minDb_ = -120.0f, maxDb_ = 0.0f;
+    bool m_levelScale = true;          // scala dB dell'analizzatore nel margine sinistro
+    int m_probeX = -1, m_probeY = -1;  // puntatore (-1 = fuori)
+    float m_pinHz = 0;                 // segnaposto (0 = nessuno)
+    SpectrumFrame m_frame;
+    bool m_hasFrame = false;
+    float m_minDb = -120.0f, m_maxDb = 0.0f;
 
-private:
-    float binValue(const std::vector<float>& db, float f0, float f1) const;
-    bool showHold_ = true;
-    bool compact_ = false;
-    std::string title_, badge_;
+/**
+ * @brief Disegna gli elementi sopra lo spettro. Qui non fa nulla.
+ */
+virtual void drawOverlay()
+{}
+/**
+ * @brief Disegna una scala propria nel margine. Qui non fa nulla.
+ */
+virtual void drawScale()
+{}  // scala propria nel margine (se m_levelScale è false)
+/**
+ * @brief Disegna la lettura del mouse e il segnaposto.
+ */
+void drawProbe();
+/**
+ * @brief Indica se il punto è dentro l'area del grafico.
+ * @param mx Coordinata orizzontale del puntatore.
+ * @param my Coordinata verticale del puntatore.
+ * @return true se il punto è dentro l'area del grafico, altrimenti false.
+ */
+bool probeAt(int mx, int my) const;  // dentro l'area del grafico
+
+public:
+/**
+ * @brief Crea un oggetto SpectrumView.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param label Etichetta del widget.
+ */
+SpectrumView(int x, int y, int w, int h, const char* label = nullptr);
+
+/**
+ * @brief Copia il frame; restituisce true se è nuovo (serial diverso).
+ * @param f Spettro da mostrare.
+ * @return true se il frame è nuovo, altrimenti false.
+ */
+bool setFrame(const SpectrumFrame& f);
+/**
+ * @brief Cancella lo spettro mostrato.
+ */
+void clearFrame();
+/**
+ * @brief Mostra o nasconde la linea dei picchi.
+ * @param on true per attivare.
+ */
+void setShowHold(bool on)
+{
+    m_showHold = on;
+    redraw();
+}
+/**
+ * @brief Imposta il titolo del grafico.
+ * @param t Titolo del grafico.
+ */
+void setTitle(const std::string& t)
+{
+    m_title = t;
+    redraw();
+}
+/**
+ * @brief Imposta la nota mostrata nel grafico.
+ * @param b Testo della nota.
+ */
+void setBadge(const std::string& b)
+{
+    if(b != m_badge){
+        m_badge = b;
+        redraw();
+    }
+}
+/**
+ * @brief Attiva o disattiva l'aspetto compatto.
+ * @param c true per l'aspetto compatto.
+ */
+void setCompact(bool c)
+{
+    m_compact = c;
+    redraw();
+}
+/**
+ * @brief Imposta l'intervallo di livelli mostrato.
+ * @param minDb Livello minimo in dB.
+ * @param maxDb Livello massimo in dB.
+ */
+void setRange(float minDb, float maxDb)
+{
+    m_minDb = minDb;
+    m_maxDb = maxDb;
+    redraw();
+}
+/**
+ * @brief Copia dati, impostazioni e segnaposto (non la misura) da un'altra vista.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const SpectrumView& o);
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce la lettura col mouse e il segnaposto.
+ *
+ * Lettura col mouse: frequenza (e nota), livello medio e di picco sotto il puntatore, con linea
+ * verticale. Clic = segnaposto fisso; clic destro lo toglie.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
+
+/**
+ * @brief Restituisce la coordinata sinistra del grafico.
+ *
+ * Conversioni nell'area del grafico (anche per le classi derivate).
+ * @return La coordinata sinistra del grafico.
+ */
+int plotX() const
+{
+    return x() + (m_compact ? 2 : 34);
+}
+/**
+ * @brief Restituisce la coordinata superiore del grafico.
+ * @return La coordinata superiore del grafico.
+ */
+int plotY() const
+{
+    return y() + 2;
+}
+/**
+ * @brief Restituisce la larghezza del grafico.
+ * @return La larghezza del grafico.
+ */
+int plotW() const
+{
+    return std::max(1, w() - (m_compact ? 4 : 36));
+}
+/**
+ * @brief Restituisce l'altezza del grafico.
+ * @return L'altezza del grafico.
+ */
+int plotH() const
+{
+    return std::max(1, h() - (m_compact ? 14 : 18));
+}
+/**
+ * @brief Converte una frequenza nella coordinata orizzontale.
+ * @param hz Frequenza in Hz.
+ * @return Coordinata in pixel.
+ */
+float hzToX(float hz) const;
+/**
+ * @brief Converte una coordinata orizzontale in frequenza.
+ * @param px Coordinata orizzontale in pixel.
+ * @return Frequenza in Hz.
+ */
+float xToHz(float px) const;
+/**
+ * @brief Converte un livello nella coordinata verticale.
+ * @param db Livello in dB.
+ * @return Coordinata in pixel.
+ */
+float dbToY(float db) const;
+/**
+ * @brief Converte una coordinata verticale in livello.
+ * @param py Coordinata verticale in pixel.
+ * @return Livello in dB.
+ */
+float yToDb(float py) const;
 };
 
-// Grafico dell'EQ di un'uscita (Fase 5): spettro del bus sullo sfondo, curva
-// di risposta complessiva (scala ±24 dB a destra) e posizione delle bande.
-// Fase 6: le bande si modificano sul grafico (trascina = frequenza e
-// guadagno, rotella = Q, doppio clic = ON/OFF; ogni modifica chiama la
-// callback, il nuovo EQ è in eq()); frequenze sospette di Larsen in rosso.
-class EqGraph : public SpectrumView {
-public:
-    EqGraph(int x, int y, int w, int h);
-    void setEq(const EqSettings& eq, double sampleRate);
-    const EqSettings& eq() const { return eq_; }
-    int editedBand() const { return edited_; }
-    float curveDbToY(float db) const;
-    float yToCurveDb(float py) const;
-    void setSuspects(const std::vector<FeedbackCandidate>& s);
-    void setAutoBands(const std::vector<unsigned>& bands);
-    void adoptState(const EqGraph& o);
-    int handle(int event) override;
+/**
+ * @brief Grafico dell'EQ di un'uscita (Fase 5): spettro del bus sullo sfondo, curva di risposta complessiva (scala ±24 dB a destra) e posizione delle bande.
+ *
+ * Fase 6: le bande si modificano sul grafico (trascina = frequenza e guadagno, rotella = Q, doppio
+ * clic = ON/OFF; ogni modifica chiama la callback, il nuovo EQ è in eq()); frequenze sospette di
+ * Larsen in rosso.
+ */
+class EqGraph : public SpectrumView
+{
+private:
+    std::vector<FeedbackCandidate> m_suspects;
+    std::vector<unsigned> m_autoBands;
+    int m_drag = -1, m_edited = -1;
+    EqSettings m_eq;
+    double m_sampleRate = 48000;
+    std::vector<float> m_curve;  // risposta per colonna di pixel (cache)
+    int m_curveW = -1;
+    bool m_dirty = true;
+
+/**
+ * @brief Trova la banda sotto il puntatore.
+ * @param mx Coordinata orizzontale del puntatore.
+ * @param my Coordinata verticale del puntatore.
+ * @return Indice della banda, -1 se nessuna.
+ */
+int bandAt(int mx, int my) const;
+/**
+ * @brief Calcola la posizione di una banda sul grafico.
+ * @param i Indice della banda.
+ * @param bx Coordinata orizzontale calcolata.
+ * @param by Coordinata verticale calcolata.
+ */
+void bandPos(unsigned i, int& bx, int& by) const;
 
 protected:
-    void drawScale() override;
-    void drawOverlay() override;
+/**
+ * @brief Disegna la scala dei guadagni.
+ */
+void drawScale() override;
+/**
+ * @brief Disegna la curva di risposta, le bande e i sospetti.
+ */
+void drawOverlay() override;
 
-private:
-    int bandAt(int mx, int my) const;
-    void bandPos(unsigned i, int& bx, int& by) const;
-    std::vector<FeedbackCandidate> suspects_;
-    std::vector<unsigned> autoBands_;
-    int drag_ = -1, edited_ = -1;
-    EqSettings eq_;
-    double sampleRate_ = 48000;
-    std::vector<float> curve_;  // risposta per colonna di pixel (cache)
-    int curveW_ = -1;
-    bool dirty_ = true;
+public:
+/**
+ * @brief Crea un oggetto EqGraph.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+EqGraph(int x, int y, int w, int h);
+/**
+ * @brief Imposta l'equalizzatore da mostrare.
+ * @param eq Impostazioni dell'equalizzatore.
+ * @param sampleRate Frequenza di campionamento in Hz.
+ */
+void setEq(const EqSettings& eq, double sampleRate);
+/**
+ * @brief Restituisce l'equalizzatore mostrato.
+ * @return L'equalizzatore mostrato.
+ */
+const EqSettings& eq() const
+{
+    return m_eq;
+}
+/**
+ * @brief Restituisce la banda modificata per ultima, -1 se nessuna.
+ * @return La banda modificata per ultima, -1 se nessuna.
+ */
+int editedBand() const
+{
+    return m_edited;
+}
+/**
+ * @brief Converte un guadagno della curva nella coordinata verticale.
+ * @param db Livello in dB.
+ * @return Coordinata in pixel.
+ */
+float curveDbToY(float db) const;
+/**
+ * @brief Converte una coordinata verticale in guadagno della curva.
+ * @param py Coordinata verticale in pixel.
+ * @return Guadagno in dB.
+ */
+float yToCurveDb(float py) const;
+/**
+ * @brief Imposta le frequenze sospette da evidenziare.
+ * @param s Frequenze sospette.
+ */
+void setSuspects(const std::vector<FeedbackCandidate>& s);
+/**
+ * @brief Imposta le bande create dalla modalità automatica.
+ * @param bands Indici delle bande.
+ */
+void setAutoBands(const std::vector<unsigned>& bands);
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const EqGraph& o);
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
 };
 
-// Matrice di routing ingressi x 4 monitor (Fase 5). Ogni cella mostra il
-// livello della mandata: trascinamento verticale o rotella = livello,
-// doppio clic = 0 dB / spenta, clic destro = MUTE. Lavora direttamente sul
-// MixerModel; dopo ogni modifica chiama la callback.
-class RoutingMatrix : public Fl_Widget {
-public:
-    RoutingMatrix(int x, int y, int w, int h);
-    void setModel(MixerModel* m) { model_ = m; redraw(); }
-    // Righe: indici globali delle strisce (ingressi, poi canali virtuali).
-    void setRows(std::vector<size_t> rows) { rows_ = std::move(rows); redraw(); }
-    void setHighlight(int bus) { highlight_ = bus; redraw(); }
-    void draw() override;
-    int handle(int event) override;
-    // Altezza minima perché tutte le righe abbiano almeno 18 px.
-    static int minHeight(int channels) { return kHeadH + channels * kMinRowH + 2; }
-
+/**
+ * @brief Matrice di routing ingressi x 4 monitor (Fase 5).
+ *
+ * Ogni cella mostra il livello della mandata: trascinamento verticale o rotella = livello, doppio
+ * clic = 0 dB / spenta, clic destro = MUTE. Lavora direttamente sul MixerModel; dopo ogni modifica
+ * chiama la callback.
+ */
+class RoutingMatrix : public Fl_Widget
+{
 private:
-    bool cellAt(int mx, int my, int& row, int& col) const;
-    MonitorSend* sendAt(int row, int col) const;
     static constexpr int kMinRowH = 18;
-    int rowH() const;
     static constexpr int kHeadH = 30;
     static constexpr int kNameW = 130;
-    MixerModel* model_ = nullptr;
-    std::vector<size_t> rows_;
-    int highlight_ = -1;
-    int dragRow_ = -1, dragCol_ = -1, dragY_ = 0;
-    float dragPos_ = 0;
+    MixerModel* m_model = nullptr;
+    std::vector<size_t> m_rows;
+    int m_highlight = -1;
+    int m_dragRow = -1, m_dragCol = -1, m_dragY = 0;
+    float m_dragPos = 0;
+
+/**
+ * @brief Trova la cella sotto il puntatore.
+ * @param mx Coordinata orizzontale del puntatore.
+ * @param my Coordinata verticale del puntatore.
+ * @param row Riga trovata.
+ * @param col Colonna trovata.
+ * @return true se il punto è su una cella, altrimenti false.
+ */
+bool cellAt(int mx, int my, int& row, int& col) const;
+/**
+ * @brief Restituisce la mandata di una cella.
+ * @param row Riga della cella.
+ * @param col Colonna della cella.
+ * @return La mandata di una cella.
+ */
+MonitorSend* sendAt(int row, int col) const;
+/**
+ * @brief Restituisce l'altezza di una riga in pixel.
+ * @return L'altezza di una riga in pixel.
+ */
+int rowH() const;
+
+public:
+/**
+ * @brief Crea un oggetto RoutingMatrix.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+RoutingMatrix(int x, int y, int w, int h);
+/**
+ * @brief Imposta il modello del mixer da modificare.
+ * @param m Modello del mixer.
+ */
+void setModel(MixerModel* m)
+{
+    m_model = m;
+    redraw();
+}
+/**
+ * @brief Imposta le righe da mostrare.
+ *
+ * Righe: indici globali delle strisce (ingressi, poi canali virtuali).
+ * @param rows Indici globali delle strisce.
+ */
+void setRows(std::vector<size_t> rows)
+{
+    m_rows = std::move(rows);
+    redraw();
+}
+/**
+ * @brief Evidenzia la colonna di un monitor.
+ * @param bus Indice del monitor.
+ */
+void setHighlight(int bus)
+{
+    m_highlight = bus;
+    redraw();
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
+/**
+ * @brief Calcola l'altezza minima della matrice.
+ *
+ * Altezza minima perché tutte le righe abbiano almeno 18 px.
+ * @param channels Numero di righe.
+ * @return Altezza in pixel.
+ */
+static int minHeight(int channels)
+{
+    return kHeadH + channels * kMinRowH + 2;
+}
 };
 
-// Forma d'onda di una base (Fase 8): parte già suonata colorata, testina,
-// zona di loop e punti di inizio/fine. Un clic sposta la riproduzione.
-class WaveformView : public Fl_Widget {
-public:
-    WaveformView(int x, int y, int w, int h);
-    void setPeaks(std::vector<float> peaks) { peaks_ = std::move(peaks); redraw(); }
-    void setDuration(double sec) { duration_ = sec; redraw(); }
-    void setPosition(double sec);
-    void setRange(double startSec, double endSec, bool loop);
-    void setMessage(const std::string& text) { message_ = text; redraw(); }
-    void adoptState(const WaveformView& o) {
-        peaks_ = o.peaks_; duration_ = o.duration_; position_ = o.position_; start_ = o.start_; end_ = o.end_;
-        clicked_ = o.clicked_; loop_ = o.loop_; message_ = o.message_; redraw();
-    }
-    double clickedSeconds() const { return clicked_; }
-    void draw() override;
-    int handle(int event) override;
-
+/**
+ * @brief Forma d'onda di una base (Fase 8): parte già suonata colorata, testina, zona di loop e punti di inizio/fine.
+ *
+ * Un clic sposta la riproduzione.
+ */
+class WaveformView : public Fl_Widget
+{
 private:
-    int xOf(double sec) const;
-    std::vector<float> peaks_;
-    double duration_ = 0, position_ = 0, start_ = 0, end_ = 0, clicked_ = 0;
-    bool loop_ = false;
-    std::string message_;
+    std::vector<float> m_peaks;
+    double m_duration = 0, m_position = 0, m_start = 0, m_end = 0, m_clicked = 0;
+    bool m_loop = false;
+    std::string m_message;
+
+/**
+ * @brief Converte un tempo nella coordinata orizzontale.
+ * @param sec Tempo in secondi.
+ * @return Coordinata in pixel.
+ */
+int xOf(double sec) const;
+
+public:
+/**
+ * @brief Crea un oggetto WaveformView.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+WaveformView(int x, int y, int w, int h);
+/**
+ * @brief Imposta i picchi della forma d'onda.
+ * @param peaks Picchi della forma d'onda, 0..1.
+ */
+void setPeaks(std::vector<float> peaks)
+{
+    m_peaks = std::move(peaks);
+    redraw();
+}
+/**
+ * @brief Imposta la durata della base.
+ * @param sec Durata in secondi.
+ */
+void setDuration(double sec)
+{
+    m_duration = sec;
+    redraw();
+}
+/**
+ * @brief Imposta la posizione della testina.
+ * @param sec Tempo in secondi.
+ */
+void setPosition(double sec);
+/**
+ * @brief Imposta i punti di inizio, fine e ripetizione.
+ * @param startSec Punto di inizio in secondi.
+ * @param endSec Punto di fine in secondi.
+ * @param loop true per ripetere.
+ */
+void setRange(double startSec, double endSec, bool loop);
+/**
+ * @brief Imposta il messaggio mostrato al posto della forma d'onda.
+ * @param text Testo da mostrare.
+ */
+void setMessage(const std::string& text)
+{
+    m_message = text;
+    redraw();
+}
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const WaveformView& o)
+{
+    m_peaks = o.m_peaks;
+    m_duration = o.m_duration;
+    m_position = o.m_position;
+    m_start = o.m_start;
+    m_end = o.m_end;
+    m_clicked = o.m_clicked;
+    m_loop = o.m_loop;
+    m_message = o.m_message;
+    redraw();
+}
+/**
+ * @brief Restituisce la posizione dell'ultimo clic in secondi.
+ * @return La posizione dell'ultimo clic in secondi.
+ */
+double clickedSeconds() const
+{
+    return m_clicked;
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
 };
 
 // Schermate previste dalle specifiche (sezione 14).
@@ -372,396 +1105,504 @@ enum class Screen {
     SongProfiles, Scenes, Setlist, Live, Remote, SecondScreen, Settings, Count
 };
 
-// Posizione e misura della finestra all'ultima chiusura (config/finestra.json).
-struct WindowGeometry {
+/**
+ * @brief Posizione e misura della finestra all'ultima chiusura (config/finestra.json).
+ */
+typedef struct WindowGeometry
+{
     int x = 0, y = 0, w = 0, h = 0;
     bool maximized = false;
-};
+} WindowGeometry;
+/**
+ * @brief Legge posizione e misura della finestra.
+ * @param file Percorso del file.
+ * @param g Posizione e misura della finestra.
+ * @return true se i dati sono validi, altrimenti false.
+ */
 bool loadWindowGeometry(const std::filesystem::path& file, WindowGeometry& g);
+/**
+ * @brief Salva posizione e misura della finestra.
+ * @param file Percorso del file.
+ * @param g Posizione e misura della finestra.
+ * @return true se il salvataggio riesce, altrimenti false.
+ */
 bool saveWindowGeometry(const std::filesystem::path& file, const WindowGeometry& g);
 
+/**
+ * @brief Restituisce il nome di una schermata.
+ * @param s Schermata.
+ * @return Il nome di una schermata.
+ */
 const char* screenName(Screen s);
-// Fase del piano di lavoro in cui la schermata diventa operativa.
+/**
+ * @brief Fase del piano di lavoro in cui la schermata diventa operativa.
+ * @param s Schermata.
+ * @return Numero della fase.
+ */
 int screenPhase(Screen s);
+/**
+ * @brief Restituisce la schermata con il nome indicato.
+ * @param name Nome della schermata.
+ * @return La schermata con il nome indicato.
+ */
 Screen screenFromName(const std::string& name);
 
-// Direttore d'orchestra: numero di battuta, movimento grande, gesto della
-// bacchetta (schema a 1-6 movimenti) con il punto che si muove al tempo,
-// tempo attuale e prossima indicazione. Usato nella schermata SPARTITO e
-// nella finestra a schermo intero per i musicisti.
-class ConductorView : public Fl_Widget {
-public:
-    ConductorView(int x, int y, int w, int h);
-    void setState(const FollowState& s);
-    const FollowState& state() const { return st_; }
-    void adoptState(const ConductorView& o) { st_ = o.st_; redraw(); }
-    void draw() override;
-    int handle(int event) override;
-    bool fullscreenOnDoubleClick = false;  // finestra per i musicisti: doppio clic = schermo intero
-    // Punti di battuta (ictus) del gesto per n movimenti, in -1..1 (y in basso).
-    static std::vector<std::pair<double, double>> pattern(int beats);
-    // Posizione della punta della bacchetta: movimento 1..n e fase 0..1.
-    static std::pair<double, double> baton(int beats, int beat, double phase);
-
+/**
+ * @brief Direttore d'orchestra: numero di battuta, movimento grande, gesto della bacchetta (schema a 1-6 movimenti) con il punto che si muove al tempo, tempo attuale e prossima indicazione.
+ *
+ * Usato nella schermata SPARTITO e nella finestra a schermo intero per i musicisti.
+ */
+class ConductorView : public Fl_Widget
+{
 private:
-    FollowState st_;
+    FollowState m_st;
+
+public:
+    bool m_fullscreenOnDoubleClick = false;  // finestra per i musicisti: doppio clic = schermo intero
+
+/**
+ * @brief Crea un oggetto ConductorView.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+ConductorView(int x, int y, int w, int h);
+/**
+ * @brief Imposta lo stato da mostrare.
+ * @param s Stato dell'inseguitore.
+ */
+void setState(const FollowState& s);
+/**
+ * @brief Restituisce lo stato mostrato.
+ * @return Lo stato mostrato.
+ */
+const FollowState& state() const
+{
+    return m_st;
+}
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const ConductorView& o)
+{
+    m_st = o.m_st;
+    redraw();
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
+/**
+ * @brief Punti di battuta (ictus) del gesto per n movimenti, in -1..1 (y in basso).
+ * @param beats Numero di movimenti della battuta.
+ * @return Coordinate dei punti di battuta.
+ */
+static std::vector<std::pair<double, double>> pattern(int beats);
+/**
+ * @brief Posizione della punta della bacchetta: movimento 1..n e fase 0..1.
+ * @param beats Numero di movimenti della battuta.
+ * @param beat Movimento attuale, da 1.
+ * @param phase Fase del movimento, 0..1.
+ * @return Coordinate della punta.
+ */
+static std::pair<double, double> baton(int beats, int beat, double phase);
 };
 
-// Accordatore: nota grande, lancetta -50..+50 cent con zona intonata,
-// frequenza letta e di riferimento, corde dello strumento (quella di
-// riferimento evidenziata).
-class TunerView : public Fl_Widget {
-public:
-    TunerView(int x, int y, int w, int h);
-    void setState(const TunerState& s, const TunerSettings& settings);
-    void adoptState(const TunerView& o) { st_ = o.st_; set_ = o.set_; redraw(); }
-    void draw() override;
-
+/**
+ * @brief Accordatore: nota grande, lancetta -50..+50 cent con zona intonata, frequenza letta e di riferimento, corde dello strumento (quella di riferimento evidenziata).
+ */
+class TunerView : public Fl_Widget
+{
 private:
-    TunerState st_;
-    TunerSettings set_;
+    TunerState m_st;
+    TunerSettings m_set;
+
+public:
+/**
+ * @brief Crea un oggetto TunerView.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+TunerView(int x, int y, int w, int h);
+/**
+ * @brief Imposta lettura e impostazioni da mostrare.
+ * @param s Lettura dell'accordatore.
+ * @param settings Impostazioni da usare.
+ */
+void setState(const TunerState& s, const TunerSettings& settings);
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const TunerView& o)
+{
+    m_st = o.m_st;
+    m_set = o.m_set;
+    redraw();
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
 };
 
-// Spartito a "rullo": battute con numero, note delle parti (quelle seguite in
-// arancio) e cursore della posizione. Clic = onLocate(posizione in quarti
-// dell'inizio della battuta cliccata).
-class ScoreRollView : public Fl_Widget {
-public:
-    ScoreRollView(int x, int y, int w, int h);
-    void setScore(std::shared_ptr<const Score> score, uint64_t partMask);
-    void setPosition(double pos, bool following);
-    void adoptState(const ScoreRollView& o) {
-        score_ = o.score_; mask_ = o.mask_; pos_ = o.pos_; following_ = o.following_; lo_ = o.lo_; hi_ = o.hi_; redraw();
-    }
-    void draw() override;
-    int handle(int event) override;
-    std::function<void(double)> onLocate;
-
+/**
+ * @brief Spartito a "rullo": battute con numero, note delle parti (quelle seguite in arancio) e cursore della posizione.
+ *
+ * Clic = m_onLocate(posizione in quarti dell'inizio della battuta cliccata).
+ */
+class ScoreRollView : public Fl_Widget
+{
 private:
-    double posAt(int px) const;
-    std::shared_ptr<const Score> score_;
-    uint64_t mask_ = 0;
-    double pos_ = 0;
-    bool following_ = false;
-    int lo_ = 60, hi_ = 84;   // estensione delle note mostrate
+    std::shared_ptr<const Score> m_score;
+    uint64_t m_mask = 0;
+    double m_pos = 0;
+    bool m_following = false;
+    int m_lo = 60, m_hi = 84;  // estensione delle note mostrate
+
+/**
+ * @brief Converte una coordinata orizzontale nella posizione dello spartito.
+ * @param px Coordinata orizzontale in pixel.
+ * @return Posizione in quarti.
+ */
+double posAt(int px) const;
+
+public:
+    std::function<void(double)> m_onLocate;
+
+/**
+ * @brief Crea un oggetto ScoreRollView.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+ScoreRollView(int x, int y, int w, int h);
+/**
+ * @brief Imposta lo spartito e le parti seguite.
+ * @param score Spartito da usare.
+ * @param partMask Parti seguite, un bit per parte; 0 per tutte.
+ */
+void setScore(std::shared_ptr<const Score> score, uint64_t partMask);
+/**
+ * @brief Imposta la posizione del cursore.
+ * @param pos Posizione nello spartito, in quarti.
+ * @param following true se l'inseguitore è in movimento.
+ */
+void setPosition(double pos, bool following);
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const ScoreRollView& o)
+{
+    m_score = o.m_score;
+    m_mask = o.m_mask;
+    m_pos = o.m_pos;
+    m_following = o.m_following;
+    m_lo = o.m_lo;
+    m_hi = o.m_hi;
+    redraw();
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
 };
 
 // ---------------------------------------------------------------------------
 // Secondo monitor (SecondScreen.cpp)
 // ---------------------------------------------------------------------------
-// Spettrogramma disegnato dalla CPU: la riga più recente in alto, una riga per
-// ogni nuovo spettro. Versione GPU (OpenGL) in SecondScreen.cpp.
-class SpectrogramView : public Fl_Widget {
-public:
-    SpectrogramView(int x, int y, int w, int h);
-    void addFrame(const SpectrumFrame& f);
-    void clear();
-    void draw() override;
-    void resize(int x, int y, int w, int h) override;
-
+/**
+ * @brief Spettrogramma disegnato dalla CPU.
+ *
+ * Spettrogramma disegnato dalla CPU: la riga più recente in alto, una riga per ogni nuovo spettro.
+ * Versione GPU (OpenGL) in SecondScreen.cpp.
+ */
+class SpectrogramView : public Fl_Widget
+{
 private:
-    int plotW() const { return std::max(1, w() - 4); }
-    int plotH() const { return std::max(1, h() - 18); }
-    std::vector<unsigned char> rgb_;   // plotW x plotH, anello di righe
-    int cols_ = 0, rows_ = 0, head_ = 0, filled_ = 0;
-    std::vector<float> row_;
+    std::vector<unsigned char> m_rgb;  // plotW x plotH, anello di righe
+    int m_cols = 0, m_rows = 0, m_head = 0, m_filled = 0;
+    std::vector<float> m_row;
+
+/**
+ * @brief Restituisce la larghezza del grafico.
+ * @return La larghezza del grafico.
+ */
+int plotW() const
+{
+    return std::max(1, w() - 4);
+}
+/**
+ * @brief Restituisce l'altezza del grafico.
+ * @return L'altezza del grafico.
+ */
+int plotH() const
+{
+    return std::max(1, h() - 18);
+}
+
+public:
+/**
+ * @brief Crea un oggetto SpectrogramView.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+SpectrogramView(int x, int y, int w, int h);
+/**
+ * @brief Aggiunge una riga con un nuovo spettro.
+ * @param f Spettro da mostrare.
+ */
+void addFrame(const SpectrumFrame& f);
+/**
+ * @brief Cancella lo spettrogramma.
+ */
+void clear();
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Cambia posizione e misura.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+void resize(int x, int y, int w, int h) override;
 };
 
-// Stato del concerto mostrato in alto sul secondo monitor.
-struct SecondScreenStatus {
+/**
+ * @brief Stato del concerto mostrato in alto sul secondo monitor.
+ */
+typedef struct SecondScreenStatus
+{
     std::string song, next, scene, player, click, rec;
     bool recording = false;
     bool engineRunning = false;
-};
+} SecondScreenStatus;
 
-class AnalyzerPanel;      // spettro + spettrogramma (CPU o GPU)
+class AnalyzerPanel;  // spettro + spettrogramma (CPU o GPU)
 class SecondStatusView;
 
-// Finestra fissa sul secondo schermo, parallela alla finestra principale:
-// stato del concerto con orologio, meter di Master, monitor e ingressi,
-// spettro e spettrogramma del Master. Il contenuto non dipende dalla scheda
-// aperta nella finestra principale. Doppio clic = schermo intero sì/no.
-class SecondScreenWindow : public Fl_Double_Window {
-public:
-    SecondScreenWindow(int x, int y, int w, int h, const SecondScreenSettings& s);
-    ~SecondScreenWindow() override;
-
-    void setChannels(const std::vector<std::string>& inputs, const std::array<std::string, kMonitorBuses>& monitors);
-    void meterMaster(unsigned side, float peak, float rms, bool clip, float dt);
-    void meterMonitor(unsigned bus, unsigned side, float peak, float rms, bool clip, float dt);
-    void meterInput(unsigned ch, float peak, float rms, bool clip, float dt);
-    void setSpectrum(const SpectrumFrame& f);   // nuovo spettro del Master
-    void setStatus(const SecondScreenStatus& s);
-    void refresh();                              // ridisegno dei pannelli (timer)
-    bool wantsSpectrum() const { return settings_.spectrum || settings_.spectrogram; }
-    // Pannelli degli analizzatori disegnati dalla GPU (OpenGL).
-    bool gpuActive() const;
-    // Scheda video e versione OpenGL (vuoto finché non c'è stato un disegno).
-    std::string gpuInfo() const;
-    // Il programma è stato compilato con il supporto OpenGL.
-    static bool gpuCompiled();
-    // OpenGL utilizzabile su questo computer (finestra a doppio buffer RGB).
-    static bool gpuAvailable();
-    int handle(int event) override;
-    void resize(int x, int y, int w, int h) override;
-
+/**
+ * @brief Finestra fissa sul secondo schermo, parallela alla finestra principale: stato del concerto con orologio, meter di Master, monitor e ingressi, spettro e spettrogramma del Master.
+ *
+ * Il contenuto non dipende dalla scheda aperta nella finestra principale. Doppio clic = schermo
+ * intero sì/no.
+ */
+class SecondScreenWindow : public Fl_Double_Window
+{
 private:
-    void layout();
-    SecondScreenSettings settings_;
-    SecondStatusView* status_ = nullptr;
-    LevelMeterBank* busMeters_ = nullptr;    // MASTER L/R + monitor 1-4 L/R
-    LevelMeterBank* inMeters_ = nullptr;
-    AnalyzerPanel* analyzer_ = nullptr;
-    std::vector<std::string> inNames_;
-    std::array<std::string, kMonitorBuses> monNames_{};
+    SecondScreenSettings m_settings;
+    SecondStatusView* m_status = nullptr;
+    LevelMeterBank* m_busMeters = nullptr;  // MASTER L/R + monitor 1-4 L/R
+    LevelMeterBank* m_inMeters = nullptr;
+    AnalyzerPanel* m_analyzer = nullptr;
+    std::vector<std::string> m_inNames;
+    std::array<std::string, kMonitorBuses> m_monNames{};
+
+/**
+ * @brief Dispone i pannelli nella finestra.
+ */
+void layout();
+
+public:
+/**
+ * @brief Crea un oggetto SecondScreenWindow.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param s Impostazioni del secondo schermo.
+ */
+SecondScreenWindow(int x, int y, int w, int h, const SecondScreenSettings& s);
+/**
+ * @brief Libera le risorse dell'oggetto.
+ */
+~SecondScreenWindow() override;
+
+/**
+ * @brief Imposta i nomi di ingressi e monitor.
+ * @param inputs Nomi degli ingressi.
+ * @param monitors Nomi dei monitor.
+ */
+void setChannels(const std::vector<std::string>& inputs, const std::array<std::string, kMonitorBuses>& monitors);
+/**
+ * @brief Aggiorna il meter di un lato del Master.
+ * @param side Lato: 0 sinistro, 1 destro.
+ * @param peak Livello di picco lineare.
+ * @param rms Livello efficace lineare.
+ * @param clip true se il segnale ha saturato.
+ * @param dt Secondi dall'ultimo aggiornamento.
+ */
+void meterMaster(unsigned side, float peak, float rms, bool clip, float dt);
+/**
+ * @brief Aggiorna il meter di un lato di un monitor.
+ * @param bus Indice del monitor.
+ * @param side Lato: 0 sinistro, 1 destro.
+ * @param peak Livello di picco lineare.
+ * @param rms Livello efficace lineare.
+ * @param clip true se il segnale ha saturato.
+ * @param dt Secondi dall'ultimo aggiornamento.
+ */
+void meterMonitor(unsigned bus, unsigned side, float peak, float rms, bool clip, float dt);
+/**
+ * @brief Aggiorna il meter di un ingresso.
+ * @param ch Indice del canale.
+ * @param peak Livello di picco lineare.
+ * @param rms Livello efficace lineare.
+ * @param clip true se il segnale ha saturato.
+ * @param dt Secondi dall'ultimo aggiornamento.
+ */
+void meterInput(unsigned ch, float peak, float rms, bool clip, float dt);
+/**
+ * @brief Mostra un nuovo spettro del Master.
+ * @param f Spettro da mostrare.
+ */
+void setSpectrum(const SpectrumFrame& f);  // nuovo spettro del Master
+/**
+ * @brief Aggiorna lo stato del concerto.
+ * @param s Stato del concerto.
+ */
+void setStatus(const SecondScreenStatus& s);
+/**
+ * @brief Ridisegna i pannelli. Chiamata dal timer.
+ */
+void refresh();  // ridisegno dei pannelli (timer)
+/**
+ * @brief Indica se la finestra usa lo spettro del Master.
+ * @return true se la finestra usa lo spettro del Master, altrimenti false.
+ */
+bool wantsSpectrum() const
+{
+    return m_settings.spectrum || m_settings.spectrogram;
+}
+/**
+ * @brief Indica se i pannelli sono disegnati dalla GPU.
+ *
+ * Pannelli degli analizzatori disegnati dalla GPU (OpenGL).
+ * @return true se i pannelli sono disegnati dalla GPU, altrimenti false.
+ */
+bool gpuActive() const;
+/**
+ * @brief Restituisce la scheda video e la versione di OpenGL.
+ *
+ * Scheda video e versione OpenGL (vuoto finché non c'è stato un disegno).
+ * @return La scheda video e la versione di OpenGL.
+ */
+std::string gpuInfo() const;
+/**
+ * @brief Indica se il programma è stato compilato con il supporto OpenGL.
+ *
+ * Il programma è stato compilato con il supporto OpenGL.
+ * @return true se il programma è stato compilato con il supporto OpenGL, altrimenti false.
+ */
+static bool gpuCompiled();
+/**
+ * @brief Indica se OpenGL è utilizzabile su questo computer.
+ *
+ * OpenGL utilizzabile su questo computer (finestra a doppio buffer RGB).
+ * @return true se OpenGL è utilizzabile su questo computer, altrimenti false.
+ */
+static bool gpuAvailable();
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
+/**
+ * @brief Cambia posizione e misura.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+void resize(int x, int y, int w, int h) override;
 };
 
-class MainWindow : public Fl_Double_Window {
-public:
-    // width/height > 0: dimensione con cui costruire le schermate (quella reale
-    // della finestra). Le schermate costruite più grandi e poi rimpicciolite
-    // avevano testi sovrapposti e grafici schiacciati.
-    MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engine, int width = 0, int height = 0);
-    ~MainWindow() override;
-
-    void showScreen(Screen s);
-    void setStatus(const std::string& text);
-    // Avvia il motore con le impostazioni correnti e aggiorna la schermata.
-    void startEngine();
-    // Dopo un aggiornamento compilato: main() riavvia il programma alla chiusura.
-    bool restartRequested() const { return restartRequested_; }
-    bool settingsDecided() const { return settingsDecided_; }
-    // Ridimensionamento: a fine trascinamento le schermate vengono ricostruite
-    // alla nuova misura (come all'avvio), conservando valori e stato.
-    void resize(int x, int y, int w, int h) override;
-
+/**
+ * @brief Finestra principale dell'applicazione.
+ */
+class MainWindow : public Fl_Double_Window
+{
 private:
-    void buildScreens(int w, int h);       // tutte le schermate, nell'area sotto le schede
-    void relayout();                       // ricostruzione alla misura attuale
-    static void relayoutCb(void* self);
-    void fitTabLabels();                   // testo delle schede adatto alla larghezza
     // Etichette che dipendono dalla misura (non vanno riprese dalla vecchia schermata).
-    std::vector<const Fl_Widget*> sizeLabels_;
-    int builtW_ = 0, builtH_ = 0;          // misura dell'area delle schermate costruite
-    bool rebuilding_ = false;              // ricostruzione: niente effetti da primo avvio
-    WindowGeometry normalGeom_;            // ultima posizione non ingrandita
-    Fl_Group* buildScreen(Screen s, int x, int y, int w, int h);
-    Fl_Group* buildSettings(int x, int y, int w, int h);
-    void refreshDevices();
-    void readSettingsControls();
-    void syncChannelLists();
-    void onTimer();
-    Fl_Group* buildMixer(int x, int y, int w, int h);
-    void rebuildMixerStrips();
-    void publishMixer();
-    // Autosalvataggio dello stato del mixer in config/mixer.autosave.json se è
-    // cambiato (recupero dopo una chiusura forzata). mixer.json resta l'ultima
-    // versione salvata fino alla scelta "Salva" in chiusura.
-    void saveMixerState(bool closing = true);
-    bool mixerChanged() const;          // stato diverso dall'ultimo salvato
-    // Chiede se salvare le impostazioni modificate. false = Annulla.
-    bool askSaveSettings(const char* title);
-    Fl_Group* buildSpectrum(int x, int y, int w, int h);
-    void rebuildSpectrumPanels();
-    void applyAnalyzerControls();
-    void updateSpectrum();
-    // Parte MONITOR della schermata MIXER (strisce delle mandate o matrice + pannello del bus).
-    void buildMonitorPane(int x, int y, int w, int h);
-    void selectMasterView();           // MIXER: strisce del Master
-    void refreshMixerNote();
-    void rebuildMonitorStrips();
-    void refreshMonitorPanel();
-    void selectMonitor(unsigned bus);
-    void applyReturnRouting();   // ritorno dei monitor sui canali USB del mixer (L-8: CH7/CH8)
-    void showModelList();        // elenco dei modelli conosciuti
-    void publishMonitors();
-    void refreshMonitorPresets();
-    Fl_Group* buildEqualizer(int x, int y, int w, int h);
-    void refreshEqPanel();
-    void selectEqBus(unsigned bus);
-    void applyEqFromGraph();
-    void updateAntiLarsen();
-    void refreshSuspectButtons();
-    void applyAntiLarsenControls();
-    // Effetti d'insert per canale (schermata EFFECTS).
-    Fl_Group* buildEffects(int x, int y, int w, int h);
-    void refreshFxPanel();          // canali, preset e controlli dal modello
-    void refreshFxPresets(const std::string& select = {});  // select: preset dell'utente da mostrare scelto
-    const FxUserPreset* selectedFxUserPreset() const;      // nullptr = pronto o nessuno
-    void fxPresetAction(int action);   // 0 nuovo, 1 aggiorna, 2 rinomina, 3 elimina
-    void readFxControls();          // controlli -> modello -> motore
-    void publishEffects();
-    void updateEffects();           // meter e riduzione del compressore
-    Fl_Group* buildRecording(int x, int y, int w, int h);
-    void startRecording();
-    void stopRecording(const char* reason = nullptr);
-    void updateRecording();
-    void refreshRecordingControls();
-    std::vector<RecordSource> recordingSources() const;
-    Fl_Group* buildBacking(int x, int y, int w, int h);
-    void buildPlayerPanel(unsigned k, int x, int y, int w, int h);
-    void loadPlayer(unsigned k);
-    // Carica i file nel lettore k (0 = BASE, 1 = MULTITRACCIA) e aggiorna mixer e pannello.
-    bool loadPlayerFiles(unsigned k, const std::vector<std::filesystem::path>& files);
-    void refreshPlayerPanel(unsigned k);
-    void applyPlayerRange(unsigned k);
-    void applyClickControls();
-    void updateBacking();
-    std::vector<size_t> visibleStrips() const;
-    // Spartito che segue l'esecuzione (schermata SPARTITO).
-    Fl_Group* buildScore(int x, int y, int w, int h);
-    void openScoreFile();
-    bool loadScoreFile(const std::filesystem::path& file, bool quiet);
-    void clearScore();
-    void readScoreControls();       // controlli -> scoreSetup_ -> inseguitore
-    void refreshScorePanel();       // scoreSetup_ e spartito -> controlli
-    void updateScore();             // timer: direttore, rullo, livello, pagina web
-    void saveScoreSetup();          // config/spartito.json (ultimo spartito aperto)
-    void showConductorWindow();     // finestra a schermo intero per i musicisti
-    void scoreGotoMeasure();
-    std::string scoreStateJson(const FollowState& s) const;
-    // Scheda SD del mixer (schermata SCHEDA SD).
-    Fl_Group* buildSdCard(int x, int y, int w, int h);
-    std::filesystem::path sdCopiesRoot() const;   // Recordings/SD L-8
-    void refreshSdSources();        // schede trovate + copie sul PC + cartella scelta -> menu
-    void sdScan(const std::filesystem::path& root);
-    void refreshSdProjects();       // sdContent_ -> elenco progetti
-    void refreshSdFiles();          // progetto scelto -> elenco tracce
-    void reselectSdFiles();         // selezione delle tracce dopo una ricostruzione
-    void sdCopy(bool all);
-    void sdLoad(bool master);
-    void updateSdCard();            // timer: schede inserite/tolte, avanzamento della copia
-    // Accordatore (schermata ACCORDATORE).
-    Fl_Group* buildTuner(int x, int y, int w, int h);
-    void readTunerControls();       // controlli -> tunerSettings_ -> accordatore
-    void refreshTunerPanel();       // tunerSettings_ -> controlli
-    void updateTuner();             // timer: acceso solo con la schermata visibile
-    // Fase 9: profili per brano, scene, scalette.
-    Fl_Group* buildProfiles(int x, int y, int w, int h);
-    Fl_Group* buildScenes(int x, int y, int w, int h);
-    Fl_Group* buildSetlist(int x, int y, int w, int h);
-    SongProfile captureProfile() const;
-    SceneData captureScene(const std::string& name) const;
-    void applyProfile(const SongProfile& p);
-    void applyScene(size_t index);
-    void applyMixerState(const std::string& mixerJson, bool keepStage = false);
-    // Schermata STAGE: etichette, libreria di sorgenti e mappa del palco.
-    Fl_Group* buildStage(int x, int y, int w, int h);
-    void refreshStageList();
-    void updateStage();
-    void editChannelLabel(size_t g);
-    void placeOnStage(size_t g);
-    void showStagePopup(size_t g, int screenX, int screenY);
-    void refreshStagePopup();
-    void syncStripUi(size_t g);  // controlli MIXER e mini mixer dopo una modifica del modello
-    size_t stageSelected() const;
-    static bool stageSelectedValid(const MainWindow* self);
-    void applySettingsFromConfig();
-    bool openProfile(const std::string& name);
-    bool saveProfile(bool quiet);
-    bool confirmLeaveProfile();
-    void markProfileSaved();
-    void followActiveSlot();
-    void startWaveform(unsigned k);
-    void preloadNext();
-    void updateLive();
-    void refreshProfileList();
-    void refreshProfileInfo();
-    void refreshScenes();
-    void refreshSetlist();
-    void refreshSetlistFiles();
-    void rememberSetlist();
-    void gotoSong(int index);
-    float transitionSec() const;
-    std::string selectedProfile() const;
-    // Fase 10: schermata LIVE e scorciatoie da tastiera.
-    Fl_Group* buildLive(int x, int y, int w, int h);
-    void updateLiveScreen();
-    void liveAction(int action);
-    int handle(int event) override;
-    std::array<std::string, 7> liveTexts() const;
-    // Controllo remoto da telefono (schermata REMOTE).
-    Fl_Group* buildRemote(int x, int y, int w, int h);
-    void startRemote();
-    void stopRemote();
-    void readRemoteControls();
-    void refreshRemoteAddresses();
-    void updateRemote();
-    void applyRemoteCommand(const RemoteCommand& c);
-    std::string remoteStateJson() const;
-    // Secondo monitor (schermata SCHERMO 2).
-    Fl_Group* buildSecondScreen(int x, int y, int w, int h);
-    void readSecondScreenControls();   // controlli -> cfg_.secondScreen (salvato) -> finestra
-    void refreshSecondScreenPanel();   // elenco schermi, stato della GPU
-    void applySecondScreen();          // apre, riapre o chiude la finestra
-    void updateSecondScreen();         // timer: meter, spettro, stato
-    int secondScreenTarget();    // schermo su cui aprirla (-1 = nessun secondo schermo)
-    // Aggiornamenti da GitHub (in SETTINGS).
-    void buildUpdatePanel(int x, int y, int w, int h);
-    void openWebPage(const std::string& url);
-    void startUpdateCheck(bool quiet);
-    void startInstall(bool automatic);   // git pull + ricompilazione (+ reinstallazione)
-    void offerRestart();
-    void closeForRestart();
-    void updateUpdates();
-    void refreshUpdatePanel();
-    // Avviso a comparsa quando il dispositivo audio si spegne o si scollega.
-    void updateDevicePopup();
-    void showDevicePopup(const std::string& title, const std::string& text, Fl_Color color);
-    // Chiusura come un'app normale: conferma, salvataggio di registrazione e profilo.
-    void requestClose();
-    // Repository per gli aggiornamenti: configurato o quello da cui è stato compilato.
-    std::string updRepo() const;
-    // All'avvio: ripara le sessioni rimaste aperte da un crash e lo segnala.
-    void recoverInterruptedSessions();
-    static void timerCb(void* self);
+    std::vector<const Fl_Widget*> m_sizeLabels;
+    int m_builtW = 0, m_builtH = 0;  // misura dell'area delle schermate costruite
+    bool m_rebuilding = false;       // ricostruzione: niente effetti da primo avvio
+    WindowGeometry m_normalGeom;     // ultima posizione non ingrandita
 
-    AppConfig& cfg_;
-    const AppPaths& paths_;
-    AudioEngine& engine_;
-    Fl_Tabs* tabs_ = nullptr;
-    Fl_Box* status_ = nullptr;
-    std::string statusText_;
-    std::chrono::steady_clock::time_point statusHoldUntil_{};
-    std::array<Fl_Group*, static_cast<size_t>(Screen::Count)> screens_{};
+    AppConfig& m_cfg;
+    const AppPaths& m_paths;
+    AudioEngine& m_engine;
+    Fl_Tabs* m_tabs = nullptr;
+    Fl_Box* m_status = nullptr;
+    std::string m_statusText;
+    std::chrono::steady_clock::time_point m_statusHoldUntil{};
+    std::array<Fl_Group*, static_cast<size_t>(Screen::Count)> m_screens{};
 
     // Schermata SETTINGS (Fase 2)
-    Fl_Choice* api_ = nullptr;
-    Fl_Choice* inDev_ = nullptr;
-    Fl_Choice* model_ = nullptr;             // modello del mixer (audio.mixerModel)
-    std::vector<std::string> modelIds_;
-    Fl_Window* modelWin_ = nullptr;          // elenco dei modelli conosciuti
-    Fl_Choice* outDev_ = nullptr;
-    Fl_Choice* rate_ = nullptr;
-    Fl_Choice* buffer_ = nullptr;
-    Fl_Check_Button* demo_ = nullptr;
-    Fl_Choice* toneOut_ = nullptr;
-    Fl_Light_Button* toneBtn_ = nullptr;
-    Fl_Choice* latOut_ = nullptr;
-    Fl_Choice* latIn_ = nullptr;
-    Fl_Button* latBtn_ = nullptr;
-    Fl_Box* latResult_ = nullptr;
-    Fl_Box* engineInfo_ = nullptr;
-    LevelMeterBank* inMeters_ = nullptr;
-    LevelMeterBank* outMeters_ = nullptr;
-    std::vector<std::string> apiNames_;
-    std::vector<unsigned> rates_, buffers_; // voci dei menu (standard + valore della configurazione)
-    std::vector<std::string> inNames_, outNames_;
-    std::string engineInfoText_, latText_;
-    unsigned meterIn_ = 0, meterOut_ = 0;
-    const MixerProfile* meterMixer_ = nullptr;   // modello collegato (nullptr = generico)
-    std::string meterDevice_;
+    Fl_Choice* m_api = nullptr;
+    Fl_Choice* m_inDev = nullptr;
+    Fl_Choice* m_model = nullptr;  // modello del mixer (audio.mixerModel)
+    std::vector<std::string> m_modelIds;
+    Fl_Window* m_modelWin = nullptr;  // elenco dei modelli conosciuti
+    Fl_Choice* m_outDev = nullptr;
+    Fl_Choice* m_rate = nullptr;
+    Fl_Choice* m_buffer = nullptr;
+    Fl_Check_Button* m_demo = nullptr;
+    Fl_Choice* m_toneOut = nullptr;
+    Fl_Light_Button* m_toneBtn = nullptr;
+    Fl_Choice* m_latOut = nullptr;
+    Fl_Choice* m_latIn = nullptr;
+    Fl_Button* m_latBtn = nullptr;
+    Fl_Box* m_latResult = nullptr;
+    Fl_Box* m_engineInfo = nullptr;
+    LevelMeterBank* m_inMeters = nullptr;
+    LevelMeterBank* m_outMeters = nullptr;
+    std::vector<std::string> m_apiNames;
+    std::vector<unsigned> m_rates, m_buffers;  // voci dei menu (standard + valore della configurazione)
+    std::vector<std::string> m_inNames, m_outNames;
+    std::string m_engineInfoText, m_latText;
+    unsigned m_meterIn = 0, m_meterOut = 0;
+    const MixerProfile* m_meterMixer = nullptr;  // modello collegato (nullptr = generico)
+    std::string m_meterDevice;
 
     // Schermata MIXER (Fase 3)
-    MixerModel mixer_;
-    std::string savedMixerJson_;       // stato del mixer salvato (mixer.json)
-    bool mixerBaselineSet_ = false;    // savedMixerJson_ valido (canali pronti)
-    std::string autosavedMixerJson_;   // ultimo contenuto di mixer.autosave.json
-    bool settingsDecided_ = false;     // scelta Salva / Non salvare già fatta
-    double mixerAutosaveSec_ = 0.0;    // tempo dall'ultimo controllo dell'autosalvataggio
-    std::string pendingMixerJson_;     // stato salvato da applicare ai canali
-    Fl_Scroll* mixerArea_ = nullptr;    // contiene le strisce (ricostruite)
-    struct StripUi {
+    MixerModel m_mixer;
+    std::string m_savedMixerJson;      // stato del mixer salvato (mixer.json)
+    bool m_mixerBaselineSet = false;   // m_savedMixerJson valido (canali pronti)
+    std::string m_autosavedMixerJson;  // ultimo contenuto di mixer.autosave.json
+    bool m_settingsDecided = false;    // scelta Salva / Non salvare già fatta
+    double m_mixerAutosaveSec = 0.0;   // tempo dall'ultimo controllo dell'autosalvataggio
+    std::string m_pendingMixerJson;    // stato salvato da applicare ai canali
+    Fl_Scroll* m_mixerArea = nullptr;  // contiene le strisce (ricostruite)
+    /**
+     * @brief Controlli di una striscia del mixer.
+     */
+    typedef struct StripUi
+    {
         Fl_Input* name = nullptr;
         SourceBadge* badge = nullptr;
         PanKnob* pan = nullptr;
@@ -772,76 +1613,99 @@ private:
         Fl_Box* db = nullptr;
         std::string dbText;
         size_t global = 0;  // indice globale della striscia (MixerModel::strip)
-    };
-    std::vector<StripUi> strips_;
+    } StripUi;
+    std::vector<StripUi> m_strips;
     // STAGE
-    Fl_Hold_Browser* stList_ = nullptr;
-    StageMap* stMap_ = nullptr;
-    std::vector<size_t> stRows_;            // riga della lista -> striscia
-    std::vector<SourceIconButton*> stIcons_;
-    std::vector<float> stLevel_;            // livello per striscia (dB, con decadimento)
-    struct MeterValue { float peak = 0, rms = 0; bool clip = false; };
-    std::vector<MeterValue> stMeter_;       // ultima lettura per striscia (mini mixer)
-    Fl_Window* stPop_ = nullptr;
-    size_t stPopG_ = 0;
-    Fl_Box* stPopTitle_ = nullptr;
-    std::string stPopTitleText_, stPopDbText_;
-    L8Fader* stPopFader_ = nullptr;
-    LevelMeterBank* stPopMeter_ = nullptr;
-    PanKnob* stPopPan_ = nullptr;
-    LitButton* stPopMute_ = nullptr;
-    LitButton* stPopSolo_ = nullptr;
-    Fl_Box* stPopDb_ = nullptr;
-    struct StripCtx {
+    Fl_Hold_Browser* m_stList = nullptr;
+    StageMap* m_stMap = nullptr;
+    std::vector<size_t> m_stRows;  // riga della lista -> striscia
+    std::vector<SourceIconButton*> m_stIcons;
+    std::vector<float> m_stLevel;  // livello per striscia (dB, con decadimento)
+    /**
+     * @brief Lettura di un meter.
+     */
+    typedef struct MeterValue
+    {
+        float peak = 0, rms = 0;
+        bool clip = false;
+    } MeterValue;
+    std::vector<MeterValue> m_stMeter;  // ultima lettura per striscia (mini mixer)
+    Fl_Window* m_stPop = nullptr;
+    size_t m_stPopG = 0;
+    Fl_Box* m_stPopTitle = nullptr;
+    std::string m_stPopTitleText, m_stPopDbText;
+    L8Fader* m_stPopFader = nullptr;
+    LevelMeterBank* m_stPopMeter = nullptr;
+    PanKnob* m_stPopPan = nullptr;
+    LitButton* m_stPopMute = nullptr;
+    LitButton* m_stPopSolo = nullptr;
+    Fl_Box* m_stPopDb = nullptr;
+    /**
+     * @brief Finestra e indice passati alle callback FLTK.
+     */
+    typedef struct StripCtx
+    {
         MainWindow* win;
         size_t index;
-    };
-    std::vector<std::unique_ptr<StripCtx>> stripCtx_;
-    L8Fader* masterFader_ = nullptr;
-    LitButton* masterMute_ = nullptr;
-    LevelMeterBank* masterMeter_ = nullptr;
-    Fl_Choice* masterOutL_ = nullptr;
-    Fl_Choice* masterOutR_ = nullptr;
-    Fl_Box* masterDb_ = nullptr;
-    std::string masterDbText_;
-    Fl_Box* mixerNote_ = nullptr;
-    std::string mixerNoteText_;
+    } StripCtx;
+    std::vector<std::unique_ptr<StripCtx>> m_stripCtx;
+    L8Fader* m_masterFader = nullptr;
+    LitButton* m_masterMute = nullptr;
+    LevelMeterBank* m_masterMeter = nullptr;
+    Fl_Choice* m_masterOutL = nullptr;
+    Fl_Choice* m_masterOutR = nullptr;
+    Fl_Box* m_masterDb = nullptr;
+    std::string m_masterDbText;
+    Fl_Box* m_mixerNote = nullptr;
+    std::string m_mixerNoteText;
 
     // Schermata SPECTRUM (Fase 4)
-    Fl_Group* specArea_ = nullptr;
-    Fl_Choice* fftSize_ = nullptr;
-    Fl_Choice* fftAvg_ = nullptr;
-    Fl_Choice* fftHold_ = nullptr;
-    Fl_Choice* specView_ = nullptr;
-    struct SpecUi {
+    Fl_Group* m_specArea = nullptr;
+    Fl_Choice* m_fftSize = nullptr;
+    Fl_Choice* m_fftAvg = nullptr;
+    Fl_Choice* m_fftHold = nullptr;
+    Fl_Choice* m_specView = nullptr;
+    /**
+     * @brief Controlli di un pannello dello spettro.
+     */
+    typedef struct SpecUi
+    {
         SpectrumView* view = nullptr;
         LitButton* on = nullptr;
         LitButton* freeze = nullptr;
         LitButton* hold = nullptr;
-    };
-    struct SpecState {
+    } SpecUi;
+    /**
+     * @brief Stato di un pannello dello spettro.
+     */
+    typedef struct SpecState
+    {
         bool on = true;
         bool freeze = false;
         bool hold = true;
-    };
-    std::vector<SpecUi> specUi_;
-    std::vector<unsigned> specIndex_;          // canale mostrato da ogni pannello
-    std::vector<SpecState> specState_;         // per canale, conservato fra le ricostruzioni
-    std::vector<std::unique_ptr<StripCtx>> specCtx_;
-    SpectrumFrame specFrame_;
+    } SpecState;
+    std::vector<SpecUi> m_specUi;
+    std::vector<unsigned> m_specIndex;   // canale mostrato da ogni pannello
+    std::vector<SpecState> m_specState;  // per canale, conservato fra le ricostruzioni
+    std::vector<std::unique_ptr<StripCtx>> m_specCtx;
+    SpectrumFrame m_specFrame;
 
     // Monitor 1-4 (Fase 5), dentro la schermata MIXER
-    LitButton* masterSelBtn_ = nullptr;
-    Fl_Group* masterPane_ = nullptr;   // strisce del Master + pannello MASTER
-    Fl_Group* monPane_ = nullptr;      // strisce delle mandate o matrice + pannello del bus
-    Fl_Box* mixHint_ = nullptr;
-    Fl_Button* mixEqBtn_ = nullptr;   // EQ del monitor scelto (spento in vista MASTER)
-    unsigned monSel_ = 0;
-    std::array<LitButton*, kMonitorBuses> monSelBtn_{};
-    LitButton* matrixBtn_ = nullptr;
-    Fl_Scroll* monArea_ = nullptr;
-    RoutingMatrix* matrix_ = nullptr;
-    struct MonStripUi {
+    LitButton* m_masterSelBtn = nullptr;
+    Fl_Group* m_masterPane = nullptr;  // strisce del Master + pannello MASTER
+    Fl_Group* m_monPane = nullptr;     // strisce delle mandate o matrice + pannello del bus
+    Fl_Box* m_mixHint = nullptr;
+    Fl_Button* m_mixEqBtn = nullptr;  // EQ del monitor scelto (spento in vista MASTER)
+    unsigned m_monSel = 0;
+    std::array<LitButton*, kMonitorBuses> m_monSelBtn{};
+    LitButton* m_matrixBtn = nullptr;
+    Fl_Scroll* m_monArea = nullptr;
+    RoutingMatrix* m_matrix = nullptr;
+    /**
+     * @brief Controlli di una mandata monitor.
+     */
+    typedef struct MonStripUi
+    {
         PanKnob* pan = nullptr;
         LitButton* mute = nullptr;
         LitButton* solo = nullptr;
@@ -850,128 +1714,143 @@ private:
         Fl_Box* db = nullptr;
         std::string dbText;
         size_t global = 0;
-    };
-    std::vector<MonStripUi> monStrips_;
-    std::vector<std::unique_ptr<StripCtx>> monCtx_;
-    Fl_Input* monName_ = nullptr;
-    Fl_Choice* monOutL_ = nullptr;
-    Fl_Choice* monOutR_ = nullptr;
-    LitButton* monMono_ = nullptr;
-    LitButton* monMute_ = nullptr;
-    L8Fader* monFader_ = nullptr;
-    LevelMeterBank* monMeter_ = nullptr;
-    Fl_Box* monDb_ = nullptr;
-    std::string monDbText_;
-    Fl_Box* monWarn_ = nullptr;
-    Fl_Button* monReturnBtn_ = nullptr;
-    std::string monReturnText_;
-    std::string monWarnText_;
-    Fl_Choice* monPreset_ = nullptr;
-    std::vector<std::string> monPresetFiles_;
+    } MonStripUi;
+    std::vector<MonStripUi> m_monStrips;
+    std::vector<std::unique_ptr<StripCtx>> m_monCtx;
+    Fl_Input* m_monName = nullptr;
+    Fl_Choice* m_monOutL = nullptr;
+    Fl_Choice* m_monOutR = nullptr;
+    LitButton* m_monMono = nullptr;
+    LitButton* m_monMute = nullptr;
+    L8Fader* m_monFader = nullptr;
+    LevelMeterBank* m_monMeter = nullptr;
+    Fl_Box* m_monDb = nullptr;
+    std::string m_monDbText;
+    Fl_Box* m_monWarn = nullptr;
+    Fl_Button* m_monReturnBtn = nullptr;
+    std::string m_monReturnText;
+    std::string m_monWarnText;
+    Fl_Choice* m_monPreset = nullptr;
+    std::vector<std::string> m_monPresetFiles;
 
     // Schermata EQUALIZER (Fase 5; anti-Larsen nella Fase 6)
-    unsigned eqSel_ = 0;
-    std::array<LitButton*, kMonitorBuses> eqSelBtn_{};
-    EqGraph* eqGraph_ = nullptr;
-    LitButton* eqBypass_ = nullptr;
-    struct EqRowUi {
+    unsigned m_eqSel = 0;
+    std::array<LitButton*, kMonitorBuses> m_eqSelBtn{};
+    EqGraph* m_eqGraph = nullptr;
+    LitButton* m_eqBypass = nullptr;
+    /**
+     * @brief Controlli di una banda dell'equalizzatore.
+     */
+    typedef struct EqRowUi
+    {
         LitButton* on = nullptr;
         Fl_Value_Input* freq = nullptr;
         Fl_Value_Input* gain = nullptr;
         Fl_Value_Input* q = nullptr;
-    };
-    std::array<EqRowUi, kEqBands> eqRows_{};
-    std::vector<std::unique_ptr<StripCtx>> eqCtx_;
+    } EqRowUi;
+    std::array<EqRowUi, kEqBands> m_eqRows{};
+    std::vector<std::unique_ptr<StripCtx>> m_eqCtx;
 
     // Anti-Larsen (Fase 6): un rilevatore e una modalità automatica per uscita.
-    std::array<FeedbackDetector, kMonitorBuses> fbDetect_{};
-    std::array<FeedbackAutoNotcher, kMonitorBuses> fbAuto_{};
-    std::array<uint64_t, kMonitorBuses> fbSerial_{};
-    std::array<std::vector<FeedbackCandidate>, kMonitorBuses> fbSuspects_{};
-    std::array<float, kMonitorBuses> fbAnnounced_{};   // ultima frequenza segnalata in barra di stato
+    std::array<FeedbackDetector, kMonitorBuses> m_fbDetect{};
+    std::array<FeedbackAutoNotcher, kMonitorBuses> m_fbAuto{};
+    std::array<uint64_t, kMonitorBuses> m_fbSerial{};
+    std::array<std::vector<FeedbackCandidate>, kMonitorBuses> m_fbSuspects{};
+    std::array<float, kMonitorBuses> m_fbAnnounced{};  // ultima frequenza segnalata in barra di stato
     // Anche gli ingressi fisici vengono analizzati: il Larsen nasce sul
     // microfono e spesso arriva alla cassa dal mixer senza passare dal PC
     // (MASTER e MIX A/B/C), dove nessun filtro del programma può agire.
-    std::array<FeedbackDetector, kMonitorSourceBase> fbInDetect_{};
-    std::array<uint64_t, kMonitorSourceBase> fbInSerial_{};
-    std::array<std::vector<FeedbackCandidate>, kMonitorSourceBase> fbInSuspects_{};
-    std::array<float, kMonitorSourceBase> fbInAnnounced_{};
+    std::array<FeedbackDetector, kMonitorSourceBase> m_fbInDetect{};
+    std::array<uint64_t, kMonitorSourceBase> m_fbInSerial{};
+    std::array<std::vector<FeedbackCandidate>, kMonitorSourceBase> m_fbInSuspects{};
+    std::array<float, kMonitorSourceBase> m_fbInAnnounced{};
     // Sospetti mostrati per ogni uscita: i suoi più quelli degli ingressi che le arrivano.
-    std::array<std::vector<FeedbackCandidate>, kMonitorBuses> fbBusView_{};
-    // Larsen su un ingresso che non raggiunge nessuna uscita del programma.
-    struct OutsideLarsen {
+    std::array<std::vector<FeedbackCandidate>, kMonitorBuses> m_fbBusView{};
+    /**
+     * @brief Larsen su un ingresso che non raggiunge nessuna uscita del programma.
+     */
+    typedef struct OutsideLarsen
+    {
         unsigned channel = 0;
         float hz = 0;
-    };
-    std::vector<OutsideLarsen> fbOutside_;
-    void syncAnalyzerSources();
-    std::chrono::steady_clock::time_point fbStart_ = std::chrono::steady_clock::now();
-    Fl_Choice* alMode_ = nullptr;
-    Fl_Choice* alSens_ = nullptr;
-    Fl_Choice* alMaxFilters_ = nullptr;
-    Fl_Choice* alMaxCut_ = nullptr;
-    Fl_Box* alInfo_ = nullptr;
-    std::string alInfoText_;
-    std::string alInfoTip_;
+    } OutsideLarsen;
+    std::vector<OutsideLarsen> m_fbOutside;
+    std::chrono::steady_clock::time_point m_fbStart = std::chrono::steady_clock::now();
+    Fl_Choice* m_alMode = nullptr;
+    Fl_Choice* m_alSens = nullptr;
+    Fl_Choice* m_alMaxFilters = nullptr;
+    Fl_Choice* m_alMaxCut = nullptr;
+    Fl_Box* m_alInfo = nullptr;
+    std::string m_alInfoText;
+    std::string m_alInfoTip;
     static constexpr unsigned kSuspectButtons = 4;
-    std::array<Fl_Button*, kSuspectButtons> alApply_{};
-    std::array<std::string, kSuspectButtons> alApplyText_{};
-    std::array<float, kSuspectButtons> alApplyHz_{};
-    std::array<bool, kSuspectButtons> alFits_{};
+    std::array<Fl_Button*, kSuspectButtons> m_alApply{};
+    std::array<std::string, kSuspectButtons> m_alApplyText{};
+    std::array<float, kSuspectButtons> m_alApplyHz{};
+    std::array<bool, kSuspectButtons> m_alFits{};
 
     // Schermata EFFECTS
-    unsigned fxSel_ = kNoFxSel;            // ingresso fisico scelto
+    unsigned m_fxSel = kNoFxSel;               // ingresso fisico scelto
     static constexpr unsigned kNoFxSel = ~0u;  // non ancora scelto: primo con effetti o primo strumento
-    Fl_Choice* fxChannel_ = nullptr;
-    LitButton* fxOn_ = nullptr;
-    Fl_Choice* fxPreset_ = nullptr;
-    std::vector<FxUserPreset> fxUserPresets_;  // preset dell'utente (dopo quelli pronti)
-    std::string fxPresetNote_;                 // preset applicato e sua descrizione (riga sotto)
-    Fl_Box* fxInfo_ = nullptr;
-    std::string fxInfoText_;
-    FxKnob* fxInput_ = nullptr;
-    FxKnob* fxOutput_ = nullptr;
-    LevelMeterBank* fxMeter_ = nullptr;
-    Fl_Box* fxGr_ = nullptr;
-    std::string fxGrText_;
-    float fxGrShown_ = 0;
-    struct FxModuleUi {
+    Fl_Choice* m_fxChannel = nullptr;
+    LitButton* m_fxOn = nullptr;
+    Fl_Choice* m_fxPreset = nullptr;
+    std::vector<FxUserPreset> m_fxUserPresets;  // preset dell'utente (dopo quelli pronti)
+    std::string m_fxPresetNote;                 // preset applicato e sua descrizione (riga sotto)
+    Fl_Box* m_fxInfo = nullptr;
+    std::string m_fxInfoText;
+    FxKnob* m_fxInput = nullptr;
+    FxKnob* m_fxOutput = nullptr;
+    LevelMeterBank* m_fxMeter = nullptr;
+    Fl_Box* m_fxGr = nullptr;
+    std::string m_fxGrText;
+    float m_fxGrShown = 0;
+    /**
+     * @brief Controlli di un modulo della catena di effetti.
+     */
+    typedef struct FxModuleUi
+    {
         LitButton* on = nullptr;
-        Fl_Choice* type = nullptr;          // modello del corpo / tipo di drive
+        Fl_Choice* type = nullptr;  // modello del corpo / tipo di drive
         std::vector<FxKnob*> knobs;
-    };
+    } FxModuleUi;
     enum FxModule { kFxComp, kFxBody, kFxDrive, kFxTone, kFxChorus, kFxDelay, kFxReverb, kFxModules };
-    std::array<FxModuleUi, kFxModules> fxUi_{};
-    bool fxRefreshing_ = false;
+    std::array<FxModuleUi, kFxModules> m_fxUi{};
+    bool m_fxRefreshing = false;
 
     // Schermata RECORDING (Fase 7)
-    std::filesystem::path recRoot_;           // cartella delle sessioni
-    bool recording_ = false;
-    SessionInfo recInfo_;
-    std::filesystem::path recSessionDir_;
-    LitButton* recBtn_ = nullptr;
-    LitButton* recPause_ = nullptr;
-    Fl_Button* recStop_ = nullptr;
-    Fl_Box* recTime_ = nullptr;
-    std::string recTimeText_;
-    Fl_Input* recName_ = nullptr;
-    Fl_Box* recFolder_ = nullptr;
-    std::string recFolderText_;
-    Fl_Button* recFolderBtn_ = nullptr;
-    Fl_Choice* recFormat_ = nullptr;
-    Fl_Check_Button* recInputs_ = nullptr;
-    Fl_Check_Button* recMaster_ = nullptr;
-    Fl_Check_Button* recMonitors_ = nullptr;
-    Fl_Check_Button* recBacking_ = nullptr;
-    Fl_Check_Button* recClick_ = nullptr;
-    Fl_Box* recInfoBox_ = nullptr;
-    std::string recInfoText_;
-    LevelMeterBank* recMeters_ = nullptr;
-    unsigned recMeterIn_ = 0;
-    std::chrono::steady_clock::time_point recSpaceAt_{};
+    std::filesystem::path m_recRoot;  // cartella delle sessioni
+    bool m_recording = false;
+    SessionInfo m_recInfo;
+    std::filesystem::path m_recSessionDir;
+    LitButton* m_recBtn = nullptr;
+    LitButton* m_recPause = nullptr;
+    Fl_Button* m_recStop = nullptr;
+    Fl_Box* m_recTime = nullptr;
+    std::string m_recTimeText;
+    Fl_Input* m_recName = nullptr;
+    Fl_Box* m_recFolder = nullptr;
+    std::string m_recFolderText;
+    Fl_Button* m_recFolderBtn = nullptr;
+    Fl_Choice* m_recFormat = nullptr;
+    Fl_Check_Button* m_recInputs = nullptr;
+    Fl_Check_Button* m_recMaster = nullptr;
+    Fl_Check_Button* m_recMonitors = nullptr;
+    Fl_Check_Button* m_recBacking = nullptr;
+    Fl_Check_Button* m_recClick = nullptr;
+    Fl_Box* m_recInfoBox = nullptr;
+    std::string m_recInfoText;
+    LevelMeterBank* m_recMeters = nullptr;
+    unsigned m_recMeterIn = 0;
+    std::chrono::steady_clock::time_point m_recSpaceAt{};
 
-    // Schermata BACKING TRACK (Fase 8): 0 = base stereo, 1 = multitraccia.
-    struct PlayerUi {
+    /**
+     * @brief Controlli e stato di un lettore di basi.
+     *
+     * Schermata BACKING TRACK (Fase 8): 0 = base stereo, 1 = multitraccia.
+     */
+    typedef struct PlayerUi
+    {
         BackingPlayer* player = nullptr;
         Fl_Box* file = nullptr;
         std::string fileText;
@@ -987,226 +1866,1119 @@ private:
         std::thread waveThread;
         std::atomic<bool> waveCancel{false};
         std::atomic<bool> waveDone{false};
-        std::vector<float> wavePeaks;      // scritto dal thread, letto dopo waveDone
+        std::vector<float> wavePeaks;  // scritto dal thread, letto dopo waveDone
         std::string waveError;
-    };
-    std::array<PlayerUi, 2> bt_{};
-    std::string btLastDir_;
-    std::vector<std::unique_ptr<StripCtx>> btCtx_;
-    std::array<std::string, kVirtualChannels> btAutoName_{};  // nomi dati dai file caricati
-    LitButton* ckOn_ = nullptr;
-    Fl_Value_Input* ckBpm_ = nullptr;
-    Fl_Choice* ckMeter_ = nullptr;
-    LitButton* ckAccent_ = nullptr;
-    LitButton* ckFollow_ = nullptr;
-    Fl_Value_Input* ckLevel_ = nullptr;
-    Fl_Value_Input* ckOffset_ = nullptr;
-    std::array<Fl_Box*, 12> ckBeat_{};
-    int ckShownBeat_ = -2;
-    std::vector<double> ckTaps_;
-    LevelMeterBank* btMeters_ = nullptr;
-    uint64_t recFreeBytes_ = 0;
-    bool recFreeKnown_ = false;
+    } PlayerUi;
+    std::array<PlayerUi, 2> m_bt{};
+    std::string m_btLastDir;
+    std::vector<std::unique_ptr<StripCtx>> m_btCtx;
+    std::array<std::string, kVirtualChannels> m_btAutoName{};  // nomi dati dai file caricati
+    LitButton* m_ckOn = nullptr;
+    Fl_Value_Input* m_ckBpm = nullptr;
+    Fl_Choice* m_ckMeter = nullptr;
+    LitButton* m_ckAccent = nullptr;
+    LitButton* m_ckFollow = nullptr;
+    Fl_Value_Input* m_ckLevel = nullptr;
+    Fl_Value_Input* m_ckOffset = nullptr;
+    std::array<Fl_Box*, 12> m_ckBeat{};
+    int m_ckShownBeat = -2;
+    std::vector<double> m_ckTaps;
+    LevelMeterBank* m_btMeters = nullptr;
+    uint64_t m_recFreeBytes = 0;
+    bool m_recFreeKnown = false;
 
     // Schermate SONG PROFILES, SCENES, SETLIST (Fase 9)
-    std::unique_ptr<ProfileStore> profiles_;
-    std::unique_ptr<SetlistStore> setlists_;
-    SongProfile cur_;                  // profilo aperto (stato all'ultimo salvataggio o richiamo)
-    bool haveProfile_ = false;
-    std::string savedJson_;            // per riconoscere le modifiche
-    bool dirty_ = false;
-    std::chrono::steady_clock::time_point dirtySince_{}, lastDirtyCheck_{}, switchedAt_{};
-    bool startupDone_ = false;
-    float rampSec_ = 0.01f;            // durata delle rampe della prossima pubblicazione
-    Setlist setlist_;
-    bool setlistDirty_ = false;
-    int songIdx_ = -1;
-    struct Preload {
-        std::string name;              // profilo precaricato nello slot non attivo
+    std::unique_ptr<ProfileStore> m_profiles;
+    std::unique_ptr<SetlistStore> m_setlists;
+    SongProfile m_cur;  // profilo aperto (stato all'ultimo salvataggio o richiamo)
+    bool m_haveProfile = false;
+    std::string m_savedJson;  // per riconoscere le modifiche
+    bool m_dirty = false;
+    std::chrono::steady_clock::time_point m_dirtySince{}, m_lastDirtyCheck{}, m_switchedAt{};
+    bool m_startupDone = false;
+    float m_rampSec = 0.01f;  // durata delle rampe della prossima pubblicazione
+    Setlist m_setlist;
+    bool m_setlistDirty = false;
+    int m_songIdx = -1;
+    /**
+     * @brief Brano precaricato nello slot non attivo.
+     */
+    typedef struct Preload
+    {
+        std::string name;  // profilo precaricato nello slot non attivo
         PlayerSetup backing, multitrack;
         bool ready = false;
         std::string error;
-    } preload_;
-    Fl_Hold_Browser* pfList_ = nullptr;
-    Fl_Box* pfInfo_ = nullptr;
-    std::string pfInfoText_;
-    Fl_Box* pfTitle_ = nullptr;
-    std::string pfTitleText_;
-    LitButton* pfLock_ = nullptr;
-    Fl_Choice* pfTrans_ = nullptr;
-    Fl_Check_Button* pfAutoPlay_ = nullptr;
-    Fl_Check_Button* pfAutosave_ = nullptr;
-    Fl_Value_Input* pfAutosaveSec_ = nullptr;
-    Fl_Hold_Browser* scList_ = nullptr;
-    Fl_Box* scTitle_ = nullptr;
-    std::string scTitleText_;
+    } Preload;
+    Preload m_preload;
+    Fl_Hold_Browser* m_pfList = nullptr;
+    Fl_Box* m_pfInfo = nullptr;
+    std::string m_pfInfoText;
+    Fl_Box* m_pfTitle = nullptr;
+    std::string m_pfTitleText;
+    LitButton* m_pfLock = nullptr;
+    Fl_Choice* m_pfTrans = nullptr;
+    Fl_Check_Button* m_pfAutoPlay = nullptr;
+    Fl_Check_Button* m_pfAutosave = nullptr;
+    Fl_Value_Input* m_pfAutosaveSec = nullptr;
+    Fl_Hold_Browser* m_scList = nullptr;
+    Fl_Box* m_scTitle = nullptr;
+    std::string m_scTitleText;
     static constexpr unsigned kSceneButtons = 8;
-    std::array<LitButton*, kSceneButtons> scBig_{};
-    std::array<std::string, kSceneButtons> scBigText_{};
-    Fl_Hold_Browser* slFiles_ = nullptr;
-    Fl_Hold_Browser* slSongs_ = nullptr;
-    Fl_Choice* slAdd_ = nullptr;
-    std::vector<std::string> slAddNames_;
-    Fl_Box* slTitle_ = nullptr;
-    std::string slTitleText_;
-    Fl_Box* slNow_ = nullptr;
-    std::string slNowText_;
-    Fl_Box* slNext_ = nullptr;
-    std::string slNextText_;
+    std::array<LitButton*, kSceneButtons> m_scBig{};
+    std::array<std::string, kSceneButtons> m_scBigText{};
+    Fl_Hold_Browser* m_slFiles = nullptr;
+    Fl_Hold_Browser* m_slSongs = nullptr;
+    Fl_Choice* m_slAdd = nullptr;
+    std::vector<std::string> m_slAddNames;
+    Fl_Box* m_slTitle = nullptr;
+    std::string m_slTitleText;
+    Fl_Box* m_slNow = nullptr;
+    std::string m_slNowText;
+    Fl_Box* m_slNext = nullptr;
+    std::string m_slNextText;
 
     // Schermata LIVE (Fase 10)
     enum LiveAction { kPrevSong, kNextSong, kLoad, kPlay, kStop, kRestart, kPrevScene, kNextScene };
-    Fl_Box* lvSong_ = nullptr;
-    Fl_Box* lvNext_ = nullptr;
-    Fl_Box* lvScene_ = nullptr;
-    Fl_Box* lvPlayer_ = nullptr;
-    Fl_Box* lvClick_ = nullptr;
-    Fl_Box* lvRec_ = nullptr;
-    Fl_Box* lvOuts_ = nullptr;
-    LitButton* lvPlay_ = nullptr;
-    std::array<std::string, 7> lvText_{};
-    LevelMeterBank* lvMeters_ = nullptr;
+    Fl_Box* m_lvSong = nullptr;
+    Fl_Box* m_lvNext = nullptr;
+    Fl_Box* m_lvScene = nullptr;
+    Fl_Box* m_lvPlayer = nullptr;
+    Fl_Box* m_lvClick = nullptr;
+    Fl_Box* m_lvRec = nullptr;
+    Fl_Box* m_lvOuts = nullptr;
+    LitButton* m_lvPlay = nullptr;
+    std::array<std::string, 7> m_lvText{};
+    LevelMeterBank* m_lvMeters = nullptr;
 
     // Aggiornamenti (un lavoro alla volta in un thread: verifica o git pull)
-    BuildInfo build_;
-    std::thread updThread_;
-    std::atomic<bool> updDone_{false};
-    enum class UpdJob { None, Check, QuietCheck, Install } updJob_ = UpdJob::None;
-    std::atomic<int> updPhase_{0};      // Install: 0 download, 1 compilazione
-    int updPhaseShown_ = -1;
-    bool updAutomatic_ = false;         // Install partito da solo all'avvio
-    bool updBuilt_ = false;             // c'è un programma nuovo compilato: riavvio da fare
-    bool restartRequested_ = false;
-    std::string updLog_;                // uscita di git e cmake (config/aggiornamento.log)
-    Fl_Check_Button* updAutoInstall_ = nullptr;
-    UpdateInfo updInfo_;               // scritto dal thread, letto dopo updDone_
-    bool updHaveInfo_ = false;
-    bool updPullOk_ = false;
-    std::string updPullText_;
-    std::string updStatusText_;
-    std::chrono::steady_clock::time_point startedAt_ = std::chrono::steady_clock::now();
-    bool updStartupDone_ = false;
-    Fl_Box* updBuild_ = nullptr;
-    std::string updBuildText_;
-    Fl_Box* updResult_ = nullptr;
-    std::string updResultText_;
-    Fl_Button* updCheck_ = nullptr;
-    Fl_Button* updPull_ = nullptr;
-    Fl_Button* updOpen_ = nullptr;
-    Fl_Check_Button* updAuto_ = nullptr;
+    BuildInfo m_build;
+    std::thread m_updThread;
+    std::atomic<bool> m_updDone{false};
+    enum class UpdJob { None, Check, QuietCheck, Install } m_updJob = UpdJob::None;
+    std::atomic<int> m_updPhase{0};  // Install: 0 download, 1 compilazione
+    int m_updPhaseShown = -1;
+    bool m_updAutomatic = false;  // Install partito da solo all'avvio
+    bool m_updBuilt = false;      // c'è un programma nuovo compilato: riavvio da fare
+    bool m_restartRequested = false;
+    std::string m_updLog;  // uscita di git e cmake (config/aggiornamento.log)
+    Fl_Check_Button* m_updAutoInstall = nullptr;
+    UpdateInfo m_updInfo;  // scritto dal thread, letto dopo m_updDone
+    bool m_updHaveInfo = false;
+    bool m_updPullOk = false;
+    std::string m_updPullText;
+    std::string m_updStatusText;
+    std::chrono::steady_clock::time_point m_startedAt = std::chrono::steady_clock::now();
+    bool m_updStartupDone = false;
+    Fl_Box* m_updBuild = nullptr;
+    std::string m_updBuildText;
+    Fl_Box* m_updResult = nullptr;
+    std::string m_updResultText;
+    Fl_Button* m_updCheck = nullptr;
+    Fl_Button* m_updPull = nullptr;
+    Fl_Button* m_updOpen = nullptr;
+    Fl_Check_Button* m_updAuto = nullptr;
 
     // Avviso di dispositivo perso
-    Fl_Window* lostWin_ = nullptr;
-    Fl_Box* lostTitle_ = nullptr;
-    Fl_Box* lostText_ = nullptr;
-    std::string lostTitleText_, lostBodyText_;
-    uint64_t seenLosses_ = 0;
-    bool lostWaiting_ = false;          // perso e non ancora riconnesso
-    bool lostRecStopped_ = false;       // registrazione fermata dalla perdita
-    std::chrono::steady_clock::time_point lostHideAt_{};
+    Fl_Window* m_lostWin = nullptr;
+    Fl_Box* m_lostTitle = nullptr;
+    Fl_Box* m_lostText = nullptr;
+    std::string m_lostTitleText, m_lostBodyText;
+    uint64_t m_seenLosses = 0;
+    bool m_lostWaiting = false;     // perso e non ancora riconnesso
+    bool m_lostRecStopped = false;  // registrazione fermata dalla perdita
+    std::chrono::steady_clock::time_point m_lostHideAt{};
 
     // Controllo remoto (REMOTE)
     // SPARTITO
-    std::shared_ptr<const Score> score_;
-    ScoreSetup scoreSetup_;
-    std::string scFileText_, scInfoText_, scLevelText_;
-    Fl_Box* scFile_ = nullptr;
-    Fl_Box* scInfo_ = nullptr;
-    Fl_Box* scLevel_ = nullptr;
-    Fl_Choice* scPart_ = nullptr;
-    Fl_Choice* scInput_ = nullptr;
-    Fl_Choice* scMode_ = nullptr;
-    Fl_Value_Input* scGate_ = nullptr;
-    Fl_Value_Input* scStop_ = nullptr;
-    Fl_Value_Input* scOffset_ = nullptr;
-    Fl_Value_Input* scTempo_ = nullptr;   // BPM fissi (tempo fisso)
-    Fl_Value_Input* scTol_ = nullptr;     // tolleranza sulle note (semitoni)
-    Fl_Input* scGoto_ = nullptr;
-    Fl_Button* scStart_ = nullptr;
-    ConductorView* scConductor_ = nullptr;
-    ScoreRollView* scRoll_ = nullptr;
-    Fl_Double_Window* condWin_ = nullptr;
-    ConductorView* condWinView_ = nullptr;
-    uint64_t scLastSerial_ = 0;
+    std::shared_ptr<const Score> m_score;
+    ScoreSetup m_scoreSetup;
+    std::string m_scFileText, m_scInfoText, m_scLevelText;
+    Fl_Box* m_scFile = nullptr;
+    Fl_Box* m_scInfo = nullptr;
+    Fl_Box* m_scLevel = nullptr;
+    Fl_Choice* m_scPart = nullptr;
+    Fl_Choice* m_scInput = nullptr;
+    Fl_Choice* m_scMode = nullptr;
+    Fl_Value_Input* m_scGate = nullptr;
+    Fl_Value_Input* m_scStop = nullptr;
+    Fl_Value_Input* m_scOffset = nullptr;
+    Fl_Value_Input* m_scTempo = nullptr;  // BPM fissi (tempo fisso)
+    Fl_Value_Input* m_scTol = nullptr;    // tolleranza sulle note (semitoni)
+    Fl_Input* m_scGoto = nullptr;
+    Fl_Button* m_scStart = nullptr;
+    ConductorView* m_scConductor = nullptr;
+    ScoreRollView* m_scRoll = nullptr;
+    Fl_Double_Window* m_condWin = nullptr;
+    ConductorView* m_condWinView = nullptr;
+    uint64_t m_scLastSerial = 0;
 
     // ACCORDATORE
-    TunerSettings tunerSettings_;
-    Fl_Choice* tuInput_ = nullptr;
-    Fl_Choice* tuInstrument_ = nullptr;
-    Fl_Choice* tuString_ = nullptr;
-    Fl_Choice* tuNotation_ = nullptr;
-    Fl_Choice* tuTranspose_ = nullptr;
-    Fl_Value_Input* tuRef_ = nullptr;
-    Fl_Value_Input* tuTol_ = nullptr;
-    Fl_Value_Input* tuGate_ = nullptr;
-    Fl_Box* tuLevel_ = nullptr;
-    std::string tuLevelText_;
-    TunerView* tuView_ = nullptr;
-    uint64_t tuSerial_ = 0;
+    TunerSettings m_tunerSettings;
+    Fl_Choice* m_tuInput = nullptr;
+    Fl_Choice* m_tuInstrument = nullptr;
+    Fl_Choice* m_tuString = nullptr;
+    Fl_Choice* m_tuNotation = nullptr;
+    Fl_Choice* m_tuTranspose = nullptr;
+    Fl_Value_Input* m_tuRef = nullptr;
+    Fl_Value_Input* m_tuTol = nullptr;
+    Fl_Value_Input* m_tuGate = nullptr;
+    Fl_Box* m_tuLevel = nullptr;
+    std::string m_tuLevelText;
+    TunerView* m_tuView = nullptr;
+    uint64_t m_tuSerial = 0;
 
     // SCHEDA SD
-    SdCardContent sdContent_;
-    std::vector<std::filesystem::path> sdCards_;        // schede L-8 trovate
-    std::vector<std::filesystem::path> sdSourcePaths_;  // voci del menu Sorgente
-    std::filesystem::path sdRoot_;                      // cartella letta ora
-    std::filesystem::path sdCustom_;                    // cartella scelta a mano
-    int sdProject_ = -1;
-    std::vector<int> sdSel_;                            // tracce selezionate (indici dei file)
-    SdCopyJob sdCopy_;
-    bool sdCopyWasRunning_ = false;
-    bool sdCopyToCopies_ = false;
-    double sdLastCardCheck_ = -1e9;
-    std::array<int, 6> sdProjCols_{};
-    std::array<int, 7> sdFileCols_{};
-    Fl_Choice* sdSource_ = nullptr;
-    Fl_Hold_Browser* sdProjects_ = nullptr;
-    Fl_Multi_Browser* sdFiles_ = nullptr;
-    Fl_Box* sdInfo_ = nullptr;
-    Fl_Box* sdDetail_ = nullptr;
-    Fl_Progress* sdProgress_ = nullptr;
-    Fl_Button* sdCopyBtn_ = nullptr;
-    Fl_Button* sdCopyAllBtn_ = nullptr;
-    Fl_Button* sdCancelBtn_ = nullptr;
-    Fl_Button* sdMasterBtn_ = nullptr;
-    Fl_Button* sdMultiBtn_ = nullptr;
-    std::string sdInfoText_, sdDetailText_, sdProgressText_;
+    SdCardContent m_sdContent;
+    std::vector<std::filesystem::path> m_sdCards;        // schede L-8 trovate
+    std::vector<std::filesystem::path> m_sdSourcePaths;  // voci del menu Sorgente
+    std::filesystem::path m_sdRoot;                      // cartella letta ora
+    std::filesystem::path m_sdCustom;                    // cartella scelta a mano
+    int m_sdProject = -1;
+    std::vector<int> m_sdSel;  // tracce selezionate (indici dei file)
+    SdCopyJob m_sdCopy;
+    bool m_sdCopyWasRunning = false;
+    bool m_sdCopyToCopies = false;
+    double m_sdLastCardCheck = -1e9;
+    std::array<int, 6> m_sdProjCols{};
+    std::array<int, 7> m_sdFileCols{};
+    Fl_Choice* m_sdSource = nullptr;
+    Fl_Hold_Browser* m_sdProjects = nullptr;
+    Fl_Multi_Browser* m_sdFiles = nullptr;
+    Fl_Box* m_sdInfo = nullptr;
+    Fl_Box* m_sdDetail = nullptr;
+    Fl_Progress* m_sdProgress = nullptr;
+    Fl_Button* m_sdCopyBtn = nullptr;
+    Fl_Button* m_sdCopyAllBtn = nullptr;
+    Fl_Button* m_sdCancelBtn = nullptr;
+    Fl_Button* m_sdMasterBtn = nullptr;
+    Fl_Button* m_sdMultiBtn = nullptr;
+    std::string m_sdInfoText, m_sdDetailText, m_sdProgressText;
 
     // SCHERMO 2
-    SecondScreenWindow* ssWin_ = nullptr;
-    Fl_Light_Button* ssOpen_ = nullptr;
-    Fl_Choice* ssScreen_ = nullptr;
-    std::vector<std::string> ssScreenItems_;  // voci già nel menu
-    Fl_Check_Button* ssFull_ = nullptr;
-    Fl_Check_Button* ssStatus_ = nullptr;
-    Fl_Check_Button* ssMeters_ = nullptr;
-    Fl_Check_Button* ssSpectrum_ = nullptr;
-    Fl_Check_Button* ssSpectrogram_ = nullptr;
-    Fl_Check_Button* ssGpu_ = nullptr;
-    Fl_Box* ssInfo_ = nullptr;
-    std::string ssInfoText_;
-    std::string ssChannelsKey_;        // nomi dei canali già passati alla finestra
-    uint64_t ssSerial_ = 0;            // ultimo spettro del Master passato
+    SecondScreenWindow* m_ssWin = nullptr;
+    Fl_Light_Button* m_ssOpen = nullptr;
+    Fl_Choice* m_ssScreen = nullptr;
+    std::vector<std::string> m_ssScreenItems;  // voci già nel menu
+    Fl_Check_Button* m_ssFull = nullptr;
+    Fl_Check_Button* m_ssStatus = nullptr;
+    Fl_Check_Button* m_ssMeters = nullptr;
+    Fl_Check_Button* m_ssSpectrum = nullptr;
+    Fl_Check_Button* m_ssSpectrogram = nullptr;
+    Fl_Check_Button* m_ssGpu = nullptr;
+    Fl_Box* m_ssInfo = nullptr;
+    std::string m_ssInfoText;
+    std::string m_ssChannelsKey;  // nomi dei canali già passati alla finestra
+    uint64_t m_ssSerial = 0;      // ultimo spettro del Master passato
 
-    RemoteServer remote_;
-    Fl_Check_Button* remEnable_ = nullptr;
-    Fl_Input* remPort_ = nullptr;
-    Fl_Input* remPin_ = nullptr;
-    Fl_Button* remStart_ = nullptr;
-    Fl_Box* remStatus_ = nullptr;
-    std::string remStatusText_;
-    Fl_Hold_Browser* remAddr_ = nullptr;
-    std::vector<std::string> remUrls_;
-    QrView* remQr_ = nullptr;
-    Fl_Box* remUrlBig_ = nullptr;
-    std::string remUrlText_;
-    Fl_Box* remClients_ = nullptr;
-    std::string remClientsText_;
-    std::string remError_;
-    unsigned remTick_ = 0;
-    std::vector<RemoteCommand> remPending_;  // comandi LIVE in attesa che si chiuda un menu
-    bool remBusy_ = false;  // un comando ha aperto una finestra modale: niente comandi annidati
-    float remMaster_[2] = {-90.0f, -90.0f};                // dB, con caduta come i meter
-    float remMon_[kMonitorBuses][2] = {};
+    RemoteServer m_remote;
+    Fl_Check_Button* m_remEnable = nullptr;
+    Fl_Input* m_remPort = nullptr;
+    Fl_Input* m_remPin = nullptr;
+    Fl_Button* m_remStart = nullptr;
+    Fl_Box* m_remStatus = nullptr;
+    std::string m_remStatusText;
+    Fl_Hold_Browser* m_remAddr = nullptr;
+    std::vector<std::string> m_remUrls;
+    QrView* m_remQr = nullptr;
+    Fl_Box* m_remUrlBig = nullptr;
+    std::string m_remUrlText;
+    Fl_Box* m_remClients = nullptr;
+    std::string m_remClientsText;
+    std::string m_remError;
+    unsigned m_remTick = 0;
+    std::vector<RemoteCommand> m_remPending;  // comandi LIVE in attesa che si chiuda un menu
+    bool m_remBusy = false;                   // un comando ha aperto una finestra modale: niente comandi annidati
+    float m_remMaster[2] = {-90.0f, -90.0f};  // dB, con caduta come i meter
+    float m_remMon[kMonitorBuses][2] = {};
+
+/**
+ * @brief Costruisce tutte le schermate.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+void buildScreens(int w, int h);  // tutte le schermate, nell'area sotto le schede
+/**
+ * @brief Ricostruisce le schermate alla misura attuale.
+ */
+void relayout();                  // ricostruzione alla misura attuale
+/**
+ * @brief Callback FLTK che ricostruisce le schermate.
+ * @param self Finestra principale.
+ */
+static void relayoutCb(void* self);
+/**
+ * @brief Adatta i testi delle schede alla larghezza.
+ */
+void fitTabLabels();  // testo delle schede adatto alla larghezza
+/**
+ * @brief Costruisce la schermata indicata.
+ * @param s Schermata.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildScreen(Screen s, int x, int y, int w, int h);
+/**
+ * @brief Costruisce la schermata SETTINGS.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildSettings(int x, int y, int w, int h);
+/**
+ * @brief Aggiorna gli elenchi dei dispositivi audio.
+ */
+void refreshDevices();
+/**
+ * @brief Legge i controlli di SETTINGS nella configurazione.
+ */
+void readSettingsControls();
+/**
+ * @brief Allinea gli elenchi dei canali al dispositivo attuale.
+ */
+void syncChannelLists();
+/**
+ * @brief Aggiorna periodicamente l'interfaccia.
+ */
+void onTimer();
+/**
+ * @brief Costruisce la schermata MIXER.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildMixer(int x, int y, int w, int h);
+/**
+ * @brief Ricostruisce le strisce del mixer.
+ */
+void rebuildMixerStrips();
+/**
+ * @brief Invia al motore i parametri del mixer.
+ */
+void publishMixer();
+/**
+ * @brief Autosalvataggio dello stato del mixer in config/mixer.autosave.json se è cambiato (recupero dopo una chiusura forzata). mixer.json resta l'ultima versione salvata fino alla scelta "Salva" in chiusura.
+ * @param closing true se la finestra si sta chiudendo.
+ */
+void saveMixerState(bool closing = true);
+/**
+ * @brief Indica se il mixer è diverso dall'ultimo stato salvato.
+ * @return true se il mixer è diverso dall'ultimo stato salvato, altrimenti false.
+ */
+bool mixerChanged() const;  // stato diverso dall'ultimo salvato
+/**
+ * @brief Chiede se salvare le impostazioni modificate. false = Annulla.
+ * @param title Titolo della finestra.
+ * @return true se si può continuare, false se l'utente ha scelto Annulla.
+ */
+bool askSaveSettings(const char* title);
+/**
+ * @brief Costruisce la schermata SPECTRUM.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildSpectrum(int x, int y, int w, int h);
+/**
+ * @brief Ricostruisce i pannelli degli spettri.
+ */
+void rebuildSpectrumPanels();
+/**
+ * @brief Applica i controlli degli analizzatori.
+ */
+void applyAnalyzerControls();
+/**
+ * @brief Aggiorna gli spettri mostrati.
+ */
+void updateSpectrum();
+/**
+ * @brief Costruisce la parte MONITOR della schermata MIXER.
+ *
+ * Parte MONITOR della schermata MIXER (strisce delle mandate o matrice + pannello del bus).
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+void buildMonitorPane(int x, int y, int w, int h);
+/**
+ * @brief Mostra le strisce del Master nella schermata MIXER.
+ */
+void selectMasterView();  // MIXER: strisce del Master
+/**
+ * @brief Aggiorna la nota della schermata MIXER.
+ */
+void refreshMixerNote();
+/**
+ * @brief Ricostruisce le strisce delle mandate monitor.
+ */
+void rebuildMonitorStrips();
+/**
+ * @brief Aggiorna i controlli del monitor scelto.
+ */
+void refreshMonitorPanel();
+/**
+ * @brief Sceglie il monitor da mostrare.
+ * @param bus Indice del monitor.
+ */
+void selectMonitor(unsigned bus);
+/**
+ * @brief Imposta il ritorno dei monitor sui canali USB del mixer.
+ */
+void applyReturnRouting();  // ritorno dei monitor sui canali USB del mixer (L-8: CH7/CH8)
+/**
+ * @brief Mostra l'elenco dei modelli conosciuti.
+ */
+void showModelList();       // elenco dei modelli conosciuti
+/**
+ * @brief Invia al motore i parametri dei monitor.
+ */
+void publishMonitors();
+/**
+ * @brief Aggiorna l'elenco dei preset dei monitor.
+ */
+void refreshMonitorPresets();
+/**
+ * @brief Costruisce la schermata EQUALIZER.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildEqualizer(int x, int y, int w, int h);
+/**
+ * @brief Aggiorna i controlli dell'equalizzatore.
+ */
+void refreshEqPanel();
+/**
+ * @brief Sceglie il monitor da equalizzare.
+ * @param bus Indice del monitor.
+ */
+void selectEqBus(unsigned bus);
+/**
+ * @brief Applica le modifiche fatte sul grafico dell'equalizzatore.
+ */
+void applyEqFromGraph();
+/**
+ * @brief Aggiorna il rilevamento e la correzione del Larsen.
+ */
+void updateAntiLarsen();
+/**
+ * @brief Aggiorna i pulsanti delle frequenze sospette.
+ */
+void refreshSuspectButtons();
+/**
+ * @brief Applica i controlli dell'anti-Larsen.
+ */
+void applyAntiLarsenControls();
+/**
+ * @brief Costruisce la schermata EFFECTS.
+ *
+ * Effetti d'insert per canale (schermata EFFECTS).
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildEffects(int x, int y, int w, int h);
+/**
+ * @brief Aggiorna i controlli degli effetti dal modello.
+ */
+void refreshFxPanel();                                  // canali, preset e controlli dal modello
+/**
+ * @brief Aggiorna l'elenco dei preset di effetti.
+ * @param select Nome del preset da selezionare.
+ */
+void refreshFxPresets(const std::string& select = {});  // select: preset dell'utente da mostrare scelto
+/**
+ * @brief Restituisce il preset dell'utente scelto.
+ * @return Il preset dell'utente scelto.
+ */
+const FxUserPreset* selectedFxUserPreset() const;       // nullptr = pronto o nessuno
+/**
+ * @brief Esegue un'azione sui preset dell'utente.
+ * @param action Azione: 0 nuovo, 1 aggiorna, 2 rinomina, 3 elimina.
+ */
+void fxPresetAction(int action);                        // 0 nuovo, 1 aggiorna, 2 rinomina, 3 elimina
+/**
+ * @brief Applica i controlli degli effetti al modello e al motore.
+ */
+void readFxControls();                                  // controlli -> modello -> motore
+/**
+ * @brief Invia al motore i parametri degli effetti.
+ */
+void publishEffects();
+/**
+ * @brief Aggiorna i livelli e la riduzione del compressore.
+ */
+void updateEffects();  // meter e riduzione del compressore
+/**
+ * @brief Costruisce la schermata RECORDING.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildRecording(int x, int y, int w, int h);
+/**
+ * @brief Avvia una registrazione.
+ */
+void startRecording();
+/**
+ * @brief Ferma la registrazione.
+ * @param reason Motivo dell'arresto, facoltativo.
+ */
+void stopRecording(const char* reason = nullptr);
+/**
+ * @brief Aggiorna tempo, livelli e stato della registrazione.
+ */
+void updateRecording();
+/**
+ * @brief Aggiorna i controlli della registrazione.
+ */
+void refreshRecordingControls();
+/**
+ * @brief Restituisce le sorgenti da registrare.
+ * @return Le sorgenti da registrare.
+ */
+std::vector<RecordSource> recordingSources() const;
+/**
+ * @brief Costruisce la schermata BACKING TRACK.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildBacking(int x, int y, int w, int h);
+/**
+ * @brief Costruisce il pannello di un lettore.
+ * @param k Lettore: 0 base stereo, 1 multitraccia.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+void buildPlayerPanel(unsigned k, int x, int y, int w, int h);
+/**
+ * @brief Chiede i file e li carica in un lettore.
+ * @param k Lettore: 0 base stereo, 1 multitraccia.
+ */
+void loadPlayer(unsigned k);
+/**
+ * @brief Carica i file nel lettore k (0 = BASE, 1 = MULTITRACCIA) e aggiorna mixer e pannello.
+ * @param k Lettore: 0 base stereo, 1 multitraccia.
+ * @param files File da caricare.
+ * @return true se il caricamento riesce, altrimenti false.
+ */
+bool loadPlayerFiles(unsigned k, const std::vector<std::filesystem::path>& files);
+/**
+ * @brief Aggiorna il pannello di un lettore.
+ * @param k Lettore: 0 base stereo, 1 multitraccia.
+ */
+void refreshPlayerPanel(unsigned k);
+/**
+ * @brief Applica i punti di inizio, fine e ripetizione.
+ * @param k Lettore: 0 base stereo, 1 multitraccia.
+ */
+void applyPlayerRange(unsigned k);
+/**
+ * @brief Applica i controlli del click.
+ */
+void applyClickControls();
+/**
+ * @brief Aggiorna i lettori e il click.
+ */
+void updateBacking();
+/**
+ * @brief Restituisce gli indici globali delle strisce da mostrare.
+ * @return Gli indici globali delle strisce da mostrare.
+ */
+std::vector<size_t> visibleStrips() const;
+/**
+ * @brief Costruisce la schermata SPARTITO.
+ *
+ * Spartito che segue l'esecuzione (schermata SPARTITO).
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildScore(int x, int y, int w, int h);
+/**
+ * @brief Chiede e apre un file di spartito.
+ */
+void openScoreFile();
+/**
+ * @brief Carica un file di spartito.
+ * @param file Percorso del file.
+ * @param quiet true per non mostrare finestre di avviso.
+ * @return true se il caricamento riesce, altrimenti false.
+ */
+bool loadScoreFile(const std::filesystem::path& file, bool quiet);
+/**
+ * @brief Chiude lo spartito.
+ */
+void clearScore();
+/**
+ * @brief Applica i controlli dello spartito all'inseguitore.
+ */
+void readScoreControls();    // controlli -> m_scoreSetup -> inseguitore
+/**
+ * @brief Aggiorna i controlli dello spartito.
+ */
+void refreshScorePanel();    // m_scoreSetup e spartito -> controlli
+/**
+ * @brief Aggiorna direttore, rullo, livello e pagina web.
+ */
+void updateScore();          // timer: direttore, rullo, livello, pagina web
+/**
+ * @brief Salva lo spartito e le sue impostazioni.
+ */
+void saveScoreSetup();       // config/spartito.json (ultimo spartito aperto)
+/**
+ * @brief Mostra la finestra del direttore per i musicisti.
+ */
+void showConductorWindow();  // finestra a schermo intero per i musicisti
+/**
+ * @brief Sposta il cursore alla battuta indicata dall'utente.
+ */
+void scoreGotoMeasure();
+/**
+ * @brief Serializza lo stato del direttore per la pagina web.
+ * @param s Stato dell'inseguitore.
+ * @return Testo JSON dello stato.
+ */
+std::string scoreStateJson(const FollowState& s) const;
+/**
+ * @brief Costruisce la schermata SCHEDA SD.
+ *
+ * Scheda SD del mixer (schermata SCHEDA SD).
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildSdCard(int x, int y, int w, int h);
+/**
+ * @brief Restituisce la cartella delle copie delle schede SD.
+ * @return La cartella delle copie delle schede SD.
+ */
+std::filesystem::path sdCopiesRoot() const;  // Recordings/SD L-8
+/**
+ * @brief Aggiorna il menu delle sorgenti.
+ */
+void refreshSdSources();                     // schede trovate + copie sul PC + cartella scelta -> menu
+/**
+ * @brief Legge il contenuto di una cartella o scheda.
+ * @param root Cartella radice.
+ */
+void sdScan(const std::filesystem::path& root);
+/**
+ * @brief Aggiorna l'elenco dei progetti.
+ */
+void refreshSdProjects();  // m_sdContent -> elenco progetti
+/**
+ * @brief Aggiorna l'elenco delle tracce del progetto scelto.
+ */
+void refreshSdFiles();     // progetto scelto -> elenco tracce
+/**
+ * @brief Ripristina la selezione delle tracce dopo una ricostruzione.
+ */
+void reselectSdFiles();    // selezione delle tracce dopo una ricostruzione
+/**
+ * @brief Copia sul PC il progetto scelto o tutti i progetti.
+ * @param all true per copiare tutti i progetti, false solo quello scelto.
+ */
+void sdCopy(bool all);
+/**
+ * @brief Carica nel lettore il MASTER o le tracce del progetto.
+ * @param master true per il MASTER, false per le singole tracce.
+ */
+void sdLoad(bool master);
+/**
+ * @brief Controlla le schede inserite e l'avanzamento della copia.
+ */
+void updateSdCard();  // timer: schede inserite/tolte, avanzamento della copia
+/**
+ * @brief Costruisce la schermata ACCORDATORE.
+ *
+ * Accordatore (schermata ACCORDATORE).
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildTuner(int x, int y, int w, int h);
+/**
+ * @brief Applica i controlli all'accordatore.
+ */
+void readTunerControls();  // controlli -> m_tunerSettings -> accordatore
+/**
+ * @brief Aggiorna i controlli dell'accordatore.
+ */
+void refreshTunerPanel();  // m_tunerSettings -> controlli
+/**
+ * @brief Accende e aggiorna l'accordatore quando è visibile.
+ */
+void updateTuner();        // timer: acceso solo con la schermata visibile
+/**
+ * @brief Costruisce la schermata SONG PROFILES.
+ *
+ * Fase 9: profili per brano, scene, scalette.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildProfiles(int x, int y, int w, int h);
+/**
+ * @brief Costruisce la schermata SCENES.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildScenes(int x, int y, int w, int h);
+/**
+ * @brief Costruisce la schermata SETLIST.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildSetlist(int x, int y, int w, int h);
+/**
+ * @brief Restituisce un profilo con lo stato attuale.
+ * @return Un profilo con lo stato attuale.
+ */
+SongProfile captureProfile() const;
+/**
+ * @brief Restituisce una scena con lo stato attuale.
+ * @param name Nome da usare.
+ * @return Una scena con lo stato attuale.
+ */
+SceneData captureScene(const std::string& name) const;
+/**
+ * @brief Applica un profilo.
+ * @param p Profilo del brano.
+ */
+void applyProfile(const SongProfile& p);
+/**
+ * @brief Applica una scena del profilo aperto.
+ * @param index Indice della scena.
+ */
+void applyScene(size_t index);
+/**
+ * @brief Applica uno stato salvato del mixer.
+ * @param mixerJson Stato del mixer in formato JSON.
+ * @param keepStage true per conservare etichette e mappa del palco.
+ */
+void applyMixerState(const std::string& mixerJson, bool keepStage = false);
+/**
+ * @brief Costruisce la schermata STAGE.
+ *
+ * Schermata STAGE: etichette, libreria di sorgenti e mappa del palco.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildStage(int x, int y, int w, int h);
+/**
+ * @brief Aggiorna l'elenco delle sorgenti del palco.
+ */
+void refreshStageList();
+/**
+ * @brief Aggiorna i livelli e la mappa del palco.
+ */
+void updateStage();
+/**
+ * @brief Modifica etichetta e icona di una striscia.
+ * @param g Indice globale della striscia.
+ */
+void editChannelLabel(size_t g);
+/**
+ * @brief Posiziona una striscia sulla mappa del palco.
+ * @param g Indice globale della striscia.
+ */
+void placeOnStage(size_t g);
+/**
+ * @brief Mostra il mini mixer di una striscia.
+ * @param g Indice globale della striscia.
+ * @param screenX Coordinata orizzontale sullo schermo.
+ * @param screenY Coordinata verticale sullo schermo.
+ */
+void showStagePopup(size_t g, int screenX, int screenY);
+/**
+ * @brief Aggiorna il mini mixer.
+ */
+void refreshStagePopup();
+/**
+ * @brief Allinea i controlli di una striscia al modello.
+ * @param g Indice globale della striscia.
+ */
+void syncStripUi(size_t g);  // controlli MIXER e mini mixer dopo una modifica del modello
+/**
+ * @brief Restituisce la striscia scelta nell'elenco del palco.
+ * @return La striscia scelta nell'elenco del palco.
+ */
+size_t stageSelected() const;
+/**
+ * @brief Indica se nell'elenco del palco è scelta una striscia.
+ * @param self Finestra principale.
+ * @return true se nell'elenco del palco è scelta una striscia, altrimenti false.
+ */
+static bool stageSelectedValid(const MainWindow* self);
+/**
+ * @brief Aggiorna i controlli dalla configurazione.
+ */
+void applySettingsFromConfig();
+/**
+ * @brief Apre un profilo.
+ * @param name Nome da usare.
+ * @return true se l'apertura riesce, altrimenti false.
+ */
+bool openProfile(const std::string& name);
+/**
+ * @brief Salva il profilo aperto.
+ * @param quiet true per non mostrare finestre di avviso.
+ * @return true se il salvataggio riesce, altrimenti false.
+ */
+bool saveProfile(bool quiet);
+/**
+ * @brief Chiede se salvare prima di lasciare il profilo.
+ * @return true se si può continuare, altrimenti false.
+ */
+bool confirmLeaveProfile();
+/**
+ * @brief Memorizza lo stato attuale del profilo come salvato.
+ */
+void markProfileSaved();
+/**
+ * @brief Collega i pannelli ai lettori dello slot attivo.
+ */
+void followActiveSlot();
+/**
+ * @brief Avvia il calcolo della forma d'onda di un lettore.
+ * @param k Lettore: 0 base stereo, 1 multitraccia.
+ */
+void startWaveform(unsigned k);
+/**
+ * @brief Precarica il brano successivo nello slot non attivo.
+ */
+void preloadNext();
+/**
+ * @brief Aggiorna salvataggio automatico, precarico e modifiche.
+ */
+void updateLive();
+/**
+ * @brief Aggiorna l'elenco dei profili.
+ */
+void refreshProfileList();
+/**
+ * @brief Aggiorna le informazioni del profilo.
+ */
+void refreshProfileInfo();
+/**
+ * @brief Aggiorna l'elenco e i pulsanti delle scene.
+ */
+void refreshScenes();
+/**
+ * @brief Aggiorna i brani della scaletta.
+ */
+void refreshSetlist();
+/**
+ * @brief Aggiorna l'elenco delle scalette salvate.
+ */
+void refreshSetlistFiles();
+/**
+ * @brief Memorizza nella configurazione la scaletta in uso.
+ */
+void rememberSetlist();
+/**
+ * @brief Passa a un brano della scaletta.
+ * @param index Indice del brano nella scaletta.
+ */
+void gotoSong(int index);
+/**
+ * @brief Restituisce la durata della transizione in secondi.
+ * @return La durata della transizione in secondi.
+ */
+float transitionSec() const;
+/**
+ * @brief Restituisce il nome del profilo scelto nell'elenco.
+ * @return Il nome del profilo scelto nell'elenco.
+ */
+std::string selectedProfile() const;
+/**
+ * @brief Costruisce la schermata LIVE.
+ *
+ * Fase 10: schermata LIVE e scorciatoie da tastiera.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildLive(int x, int y, int w, int h);
+/**
+ * @brief Aggiorna la schermata LIVE.
+ */
+void updateLiveScreen();
+/**
+ * @brief Esegue un'azione della schermata LIVE.
+ * @param action Valore di LiveAction.
+ */
+void liveAction(int action);
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
+/**
+ * @brief Restituisce i testi mostrati nella schermata LIVE.
+ * @return I testi mostrati nella schermata LIVE.
+ */
+std::array<std::string, 7> liveTexts() const;
+/**
+ * @brief Costruisce la schermata REMOTE.
+ *
+ * Controllo remoto da telefono (schermata REMOTE).
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildRemote(int x, int y, int w, int h);
+/**
+ * @brief Avvia il controllo remoto.
+ */
+void startRemote();
+/**
+ * @brief Ferma il controllo remoto.
+ */
+void stopRemote();
+/**
+ * @brief Legge i controlli di REMOTE nella configurazione.
+ */
+void readRemoteControls();
+/**
+ * @brief Aggiorna l'elenco degli indirizzi.
+ */
+void refreshRemoteAddresses();
+/**
+ * @brief Esegue i comandi remoti e pubblica lo stato.
+ */
+void updateRemote();
+/**
+ * @brief Applica un comando ricevuto dal telefono.
+ * @param c Comando da applicare.
+ */
+void applyRemoteCommand(const RemoteCommand& c);
+/**
+ * @brief Serializza lo stato per il telefono.
+ * @return Testo JSON dello stato.
+ */
+std::string remoteStateJson() const;
+/**
+ * @brief Costruisce la schermata SCHERMO 2.
+ *
+ * Secondo monitor (schermata SCHERMO 2).
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @return Gruppo creato.
+ */
+Fl_Group* buildSecondScreen(int x, int y, int w, int h);
+/**
+ * @brief Applica e salva i controlli del secondo schermo.
+ */
+void readSecondScreenControls();  // controlli -> m_cfg.secondScreen (salvato) -> finestra
+/**
+ * @brief Aggiorna l'elenco degli schermi e lo stato della GPU.
+ */
+void refreshSecondScreenPanel();  // elenco schermi, stato della GPU
+/**
+ * @brief Apre, riapre o chiude la finestra del secondo schermo.
+ */
+void applySecondScreen();         // apre, riapre o chiude la finestra
+/**
+ * @brief Aggiorna meter, spettro e stato del secondo schermo.
+ */
+void updateSecondScreen();        // timer: meter, spettro, stato
+/**
+ * @brief Restituisce lo schermo su cui aprire la finestra, -1 se non c'è.
+ * @return Lo schermo su cui aprire la finestra, -1 se non c'è.
+ */
+int secondScreenTarget();         // schermo su cui aprirla (-1 = nessun secondo schermo)
+/**
+ * @brief Costruisce il pannello degli aggiornamenti.
+ *
+ * Aggiornamenti da GitHub (in SETTINGS).
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+void buildUpdatePanel(int x, int y, int w, int h);
+/**
+ * @brief Apre un indirizzo nel browser.
+ * @param url Indirizzo web.
+ */
+void openWebPage(const std::string& url);
+/**
+ * @brief Avvia la verifica degli aggiornamenti.
+ * @param quiet true per non mostrare finestre di avviso.
+ */
+void startUpdateCheck(bool quiet);
+/**
+ * @brief Avvia download e ricompilazione del programma.
+ * @param automatic true se l'aggiornamento è partito da solo.
+ */
+void startInstall(bool automatic);  // git pull + ricompilazione (+ reinstallazione)
+/**
+ * @brief Propone il riavvio dopo un aggiornamento.
+ */
+void offerRestart();
+/**
+ * @brief Chiude il programma per riavviarlo.
+ */
+void closeForRestart();
+/**
+ * @brief Controlla l'avanzamento di verifica e aggiornamento.
+ */
+void updateUpdates();
+/**
+ * @brief Aggiorna il pannello degli aggiornamenti.
+ */
+void refreshUpdatePanel();
+/**
+ * @brief Aggiorna l'avviso sullo stato del dispositivo audio.
+ *
+ * Avviso a comparsa quando il dispositivo audio si spegne o si scollega.
+ */
+void updateDevicePopup();
+/**
+ * @brief Mostra l'avviso sullo stato del dispositivo.
+ * @param title Titolo della finestra.
+ * @param text Testo da mostrare.
+ * @param color Colore da usare.
+ */
+void showDevicePopup(const std::string& title, const std::string& text, Fl_Color color);
+/**
+ * @brief Chiude il programma dopo le conferme e i salvataggi necessari.
+ *
+ * Chiusura come un'app normale: conferma, salvataggio di registrazione e profilo.
+ */
+void requestClose();
+/**
+ * @brief Restituisce il repository da usare per gli aggiornamenti.
+ *
+ * Repository per gli aggiornamenti: configurato o quello da cui è stato compilato.
+ * @return Il repository da usare per gli aggiornamenti.
+ */
+std::string updRepo() const;
+/**
+ * @brief Ripara all'avvio le registrazioni interrotte.
+ *
+ * All'avvio: ripara le sessioni rimaste aperte da un crash e lo segnala.
+ */
+void recoverInterruptedSessions();
+/**
+ * @brief Callback FLTK del timer dell'interfaccia.
+ * @param self Finestra principale.
+ */
+static void timerCb(void* self);
+/**
+ * @brief Accende gli analizzatori richiesti dalle schermate e dall'anti-Larsen.
+ */
+void syncAnalyzerSources();
+
+public:
+/**
+ * @brief Costruisce la finestra principale.
+ *
+ * width/height > 0: dimensione con cui costruire le schermate (quella reale della finestra). Le
+ * schermate costruite più grandi e poi rimpicciolite avevano testi sovrapposti e grafici
+ * schiacciati.
+ * @param cfg Configurazione dell'applicazione.
+ * @param paths Percorsi dell'applicazione.
+ * @param engine Motore audio.
+ * @param width Larghezza in pixel, 0 per quella della configurazione.
+ * @param height Altezza in pixel, 0 per quella della configurazione.
+ */
+MainWindow(AppConfig& cfg, const AppPaths& paths, AudioEngine& engine, int width = 0, int height = 0);
+/**
+ * @brief Libera le risorse dell'oggetto.
+ */
+~MainWindow() override;
+
+/**
+ * @brief Mostra una schermata.
+ * @param s Schermata.
+ */
+void showScreen(Screen s);
+/**
+ * @brief Mostra un messaggio nella barra di stato.
+ * @param text Testo da mostrare.
+ */
+void setStatus(const std::string& text);
+/**
+ * @brief Avvia il motore con le impostazioni correnti e aggiorna la schermata.
+ */
+void startEngine();
+/**
+ * @brief Indica se il programma va riavviato dopo la chiusura.
+ *
+ * Dopo un aggiornamento compilato: main() riavvia il programma alla chiusura.
+ * @return true se il programma va riavviato dopo la chiusura, altrimenti false.
+ */
+bool restartRequested() const
+{
+    return m_restartRequested;
+}
+/**
+ * @brief Indica se l'utente ha già scelto se salvare le impostazioni.
+ * @return true se l'utente ha già scelto se salvare le impostazioni, altrimenti false.
+ */
+bool settingsDecided() const
+{
+    return m_settingsDecided;
+}
+/**
+ * @brief Ridimensiona la finestra e programma la ricostruzione delle schermate.
+ *
+ * Ridimensionamento: a fine trascinamento le schermate vengono ricostruite alla nuova misura (come
+ * all'avvio), conservando valori e stato.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+void resize(int x, int y, int w, int h) override;
 };
 
-} // namespace zl8::gui
+}  // namespace zl8::gui

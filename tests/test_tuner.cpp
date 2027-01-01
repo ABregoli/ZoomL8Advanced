@@ -15,31 +15,55 @@ extern int g_failures;
 extern int g_checks;
 
 #define CHECK(cond)                                                                 \
-    do {                                                                            \
+    do{                                                                            \
         ++g_checks;                                                                 \
-        if (!(cond)) {                                                              \
+        if(!(cond)){                                                               \
             ++g_failures;                                                           \
             std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << "  " #cond "\n"; \
         }                                                                           \
-    } while (0)
+    } while(0)
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 
-double centsOff(double hz, double ref) { return 1200.0 * std::log2(hz / ref); }
+/**
+ * @brief Restituisce lo scarto fra due frequenze, in cent.
+ * @param hz Frequenza in Hz.
+ * @param ref Frequenza di riferimento in Hz.
+ * @return Lo scarto fra due frequenze, in cent.
+ */
+double centsOff(double hz, double ref)
+{
+    return 1200.0 * std::log2(hz / ref);
+}
 
-// Somma di armonici con le ampiezze date (amps[0] = fondamentale).
-std::vector<float> tone(double hz, unsigned sr, size_t n, const std::vector<double>& amps, double level = 0.3) {
+/**
+ * @brief Somma di armonici con le ampiezze date (amps[0] = fondamentale).
+ * @param hz Frequenza in Hz.
+ * @param sr Frequenza di campionamento in Hz.
+ * @param n Numero di campioni.
+ * @param amps Ampiezze degli armonici, a partire dalla fondamentale.
+ * @param level Livello del segnale.
+ * @return Campioni generati.
+ */
+std::vector<float> tone(double hz, unsigned sr, size_t n, const std::vector<double>& amps, double level = 0.3)
+{
     std::vector<float> x(n);
-    for (size_t i = 0; i < n; ++i) {
+    for(size_t i = 0; i < n; ++i){
         double v = 0;
-        for (size_t k = 0; k < amps.size(); ++k) v += amps[k] * std::sin(2 * kPi * hz * (k + 1) * i / sr + 0.7 * k);
+        for(size_t k = 0; k < amps.size(); ++k){
+            v += amps[k] * std::sin(2 * kPi * hz * (k + 1) * i / sr + 0.7 * k);
+        }
         x[i] = static_cast<float>(level * v);
     }
     return x;
 }
 
-void testNoteNames() {
+/**
+ * @brief Verifica i nomi delle note.
+ */
+void testNoteNames()
+{
     using zl8::TunerNotation;
     CHECK(zl8::tunerNoteName(69, TunerNotation::Italian) == "La4");
     CHECK(zl8::tunerNoteName(69, TunerNotation::English) == "A4");
@@ -55,7 +79,11 @@ void testNoteNames() {
     CHECK(zl8::tunerTransposes()[0].semitones == 0);
 }
 
-void testReading() {
+/**
+ * @brief Verifica le letture dell'accordatore.
+ */
+void testReading()
+{
     zl8::TunerSettings s;
     auto r = zl8::tunerRead(440.0, s);
     CHECK(r.midi == 69 && r.written == 69 && r.string == -1);
@@ -96,18 +124,24 @@ void testReading() {
     CHECK(zl8::tunerRead(0.0, s).cents == 0.0f);
 }
 
-void testDetector() {
-    for (unsigned sr : {44100u, 48000u, 96000u}) {
+/**
+ * @brief Verifica il rilevatore di altezza.
+ */
+void testDetector()
+{
+    for(unsigned sr : {44100u, 48000u, 96000u}){
         zl8::PitchDetector d;
         d.prepare(sr, static_cast<unsigned>(sr * 0.085));
         CHECK(d.frameSize() >= sr * 0.085);
         float clarity = 0;
-        for (double hz : {30.87, 41.2, 82.41, 110.0, 196.0, 293.66, 440.0, 659.26, 1318.5, 2637.0, 3951.0}) {
+        for(double hz : {30.87, 41.2, 82.41, 110.0, 196.0, 293.66, 440.0, 659.26, 1318.5, 2637.0, 3951.0}){
             auto x = tone(hz, sr, d.frameSize(), {1.0});
             const double got = d.detect(x.data(), clarity);
             const bool ok = got > 0 && std::fabs(centsOff(got, hz)) < 1.0 && clarity > 0.95f;
             CHECK(ok);
-            if (!ok) std::cerr << "  seno " << hz << " Hz a " << sr << ": " << got << " Hz, chiarezza " << clarity << "\n";
+            if(!ok){
+                std::cerr << "  seno " << hz << " Hz a " << sr << ": " << got << " Hz, chiarezza " << clarity << "\n";
+            }
         }
     }
     zl8::PitchDetector d;
@@ -115,9 +149,11 @@ void testDetector() {
     CHECK(d.frameSize() == 4096);
     float clarity = 0;
     // Dente di sega (violino con l'arco): l'ottava giusta.
-    for (double hz : {196.0, 440.0, 55.0}) {
+    for(double hz : {196.0, 440.0, 55.0}){
         std::vector<double> amps;
-        for (int k = 1; k <= 20; ++k) amps.push_back(1.0 / k);
+        for(int k = 1; k <= 20; ++k){
+            amps.push_back(1.0 / k);
+        }
         auto x = tone(hz, 48000, d.frameSize(), amps, 0.2);
         const double got = d.detect(x.data(), clarity);
         CHECK(std::fabs(centsOff(got, hz)) < 2.0);
@@ -139,7 +175,9 @@ void testDetector() {
         std::mt19937 rng(7);
         std::normal_distribution<float> nd(0.0f, 0.2f);
         std::vector<float> x(d.frameSize());
-        for (auto& v : x) v = nd(rng);
+        for(auto& v : x){
+            v = nd(rng);
+        }
         const double got = d.detect(x.data(), clarity);
         CHECK(got == 0 || clarity < 0.8f);
         std::fill(x.begin(), x.end(), 0.0f);
@@ -154,14 +192,25 @@ void testDetector() {
     CHECK(empty.detect(nullptr, clarity) == 0);
 }
 
-void feed(zl8::Tuner& t, const std::vector<float>& x, unsigned block = 256) {
-    for (size_t i = 0; i + block <= x.size(); i += block) {
+/**
+ * @brief Invia audio all'accordatore ed esegue l'analisi.
+ * @param t Accordatore da provare.
+ * @param x Segnale audio.
+ * @param block Campioni per blocco.
+ */
+void feed(zl8::Tuner& t, const std::vector<float>& x, unsigned block = 256)
+{
+    for(size_t i = 0; i + block <= x.size(); i += block){
         t.push(x.data() + i, block);
         t.processNow();
     }
 }
 
-void testTunerStream() {
+/**
+ * @brief Verifica l'accordatore su un segnale continuo.
+ */
+void testTunerStream()
+{
     zl8::Tuner t;
     t.prepare(48000);
     zl8::TunerSettings s;
@@ -209,7 +258,11 @@ void testTunerStream() {
     CHECK(!t.state().active);
 }
 
-void testTunerJson() {
+/**
+ * @brief Verifica il salvataggio delle impostazioni dell'accordatore.
+ */
+void testTunerJson()
+{
     zl8::TunerSettings s;
     s.input = 5;
     s.referenceHz = 442;
@@ -230,7 +283,11 @@ void testTunerJson() {
     CHECK(r.referenceHz == 466.0f && r.instrument == 1 && r.string == 3);
 }
 
-void testEngineTuner() {
+/**
+ * @brief Verifica l'accordatore nel motore.
+ */
+void testEngineTuner()
+{
     zl8::AudioEngine eng;
     const unsigned nIn = 4, nOut = 2, frames = 256;
     eng.prepare(48000, frames, nIn, nOut);
@@ -241,9 +298,10 @@ void testEngineTuner() {
     t.setEnabled(true);
     std::vector<float> in(static_cast<size_t>(nIn) * frames, 0.0f), out(static_cast<size_t>(nOut) * frames);
     unsigned steps = 0;
-    for (int b = 0; b < 100; ++b) {
-        for (unsigned i = 0; i < frames; ++i)
+    for(int b = 0; b < 100; ++b){
+        for(unsigned i = 0; i < frames; ++i){
             in[3 * frames + i] = 0.3f * static_cast<float>(std::sin(2 * kPi * 329.63 * (b * frames + i) / 48000.0));
+        }
         eng.process(in.data(), out.data(), frames, false, false);
         steps += t.processNow();
     }
@@ -252,14 +310,20 @@ void testEngineTuner() {
     // Ingresso inesistente: nessun campione.
     s.input = 30;
     t.setSettings(s);
-    for (int b = 0; b < 10; ++b) eng.process(in.data(), out.data(), frames, false, false);
+    for(int b = 0; b < 10; ++b){
+        eng.process(in.data(), out.data(), frames, false, false);
+    }
     CHECK(t.processNow() == 0);
     t.setEnabled(false);
 }
 
-} // namespace
+}  // namespace
 
-void testTuner() {
+/**
+ * @brief Esegue tutti i test dell'accordatore.
+ */
+void testTuner()
+{
     testNoteNames();
     testReading();
     testDetector();
