@@ -1,0 +1,2 @@
+# cmd.exe richiede il fine riga CRLF negli script batch.
+*.bat text eol=crlf
