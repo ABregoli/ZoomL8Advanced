@@ -182,6 +182,28 @@ std::string menuText(const std::string& s)
 }
 
 /**
+ * @brief Calcola i BPM dai colpi sul pulsante TAP, arrotondati a mezzo BPM.
+ * @param taps Istanti dei colpi precedenti in secondi, aggiornati.
+ * @return BPM entro 30..300, 0 al primo colpo.
+ */
+double tapTempo(std::vector<double>& taps)
+{
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if(!taps.empty() && now - taps.back() > 2.0){
+        taps.clear();  // pausa lunga: si ricomincia
+    }
+    taps.push_back(now);
+    if(taps.size() > 8){
+        taps.erase(taps.begin());
+    }
+    const double span = taps.back() - taps.front();
+    if(taps.size() < 2 || span <= 0.0){
+        return 0.0;
+    }
+    return std::clamp(std::round(60.0 * static_cast<double>(taps.size() - 1) / span * 2) / 2, 30.0, 300.0);
+}
+
+/**
  * @brief Riempie un menu e seleziona una voce.
  * @param c Menu da riempire.
  * @param items Voci del menu.
@@ -3860,6 +3882,11 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h)
             self->setStatus("In sovraincisione non c'è la pausa: premi STOP e riparti dal punto che vuoi");
             return;
         }
+        if(self->m_metroRec){
+            static_cast<LitButton*>(wd)->value(0);
+            self->setStatus("Con il metronomo non c'è la pausa: la registrazione andrebbe fuori tempo");
+            return;
+        }
         self->m_engine.recorder().setPaused(static_cast<LitButton*>(wd)->value() != 0);
     },
                          this);
@@ -3929,7 +3956,7 @@ Fl_Group* MainWindow::buildRecording(int x, int y, int w, int h)
     }
 
     const int mx = lx + 640, mw = std::max(200, w - (mx - x) - 30);
-    const int meterH = std::clamp(h / 4, 110, 260);
+    const int meterH = h < 560 ? 76 : std::clamp(h / 4, 110, 260);  // finestra bassa: più posto alle tracce
     sectionTitle(mx, y + 12, mw, "LIVELLI (INGRESSI E MIX MASTER)");
     m_recMeters = new LevelMeterBank(mx, y + 42, mw, meterH);
     buildReview(mx, y + 48 + meterH, mw, h - 54 - meterH);
@@ -4040,7 +4067,17 @@ void MainWindow::startRecording()
 
     const auto st = m_engine.status();
     const auto fmt = m_cfg.recording.format;
-    if(!m_engine.recorder().start(dir / "Audio", sources, st.sampleRate, fmt, err)){
+    // Metronomo solo se si registra da questa schermata: REC da LIVE o dal telefono parte subito.
+    const bool metro = m_metroOn && m_pages->value() == m_screens[static_cast<size_t>(Screen::Recording)];
+    RecordOptions opt;
+    if(metro){
+        // Il file comincia quando chi suona sente il primo battito: le sovraincisioni restano a tempo.
+        opt.followTransport = true;
+        opt.skipFrames = static_cast<uint64_t>(std::llround(roundTripMs() * st.sampleRate / 1000.0));
+        m_metroFirst = 0.0;
+        applyMetronome();
+    }
+    if(!m_engine.recorder().start(dir / "Audio", sources, st.sampleRate, fmt, err, opt)){
         setStatus("Registrazione non avviata: " + err);
         return;
     }
@@ -4055,6 +4092,11 @@ void MainWindow::startRecording()
     m_recInfo.takes.assign(sources.size(), TrackTake{});
     chooseListenedTracks(m_recInfo);
     m_recInfo.device = st.api + " | " + st.inputDevice;
+    m_metroRec = metro;
+    if(metro){
+        m_recInfo.metroBpm = m_cfg.review.metronome.bpm;
+        m_recInfo.metroBeats = m_cfg.review.metronome.beatsPerBar;
+    }
     for(const auto& f : m_engine.recorder().files()){
         m_recInfo.files.push_back((std::filesystem::path("Audio") / f.filename()).generic_string());
     }
@@ -4065,6 +4107,9 @@ void MainWindow::startRecording()
     m_recPause->value(0);
     m_rvLine->setMessage("Registrazione in corso. Dopo lo STOP qui compaiono le tracce da riascoltare.");
     refreshRecordingControls();
+    if(metro){
+        m_engine.startTransport(0, countInFrames(st.sampleRate), false);
+    }
     setStatus("Registrazione in corso: " + std::to_string(sources.size()) + " tracce in " + dir.string() +
               (warn.empty() ? "" : "  | Attenzione:" + warn));
 }
@@ -4077,13 +4122,21 @@ void MainWindow::stopRecording(const char* reason)
     const auto st = m_engine.recorder().stop();
     const bool overdub = m_overdubbing;
     m_engine.takes().pause();
+    m_engine.stopTransport();
+    const bool metro = m_metroRec;
+    m_metroRec = false;
     m_recording = false;
     completeRecordingInfo(st);
     m_rvLine->setRecordFrom(-1.0);
     std::string err;
-    const bool infoOk = writeSessionInfo(m_recSessionDir, m_recInfo, err);
     m_recBtn->value(0);
     m_recPause->value(0);
+    if(metro && st.frames == 0 && st.state != Recorder::State::Error && discardPendingSession(m_recSessionDir, err)){
+        refreshRecordingControls();
+        setStatus("Registrazione annullata durante il conteggio");
+        return;  // nessun file vuoto da salvare
+    }
+    const bool infoOk = writeSessionInfo(m_recSessionDir, m_recInfo, err);
     const double rate = std::max(1u, st.sampleRate);
     std::string msg;
     if(st.state == Recorder::State::Error){
@@ -4281,10 +4334,10 @@ void MainWindow::buildReview(int x, int y, int w, int h)
     m_rvInfo->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
 
     // Dal basso: cartella, sovraincisione, uscita, trasporto; il resto è la linea del tempo.
-    const int ySave = y + h - 32, yOver = ySave - 46, yOut = yOver - 32, yPlay = yOut - 56;
+    const int ySave = y + h - 32, yOver = ySave - 46, yMetro = yOver - 34, yOut = yMetro - 32, yPlay = yOut - 56;
     m_rvLine = new TakeTimeline(x, y + 46, w, std::max(60, yPlay - 6 - (y + 46)));
     m_rvLine->tooltip("Clic o trascinamento sul tempo: sposta la testina. Ctrl+rotella: zoom. Maiusc+rotella: scorre il tempo. "
-                      "Rotella: scorre le tracce. A sinistra: ascolto e volume (doppio clic = 0 dB).");
+                      "Rotella: scorre le tracce. A sinistra: ascolto e volume (doppio clic = 0 dB); X = elimina quella sovraincisione.");
     m_rvLine->m_onSeek = [this](double sec) {
         if(!m_recording){
             m_engine.takes().seek(sec);
@@ -4306,6 +4359,7 @@ void MainWindow::buildReview(int x, int y, int w, int h)
             }
         }
     };
+    m_rvLine->m_onRemove = [this](size_t lane) { removeTakeLane(lane); };
 
     // Trasporto.
     const int bs = narrow ? 30 : 44, pw = narrow ? 84 : 120;
@@ -4376,6 +4430,9 @@ void MainWindow::buildReview(int x, int y, int w, int h)
     m_rvLatency->value(m_cfg.review.latencyMs);
     m_rvLatency->tooltip("Ritardo fra ciò che si sente e ciò che viene registrato, tolto dalla sovraincisione.\n"
                          "-1 = automatico: la misura fatta in SETTINGS, altrimenti il valore dichiarato dal driver.");
+    for(auto* v : {m_rvLevel, m_rvLatency}){
+        v->when(FL_WHEN_RELEASE | FL_WHEN_ENTER_KEY);  // valori limitati solo a numero completo
+    }
     for(Fl_Widget* wd : std::initializer_list<Fl_Widget*>{m_rvOut, m_rvLevel, m_rvLatency}){
         wd->align(FL_ALIGN_TOP_LEFT);
         wd->labelsize(12);
@@ -4396,6 +4453,55 @@ void MainWindow::buildReview(int x, int y, int w, int h)
         },
                      this);
     }
+
+    // Metronomo: il resto delle impostazioni sta nel menu, la riga è stretta.
+    const int mbw = narrow ? 88 : 120, mtw = narrow ? 40 : 56;
+    m_rvMetro = new LitButton(x, yMetro, mbw, 28, "METRONOMO", fl_rgb_color(90, 200, 120));
+    m_rvMetro->value(m_metroOn);
+    m_rvMetro->tooltip("Batte con PLAY e con REC, sulle uscite di \"Ascolto su\". Non entra nelle tracce registrate.");
+    if(narrow){
+        m_rvMetro->labelsize(11);
+    }
+    m_rvMetro->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        self->m_metroOn = self->m_rvMetro->value() != 0;
+        self->applyMetronome();
+    },
+                        this);
+    m_rvBpm = new Fl_Value_Input(x + mbw + 4, yMetro, 54, 28, "BPM");
+    m_rvBpm->align(FL_ALIGN_RIGHT);
+    m_rvBpm->labelsize(12);
+    m_rvBpm->range(30, 300);
+    m_rvBpm->step(0.5);
+    m_rvBpm->value(m_cfg.review.metronome.bpm);
+    m_rvBpm->when(FL_WHEN_RELEASE | FL_WHEN_ENTER_KEY);  // a ogni tasto il limite minimo cancellerebbe ciò che si scrive
+    m_rvBpm->tooltip("Tempo del metronomo, 30..300 battiti al minuto (Invio per confermare)");
+    m_rvBpm->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if(self->m_rvBpm->value() > 0.0){  // campo vuoto: resta il tempo di prima
+            self->m_cfg.review.metronome.bpm = static_cast<float>(std::clamp(self->m_rvBpm->value(), 30.0, 300.0));
+        }
+        self->changeMetronome();
+    },
+                      this);
+    const int mtx = x + mbw + 4 + 54 + 36;
+    m_rvTap = new Fl_Button(mtx, yMetro, mtw, 28, "TAP");
+    m_rvTap->labelsize(12);
+    m_rvTap->tooltip("Batti a tempo (almeno 2 volte) per impostare i BPM");
+    m_rvTap->callback([](Fl_Widget*, void* d) {
+        auto* self = static_cast<MainWindow*>(d);
+        if(const double bpm = tapTempo(self->m_metroTaps); bpm > 0.0){
+            self->m_cfg.review.metronome.bpm = static_cast<float>(bpm);
+            self->changeMetronome();
+        }
+    },
+                      this);
+    m_rvMetroMenu = new Fl_Button(mtx + mtw + 4, yMetro, std::max(60, x + w - (mtx + mtw + 4)), 28);
+    m_rvMetroMenu->labelsize(12);
+    m_rvMetroMenu->align(FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
+    m_rvMetroMenu->tooltip("Metrica, conteggio prima di REC, volume, accento e primo battito");
+    m_rvMetroMenu->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->showMetronomeMenu(); }, this);
+    applyMetronome();
 
     // Sovraincisione.
     const int ow = narrow ? 96 : 130;
@@ -4514,6 +4620,31 @@ void MainWindow::buildReview(int x, int y, int w, int h)
     refreshTakeOutputs();
 }
 
+void MainWindow::removeTakeLane(size_t lane)
+{
+    if(m_recording || lane >= m_takeInfo.files.size() || m_takeInfo.takes[lane].take == 0){
+        return;
+    }
+    const auto dir = m_takeDir;
+    const std::string file = m_takeInfo.files[lane];
+    fl_message_title("Elimina la traccia");
+    if(fl_choice("Eliminare solo la traccia \"%s\"?\n\nIl suo file non si può recuperare; le altre tracce restano.", "Annulla",
+                 "Elimina", nullptr, m_takeInfo.sources[lane].name.c_str()) != 1){
+        return;
+    }
+    // Durante la domanda il programma continua: deve essere ancora la stessa traccia.
+    if(m_recording || m_takeDir != dir || lane >= m_takeInfo.files.size() || m_takeInfo.files[lane] != file){
+        return;
+    }
+    const double at = m_engine.takes().position();
+    stopTakeWaves();
+    m_engine.takes().unload();  // su Windows un file aperto non si elimina
+    std::string err;
+    const bool ok = removeTakeTrack(dir, m_takeInfo, lane, err);
+    openTake(dir, m_takePending, at);
+    setStatus(ok ? "Traccia eliminata: le altre non sono cambiate" : "Traccia non eliminata: " + err);
+}
+
 void MainWindow::chooseListenedTracks(SessionInfo& info) const
 {
     const auto* layout = m_meterMixer ? m_meterMixer->layout : nullptr;
@@ -4564,6 +4695,112 @@ void MainWindow::completeRecordingInfo(const Recorder::Status& st)
     m_overdubbing = false;
 }
 
+void MainWindow::applyMetronome()
+{
+    const auto& mt = m_cfg.review.metronome;
+    ClickSettings s;
+    s.enabled = m_metroOn;
+    s.bpm = mt.bpm;
+    s.beatsPerBar = mt.beatsPerBar;
+    s.accent = mt.accent;
+    s.levelDb = mt.levelDb;
+    s.followPlayer = true;
+    s.offsetSec = static_cast<float>(m_metroFirst);
+    m_engine.metronome().setSettings(s);
+    m_rvBpm->value(mt.bpm);
+    const std::string text = std::to_string(mt.beatsPerBar) + "/4  " +
+                             (mt.countInBars ? "conta " + std::to_string(mt.countInBars) : std::string("senza conta"));
+    m_rvMetroMenu->copy_label(text.c_str());
+}
+
+void MainWindow::changeMetronome()
+{
+    applyMetronome();
+    std::string err;
+    if(!saveConfig(m_paths.userConfig, m_cfg, err)){
+        setStatus("Impostazioni non salvate: " + err);
+    }
+    if(m_recording || m_takeDir.empty() || m_takeInfo.files.empty()){
+        return;
+    }
+    m_takeInfo.metroBpm = m_cfg.review.metronome.bpm;
+    m_takeInfo.metroBeats = m_cfg.review.metronome.beatsPerBar;
+    m_takeInfo.metroFirstSec = m_metroFirst;
+    if(!writeSessionInfo(m_takeDir, m_takeInfo, err)){
+        setStatus("Tempo non salvato nella registrazione: " + err);
+    }
+}
+
+void MainWindow::showMetronomeMenu()
+{
+    enum : long { kAccent = 1, kFirstHead, kFirstZero, kMeter = 100, kCount = 200, kLevel = 300 };
+    auto& mt = m_cfg.review.metronome;
+    auto* group = Fl_Group::current();
+    Fl_Group::current(nullptr);
+    Fl_Menu_Button menu(0, 0, 10, 10);  // solo per costruire le voci: il menu si apre con popup()
+    Fl_Group::current(group);
+    auto add = [&menu](const std::string& path, long code, int flags) {
+        menu.add(path.c_str(), 0, nullptr, reinterpret_cast<void*>(static_cast<intptr_t>(code)), flags);
+    };
+    auto radio = [](bool on) { return FL_MENU_RADIO | (on ? FL_MENU_VALUE : 0); };
+    for(unsigned k = 1; k <= 12; ++k){
+        add("Metrica/" + menuText(std::to_string(k) + "/4"), kMeter + static_cast<long>(k), radio(k == mt.beatsPerBar));
+    }
+    const char* counts[] = {"Nessuno", "1 battuta", "2 battute"};
+    for(unsigned k = 0; k < 3; ++k){
+        add(std::string("Conteggio prima di REC/") + counts[k], kCount + static_cast<long>(k), radio(k == mt.countInBars));
+    }
+    for(const int db : {0, -3, -6, -9, -12, -18, -24, -30}){
+        add("Volume/" + std::to_string(db) + " dB", kLevel - db, radio(std::lround(mt.levelDb) == db));
+    }
+    add("Accento sul primo battito", kAccent, FL_MENU_TOGGLE | (mt.accent ? FL_MENU_VALUE : 0) | FL_MENU_DIVIDER);
+    const bool open = m_engine.takes().loaded();
+    add("Primo battito alla testina", kFirstHead, open ? 0 : FL_MENU_INACTIVE);
+    add("Primo battito all'inizio della registrazione", kFirstZero, open ? 0 : FL_MENU_INACTIVE);
+    menu.menu_end();  // elenco proprio: il timer può riempire altri menu mentre questo è aperto
+    const Fl_Menu_Item* it = menu.menu()->popup(Fl::event_x(), Fl::event_y());
+    if(!it || m_recording){
+        return;
+    }
+    const auto code = static_cast<long>(reinterpret_cast<intptr_t>(it->user_data()));
+    if(code == kAccent){
+        mt.accent = !mt.accent;
+    }
+    else if(code == kFirstHead){
+        m_metroFirst = m_engine.takes().position();
+    }
+    else if(code == kFirstZero){
+        m_metroFirst = 0.0;
+    }
+    else if(code >= kLevel){
+        mt.levelDb = static_cast<float>(kLevel - code);
+    }
+    else if(code >= kCount){
+        mt.countInBars = static_cast<unsigned>(code - kCount);
+    }
+    else if(code > kMeter){
+        mt.beatsPerBar = static_cast<unsigned>(code - kMeter);
+    }
+    else{
+        return;
+    }
+    changeMetronome();
+}
+
+int64_t MainWindow::countInFrames(unsigned sampleRate) const
+{
+    const auto& mt = m_cfg.review.metronome;
+    return m_metroOn ? std::llround(mt.countInBars * mt.beatsPerBar * 60.0 / mt.bpm * sampleRate) : 0;
+}
+
+double MainWindow::roundTripMs() const
+{
+    const double ms = m_cfg.review.latencyMs >= 0.0f ? m_cfg.review.latencyMs
+                      : m_measuredLatMs >= 0.0       ? m_measuredLatMs
+                                                     : m_engine.status().streamLatencyMs;
+    return std::clamp(ms, 0.0, 1000.0);
+}
+
 void MainWindow::startOverdub()
 {
     if(!m_engine.isActive()){
@@ -4602,12 +4839,10 @@ void MainWindow::startOverdub()
         setStatus("Sovraincisione non avviata: la registrazione ha già troppe tracce");
         return;
     }
-    const double ms = m_cfg.review.latencyMs >= 0.0f ? m_cfg.review.latencyMs
-                      : m_measuredLatMs >= 0.0       ? m_measuredLatMs
-                                                     : st.streamLatencyMs;
+    const double ms = roundTripMs();
     RecordOptions opt;
     opt.followTransport = true;
-    opt.skipFrames = static_cast<uint64_t>(std::llround(std::clamp(ms, 0.0, 1000.0) * st.sampleRate / 1000.0));
+    opt.skipFrames = static_cast<uint64_t>(std::llround(ms * st.sampleRate / 1000.0));
     opt.firstNumber = static_cast<unsigned>(m_takeInfo.sources.size()) + 1;
     tp.pause();
     m_odStart = tp.seekFrame(tp.positionFrames());
@@ -4620,6 +4855,11 @@ void MainWindow::startOverdub()
     m_recInfo = m_takeInfo;
     m_recInfo.stopped.clear();  // fino allo STOP la sessione risulta interrotta: un blocco si recupera all'avvio
     m_recInfo.recovered = false;
+    if(m_metroOn){
+        m_recInfo.metroBpm = m_cfg.review.metronome.bpm;
+        m_recInfo.metroBeats = m_cfg.review.metronome.beatsPerBar;
+        m_recInfo.metroFirstSec = m_metroFirst;
+    }
     TrackTake tk;
     tk.offsetFrames = static_cast<uint64_t>(m_odStart);
     tk.take = take;
@@ -4637,7 +4877,8 @@ void MainWindow::startOverdub()
     m_recPause->value(0);
     m_rvLine->setRecordFrom(static_cast<double>(m_odStart) / st.sampleRate);
     refreshRecordingControls();
-    // Il registratore aspetta: parte sullo stesso campione in cui parte il riascolto.
+    // Il registratore aspetta: parte sullo stesso campione in cui parte il riascolto, dopo l'eventuale conteggio.
+    m_engine.startTransport(m_odStart, countInFrames(st.sampleRate), true);
     tp.play(true);
     char buf[96];
     std::snprintf(buf, sizeof buf, "da %s, ritardo compensato %.1f ms", takeTime(static_cast<double>(m_odStart) / st.sampleRate).c_str(), ms);
@@ -4664,6 +4905,12 @@ bool MainWindow::openTake(const std::filesystem::path& dir, bool pending, double
     m_takeDir = dir;
     m_takePending = pending;
     m_takeInfo = std::move(info);
+    m_metroFirst = m_takeInfo.metroFirstSec;
+    if(m_takeInfo.metroBpm > 0.0f){
+        m_cfg.review.metronome.bpm = m_takeInfo.metroBpm;
+        m_cfg.review.metronome.beatsPerBar = m_takeInfo.metroBeats;
+    }
+    applyMetronome();
     std::vector<TakePlayer::Track> tracks;
     for(size_t i = 0; i < m_takeInfo.files.size(); ++i){
         tracks.push_back({sessionTrackPath(dir, m_takeInfo, i), m_takeInfo.takes[i].offsetFrames});
@@ -4892,6 +5139,10 @@ void MainWindow::refreshTakeControls()
     enable(m_rvOverdub, open);
     enable(m_rvArm, !m_recording);
     enable(m_rvLatency, !m_recording);
+    enable(m_rvMetro, !m_recording || m_overdubbing || m_metroRec);
+    enable(m_rvBpm, !m_recording);
+    enable(m_rvTap, !m_recording);
+    enable(m_rvMetroMenu, !m_recording);
     enable(m_rvSave, open && m_takePending);
     enable(m_rvDiscard, open && m_takePending);
     enable(m_rvUndo, open && overdubs);
@@ -4947,6 +5198,10 @@ void MainWindow::updateTake()
     std::string t = tp.loaded() ? takeTime(pos) : "--:--.-";
     if(tp.loaded() && m_rvTime->w() >= 190){
         t += " / " + takeTime(tp.duration());
+    }
+    if(m_recording && m_engine.countingIn()){
+        const int beat = m_engine.metronome().currentBeat();
+        t = beat >= 0 ? "CONTA " + std::to_string(beat + 1) : "CONTA";
     }
     if(t != m_rvTimeText){
         m_rvTimeText = t;
@@ -5032,18 +5287,8 @@ Fl_Group* MainWindow::buildBacking(int x, int y, int w, int h)
     tap->tooltip("Batti a tempo (almeno 2 volte) per impostare i BPM");
     tap->callback([](Fl_Widget*, void* d) {
         auto* self = static_cast<MainWindow*>(d);
-        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        auto& t = self->m_ckTaps;
-        if(!t.empty() && now - t.back() > 2.0){
-            t.clear();  // pausa lunga: si ricomincia
-        }
-        t.push_back(now);
-        if(t.size() > 8){
-            t.erase(t.begin());
-        }
-        if(t.size() >= 2){
-            const double bpm = 60.0 * static_cast<double>(t.size() - 1) / (t.back() - t.front());
-            self->m_ckBpm->value(std::clamp(std::round(bpm * 2) / 2, 30.0, 300.0));
+        if(const double bpm = tapTempo(self->m_ckTaps); bpm > 0.0){
+            self->m_ckBpm->value(bpm);
             self->applyClickControls();
         }
     },
@@ -5069,6 +5314,9 @@ Fl_Group* MainWindow::buildBacking(int x, int y, int w, int h)
     m_ckOffset->tooltip("Posizione del primo battito nella base, in secondi");
     auto* s = new Fl_Box(cx + 152, y + 194, 30, 30, "s");
     s->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);
+    for(auto* v : {m_ckBpm, m_ckLevel, m_ckOffset}){
+        v->when(FL_WHEN_RELEASE | FL_WHEN_ENTER_KEY);  // valori limitati solo a numero completo
+    }
     for(Fl_Widget* wd : std::initializer_list<Fl_Widget*>{m_ckOn, m_ckFollow, m_ckBpm, m_ckMeter, m_ckAccent, m_ckLevel, m_ckOffset}){
         wd->callback([](Fl_Widget*, void* d) { static_cast<MainWindow*>(d)->applyClickControls(); }, this);
     }
@@ -5160,6 +5408,7 @@ void MainWindow::buildPlayerPanel(unsigned k, int x, int y, int w, int h)
     for(auto* v : {ui.start, ui.end}){
         v->range(0, 36000);
         v->step(0.01);
+        v->when(FL_WHEN_RELEASE | FL_WHEN_ENTER_KEY);  // valori corretti solo a numero completo
         v->value(0);
         v->labelsize(12);
     }
@@ -5403,7 +5652,9 @@ void MainWindow::applyClickControls()
     auto& ck = m_cfg.click;
     ck.enabled = m_ckOn->value() != 0;
     ck.followPlayer = m_ckFollow->value() != 0;
-    ck.bpm = static_cast<float>(std::clamp(m_ckBpm->value(), 30.0, 300.0));
+    if(m_ckBpm->value() > 0.0){  // campo vuoto: resta il tempo di prima
+        ck.bpm = static_cast<float>(std::clamp(m_ckBpm->value(), 30.0, 300.0));
+    }
     ck.beatsPerBar = static_cast<unsigned>(std::max(0, m_ckMeter->value()) + 1);
     ck.accent = m_ckAccent->value() != 0;
     ck.levelDb = static_cast<float>(std::clamp(m_ckLevel->value(), -40.0, 0.0));
@@ -6158,6 +6409,7 @@ Fl_Group* MainWindow::buildProfiles(int x, int y, int w, int h)
     m_pfAutosaveSec = new Fl_Value_Input(bx + 246, by, 60, 30);
     m_pfAutosaveSec->range(15, 600);
     m_pfAutosaveSec->step(5);
+    m_pfAutosaveSec->when(FL_WHEN_RELEASE | FL_WHEN_ENTER_KEY);  // valori limitati solo a numero completo
     m_pfAutosaveSec->value(m_cfg.live.autosaveSec);
     auto* sec = new Fl_Box(bx + 310, by, 30, 30, "s");
     sec->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT);

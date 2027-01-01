@@ -987,6 +987,9 @@ std::string sessionInfoToJson(const SessionInfo& info)
     if(info.recovered){
         j["recovered"] = true;
     }
+    if(info.metroBpm > 0.0f){
+        j["metronome"] = {{"bpm", info.metroBpm}, {"beatsPerBar", info.metroBeats}, {"firstBeatSec", info.metroFirstSec}};
+    }
     return j.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
 }
 
@@ -1044,6 +1047,16 @@ bool readSessionInfo(const fs::path& sessionDir, SessionInfo& info, std::string&
     s.frames = uintField(j, "frames");
     s.droppedFrames = uintField(j, "droppedFrames");
     s.recovered = j.contains("recovered") && j["recovered"] == true;
+    if(const auto mt = j.find("metronome"); mt != j.end() && mt->is_object()){
+        const auto b = mt->find("bpm"), f = mt->find("firstBeatSec");
+        if(b != mt->end() && b->is_number()){
+            s.metroBpm = static_cast<float>(std::clamp(b->get<double>(), 30.0, 300.0));
+        }
+        if(f != mt->end() && f->is_number()){
+            s.metroFirstSec = std::clamp(f->get<double>(), 0.0, 86400.0);
+        }
+        s.metroBeats = static_cast<unsigned>(std::clamp<uint64_t>(uintField(*mt, "beatsPerBar"), 1, 12));
+    }
     const auto ts = j.find("tracks");
     for(size_t i = 0; ts != j.end() && ts->is_array() && i < ts->size(); ++i){
         const auto& t = (*ts)[i];
@@ -1180,6 +1193,50 @@ bool discardPendingSession(const fs::path& pendingDir, std::string& error)
     return true;
 }
 
+namespace {
+/**
+ * @brief Elimina il file di una traccia e la toglie dalla descrizione.
+ * @param sessionDir Cartella della sessione.
+ * @param info Descrizione della sessione, aggiornata.
+ * @param i Indice della traccia.
+ * @param error Messaggio in caso di errore.
+ * @return false se il file non si può eliminare: la traccia resta nell'elenco.
+ */
+bool eraseTrack(const fs::path& sessionDir, SessionInfo& info, size_t i, std::string& error)
+{
+    const fs::path p = sessionTrackPath(sessionDir, info, i);
+    std::error_code ec;
+    fs::remove(p, ec);
+    if(ec){
+        error = "impossibile eliminare " + pathText(p) + ": " + ec.message();
+        return false;
+    }
+    const auto at = static_cast<std::ptrdiff_t>(i);
+    info.takes.erase(info.takes.begin() + at);
+    info.sources.erase(info.sources.begin() + at);
+    info.files.erase(info.files.begin() + at);
+    return true;
+}
+
+/**
+ * @brief Aggiorna la durata e riscrive la descrizione dopo un'eliminazione.
+ * @param sessionDir Cartella della sessione.
+ * @param info Descrizione della sessione, aggiornata.
+ * @param error Messaggio in caso di errore.
+ * @return true se l'operazione riesce, altrimenti false.
+ */
+bool rewriteAfterErase(const fs::path& sessionDir, SessionInfo& info, std::string& error)
+{
+    info.frames = sessionLength(info);
+    std::string e;
+    if(!writeSessionInfo(sessionDir, info, e)){
+        error = e;
+        return false;
+    }
+    return true;
+}
+}  // namespace
+
 bool removeLastTake(const fs::path& sessionDir, SessionInfo& info, std::string& error)
 {
     unsigned last = 0;
@@ -1192,29 +1249,21 @@ bool removeLastTake(const fs::path& sessionDir, SessionInfo& info, std::string& 
     }
     bool ok = true;
     for(size_t i = info.takes.size(); i-- > 0;){
-        if(info.takes[i].take != last){
-            continue;
+        if(info.takes[i].take == last && !eraseTrack(sessionDir, info, i, error)){
+            ok = false;  // resta nell'elenco
         }
-        const fs::path p = sessionTrackPath(sessionDir, info, i);
-        std::error_code ec;
-        fs::remove(p, ec);
-        if(ec){
-            error = "impossibile eliminare " + pathText(p) + ": " + ec.message();
-            ok = false;
-            continue;  // resta nell'elenco
-        }
-        const auto at = static_cast<std::ptrdiff_t>(i);
-        info.takes.erase(info.takes.begin() + at);
-        info.sources.erase(info.sources.begin() + at);
-        info.files.erase(info.files.begin() + at);
     }
-    info.frames = sessionLength(info);
-    std::string e;
-    if(!writeSessionInfo(sessionDir, info, e)){
-        error = e;
+    return rewriteAfterErase(sessionDir, info, error) && ok;
+}
+
+bool removeTakeTrack(const fs::path& sessionDir, SessionInfo& info, size_t track, std::string& error)
+{
+    if(track >= info.takes.size() || info.takes[track].take == 0 || info.takes.size() != info.sources.size() ||
+       info.takes.size() != info.files.size()){
+        error = "la traccia non è una sovraincisione";
         return false;
     }
-    return ok;
+    return eraseTrack(sessionDir, info, track, error) && rewriteAfterErase(sessionDir, info, error);
 }
 
 }  // namespace zl8
@@ -2208,6 +2257,7 @@ struct TakePlayer::Impl
     int64_t debt = 0;  // campioni già passati ma non ancora arrivati dal disco: da scartare
     bool rolling = false;
     bool audible = false;  // ultimo blocco non muto: la pausa sfuma in un blocco
+    int64_t blockPos = 0;  // primo campione dell'ultimo blocco in cui si è avanzati
 
     /**
      * @brief Porta tutti i file alla posizione indicata.
@@ -2233,9 +2283,10 @@ struct TakePlayer::Impl
      * @param outL Canale sinistro, già azzerato.
      * @param outR Canale destro, già azzerato.
      * @param frames Numero di campioni per canale.
+     * @param hold true per restare fermo anche dopo play().
      * @return true se il riascolto è avanzato.
      */
-    bool renderBlock(float* outL, float* outR, unsigned frames) noexcept;
+    bool renderBlock(float* outL, float* outR, unsigned frames, bool hold) noexcept;
     /**
      * @brief Toglie il lettore al callback e ferma il thread di lettura.
      */
@@ -2510,19 +2561,24 @@ uint64_t TakePlayer::underruns() const
     return m_impl->underruns.load();
 }
 
-bool TakePlayer::render(float* outL, float* outR, unsigned frames) noexcept
+int64_t TakePlayer::blockStart() const noexcept
+{
+    return m_impl->blockPos;
+}
+
+bool TakePlayer::render(float* outL, float* outR, unsigned frames, bool hold) noexcept
 {
     auto& m = *m_impl;
     std::memset(outL, 0, sizeof(float) * frames);
     std::memset(outR, 0, sizeof(float) * frames);
     // busy prima del controllo: load() e unload() aspettano che torni false.
     m.busy.store(true, std::memory_order_seq_cst);
-    const bool advanced = m.active.load(std::memory_order_seq_cst) && frames > 0 && m.renderBlock(outL, outR, frames);
+    const bool advanced = m.active.load(std::memory_order_seq_cst) && frames > 0 && m.renderBlock(outL, outR, frames, hold);
     m.busy.store(false, std::memory_order_release);
     return advanced;
 }
 
-bool TakePlayer::Impl::renderBlock(float* outL, float* outR, unsigned frames) noexcept
+bool TakePlayer::Impl::renderBlock(float* outL, float* outR, unsigned frames, bool hold) noexcept
 {
     const uint32_t g = reqGen.load(std::memory_order_acquire);
     if(flushedGen.load(std::memory_order_relaxed) != g){
@@ -2542,7 +2598,7 @@ bool TakePlayer::Impl::renderBlock(float* outL, float* outR, unsigned frames) no
         }
         return false;
     }
-    const bool run = isPlaying.load(std::memory_order_acquire);
+    const bool run = !hold && isPlaying.load(std::memory_order_acquire);
     if(!run && !audible){
         return false;
     }
@@ -2553,6 +2609,7 @@ bool TakePlayer::Impl::renderBlock(float* outL, float* outR, unsigned frames) no
         }
         rolling = true;
     }
+    blockPos = pos;
     const int64_t end = total.load(std::memory_order_relaxed);
     const float lv = run ? level.load(std::memory_order_relaxed) : 0.0f;
     const size_t stride = channels.size();

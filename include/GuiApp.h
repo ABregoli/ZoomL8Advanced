@@ -660,6 +660,15 @@ bool showState(int v);
  * @brief Disegna il contenuto.
  */
 void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ *
+ * Il pulsante non prende il fuoco: alla pressione conferma il campo di testo in modifica, così
+ * per esempio REC usa i BPM appena scritti anche senza Invio.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
 };
 
 /**
@@ -1181,7 +1190,8 @@ int handle(int event) override;
 /**
  * @brief Linea del tempo di una registrazione: una corsia per traccia, righello, testina e zoom.
  *
- * A sinistra di ogni corsia: ON/OFF dell'ascolto, nome e volume (trascinamento, doppio clic = 0 dB).
+ * A sinistra di ogni corsia: ON/OFF dell'ascolto, nome e volume (trascinamento, doppio clic = 0 dB);
+ * nelle sovraincisioni anche una X per eliminare quella sola traccia.
  * Clic o trascinamento sul tempo = sposta la testina. Rotella = scorre le tracce, Ctrl+rotella =
  * zoom, Maiusc+rotella = scorre il tempo. Disegnata dal codice: dipende dal numero di tracce.
  */
@@ -1203,7 +1213,7 @@ public:
     } Lane;
 
 private:
-    enum class Drag { None, Seek, Gain };
+    enum class Drag { None, Seek, Gain, Remove };
     std::vector<Lane> m_lanes;
     double m_duration = 0.0, m_position = 0.0;
     double m_viewStart = 0.0, m_viewLength = 0.0;  // parte visibile; 0 = tutta
@@ -1266,11 +1276,18 @@ void drawLane(size_t i, int top);
  * @brief Imposta il volume della corsia trascinata dalla posizione del mouse.
  */
 void dragGain();
+/**
+ * @brief Indica se il mouse è sulla X che elimina una corsia (solo sovraincisioni, non mentre si registra).
+ * @param lane Indice della traccia.
+ * @return true se il mouse è sulla X, altrimenti false.
+ */
+bool onRemoveMark(size_t lane) const;
 
 public:
     std::function<void(double sec)> m_onSeek;
     std::function<void(size_t lane, bool on)> m_onListen;
     std::function<void(size_t lane, float gainDb, bool done)> m_onGain;  // done = mouse rilasciato
+    std::function<void(size_t lane)> m_onRemove;  // X di una sovraincisione
 
 /**
  * @brief Crea un oggetto TakeTimeline.
@@ -2164,6 +2181,15 @@ private:
     Fl_Choice* m_rvOut = nullptr;
     Fl_Value_Input* m_rvLevel = nullptr;
     Fl_Value_Input* m_rvLatency = nullptr;
+    // Metronomo di RECORDING. All'avvio è sempre spento: non deve partire da solo dal vivo.
+    bool m_metroOn = false;
+    bool m_metroRec = false;     // registrazione nuova in corso partita con il metronomo
+    double m_metroFirst = 0.0;   // primo battito nella linea del tempo, in secondi
+    std::vector<double> m_metroTaps;
+    LitButton* m_rvMetro = nullptr;
+    Fl_Value_Input* m_rvBpm = nullptr;
+    Fl_Button* m_rvTap = nullptr;
+    Fl_Button* m_rvMetroMenu = nullptr;
 
     /**
      * @brief Controlli e stato di un lettore di basi.
@@ -2734,6 +2760,34 @@ void reopenPendingTake();
  * @return false se l'utente annulla la chiusura.
  */
 bool askPendingTake();
+/**
+ * @brief Passa al motore le impostazioni del metronomo e aggiorna i suoi controlli.
+ */
+void applyMetronome();
+/**
+ * @brief Applica una modifica dell'utente al metronomo e la salva, anche nella registrazione aperta.
+ */
+void changeMetronome();
+/**
+ * @brief Apre il menu del metronomo: metrica, conteggio, volume, accento, primo battito.
+ */
+void showMetronomeMenu();
+/**
+ * @brief Restituisce la durata del conteggio prima della registrazione.
+ * @param sampleRate Frequenza di campionamento in Hz.
+ * @return Durata in campioni, 0 a metronomo spento.
+ */
+int64_t countInFrames(unsigned sampleRate) const;
+/**
+ * @brief Restituisce il ritardo fra ciò che si sente e ciò che si registra: manuale, misurato o dichiarato.
+ * @return Ritardo in millisecondi, 0..1000.
+ */
+double roundTripMs() const;
+/**
+ * @brief Elimina, dopo conferma, una sola traccia sovraincisa.
+ * @param lane Indice della traccia.
+ */
+void removeTakeLane(size_t lane);
 /**
  * @brief Applica al lettore uscita, volume generale e volumi delle tracce.
  */

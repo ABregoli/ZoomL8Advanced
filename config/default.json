@@ -42,7 +42,14 @@
   "review": {
     "outputPair": 0,
     "levelDb": 0,
-    "latencyMs": -1
+    "latencyMs": -1,
+    "metronome": {
+      "bpm": 120,
+      "beatsPerBar": 4,
+      "accent": true,
+      "levelDb": -6,
+      "countInBars": 1
+    }
   },
   "click": {
     "enabled": false,

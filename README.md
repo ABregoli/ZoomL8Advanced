@@ -5,7 +5,7 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Versione 1.5.0** – Fasi 1-10 del piano completate e provate in DEMO su
+> **Versione 1.6.0** – Fasi 1-10 del piano completate e provate in DEMO su
 > Linux; Fase 11 (test sul sistema reale) svolta in parte. Schermate:
 > **MIXER** (Master, MONITOR 1-4, matrice, EQ di uscita, ritorno CH7/CH8),
 > **STAGE** (mappa del palco), **SPECTRUM**, **EQUALIZER** (20 bande,
@@ -463,6 +463,11 @@ scelti su tracce nuove. Il file nuovo comincia dal punto di partenza, scritto in
 programma va messo in quella posizione. A differenza del punch-in dello L-8 le
 tracce esistenti non vengono mai sovrascritte. Procedura:
 [manuale, punto 20](docs/MANUALE_PROCEDURE.md#20-riascoltare-e-suonare-sopra-una-registrazione-overdub).
+
+Accanto a OVERDUB c'è il **METRONOMO** (BPM, TAP, metrica, conteggio prima di
+REC, volume, accento, primo battito): batte con il riascolto e con la
+registrazione, sulle stesse uscite, e non entra nelle tracce. La **X** nella
+corsia elimina una sola sovraincisione, **TOGLI ULTIMA** l'ultima.
 
 **Backup continuo:** ogni 2 secondi le intestazioni dei WAV vengono
 aggiornate e i dati passati al sistema operativo, quindi i file restano

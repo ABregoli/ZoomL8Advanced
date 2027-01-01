@@ -2876,10 +2876,13 @@ static void testRecordingConfig()
     CHECK(back.recording.format == zl8::SampleFormat::Float32);
     CHECK(back.recording.monitors && !back.recording.inputs && back.recording.master);
     CHECK(back.review.outputPair == 0 && back.review.levelDb == 0.0f && back.review.latencyMs == -1.0f);
-    cfg.review = {1, -6.0f, 12.5f};
+    CHECK(back.review.metronome.bpm == 120.0f && back.review.metronome.countInBars == 1);
+    cfg.review = {1, -6.0f, 12.5f, {92.5f, 3, false, -12.0f, 2}};
     CHECK(zl8::saveConfig(tmp.path / "c.json", cfg, err));
     r = zl8::loadConfig(tmp.path / "c.json", back);
     CHECK(r.ok && r.warnings.empty() && back.review.outputPair == 1 && back.review.latencyMs == 12.5f);
+    CHECK(back.review.metronome.bpm == 92.5f && back.review.metronome.beatsPerBar == 3 && !back.review.metronome.accent);
+    CHECK(back.review.metronome.levelDb == -12.0f && back.review.metronome.countInBars == 2);
     std::ofstream(tmp.path / "bad.json") << R"({"format":"ZoomL8Advanced.Config","version":1,"recording":{"format":"mp3"}})";
     r = zl8::loadConfig(tmp.path / "bad.json", back);
     CHECK(r.ok && !r.warnings.empty() && back.recording.format == zl8::SampleFormat::Pcm24);
@@ -4224,6 +4227,98 @@ static void testOverdub()
 }
 
 /**
+ * @brief Verifica il metronomo di RECORDING: conteggio, partenza sul campione esatto, griglia del brano.
+ */
+static void testMetronome()
+{
+    zl8::ClickSettings cs;
+    cs.enabled = true;
+    cs.bpm = 300;  // 9600 campioni per battito a 48 kHz
+    cs.beatsPerBar = 3;
+    // Battiti prima dell'inizio: -9600 è il terzo della battuta, 0 il primo.
+    {
+        zl8::ClickGenerator ck;
+        ck.prepare(48000);
+        ck.setSettings(cs);
+        std::vector<float> buf(256);
+        std::vector<int64_t> pos(256, zl8::ClickGenerator::kSilent);
+        ck.render(buf.data(), 256, pos.data(), true);
+        CHECK(buf[0] == 0.0f && ck.currentBeat() == -1);
+        for(size_t i = 0; i < 256; ++i){
+            pos[i] = -9600 - 100 + static_cast<int64_t>(i);
+        }
+        ck.render(buf.data(), 256, pos.data(), true);
+        CHECK(buf[99] == 0.0f && buf[100] > 0.1f && ck.currentBeat() == 2);
+        ck.render(buf.data(), 256, pos.data());  // il click delle basi non batte a posizioni negative
+        CHECK(ck.currentBeat() == -1);
+    }
+    // Punto più alto attorno a un campione atteso.
+    auto peakNear = [](const std::vector<float>& d, size_t at) {
+        size_t best = at >= 100 ? at - 100 : 0;
+        for(size_t i = best; i < std::min(d.size(), at + 100); ++i){
+            best = std::fabs(d[i]) > std::fabs(d[best]) ? i : best;
+        }
+        return best < d.size() && std::fabs(d[best]) > 0.1f ? best : d.size();
+    };
+    TempDir tmp("metronomo");
+    constexpr size_t kDelay = 700;  // uscita 1 -> ingresso 1: chi suona esattamente sul battito che sente
+    cs.beatsPerBar = 1;
+    zl8::RecordOptions opt;
+    opt.followTransport = true;
+    opt.skipFrames = kDelay;
+    const std::vector<zl8::RecordSource> one{{zl8::TapKind::Input, 0, 1, "In1"}};
+    auto silence = [](unsigned, size_t) { return 0.0f; };
+    std::string err;
+    unsigned ch = 0, rate = 0, bits = 0;
+    {
+        // Registrazione nuova: 38 blocchi di conteggio, poi il file comincia sul primo battito.
+        OfflineRig rig(kDelay);
+        rig.e.setTakeOutput(0);
+        rig.e.metronome().setSettings(cs);
+        auto& rec = rig.e.recorder();
+        CHECK(rec.start(tmp.path / "Nuova", one, 48000, zl8::SampleFormat::Float32, err, opt));
+        rig.run(4, silence);
+        CHECK(!rig.e.countingIn() && rec.status().frames == 0);
+        rig.e.startTransport(0, 9600, false);
+        rig.run(38, silence);
+        CHECK(rig.e.countingIn() && rig.e.metronome().currentBeat() == 0);
+        rig.run(100, silence);
+        CHECK(!rig.e.countingIn());
+        const auto st = rec.stop();
+        CHECK(st.frames == 100u * 256u - kDelay);
+        const auto d = readWav(rec.files()[0], ch, rate, bits);
+        CHECK(peakNear(d, 0) == 0 && peakNear(d, 9600) == 9600 && peakNear(d, 19200) == 19200);
+        rig.e.stopTransport();
+        rig.run(20, silence);
+        CHECK(rig.e.metronome().currentBeat() == -1);
+    }
+    {
+        // Sovraincisione da metà: il riascolto aspetta il conteggio e i battiti seguono il brano.
+        CHECK(writeWavFloat(tmp.path / "orig.wav", 1, 48000, std::vector<float>(48000, 0.0f)));
+        OfflineRig rig(kDelay);
+        rig.e.setTakeOutput(0);
+        rig.e.metronome().setSettings(cs);
+        auto& p = rig.e.takes();
+        CHECK(p.load({{tmp.path / "orig.wav", 0}}, err));
+        CHECK(p.seekFrame(20000) == 20000);
+        rig.run(2, silence);
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        auto& rec = rig.e.recorder();
+        CHECK(rec.start(tmp.path / "Sovr", one, 48000, zl8::SampleFormat::Float32, err, opt));
+        rig.e.startTransport(20000, 9600, true);
+        p.play(true);
+        rig.run(38, silence);
+        CHECK(p.playing() && p.positionFrames() == 20000 && rec.status().frames == 0);
+        CHECK(runUntil(rig, [&] { return p.positionFrames() >= 40000; }));
+        const auto st = rec.stop();
+        CHECK(st.frames == static_cast<uint64_t>(p.positionFrames() - 20000) - kDelay);
+        const auto d = readWav(rec.files()[0], ch, rate, bits);
+        CHECK(peakNear(d, 28800 - 20000) == 28800 - 20000);
+        p.pause();
+    }
+}
+
+/**
  * @brief Verifica le registrazioni da salvare: elenco, salvataggio, scarto, sovraincisioni, recupero.
  */
 static void testPendingSessions()
@@ -4275,6 +4370,23 @@ static void testPendingSessions()
     CHECK(back.takes.size() == 1 && back.frames == 4800);
     CHECK(!fs::exists(saved / "Audio" / "02_A.wav") && fs::exists(saved / "Audio" / "01_A.wav"));
     CHECK(!zl8::removeLastTake(saved, back, err));
+
+    // Una sola traccia a scelta: le altre restano, anche quelle della stessa sovraincisione.
+    for(const char* f : {"02_B.wav", "03_C.wav", "04_D.wav"}){
+        CHECK(writeWavFloat(saved / "Audio" / f, 1, 48000, std::vector<float>(1000, 0.1f)));
+        back.sources.push_back({zl8::TapKind::Input, 1, 1, f});
+        back.files.push_back(std::string("Audio/") + f);
+        back.takes.push_back({0, 1000, f[1] == '4' ? 2u : 1u, true, 0.0f});
+    }
+    back.metroBpm = 92.5f;
+    back.metroBeats = 3;
+    back.metroFirstSec = 1.25;
+    CHECK(!zl8::removeTakeTrack(saved, back, 0, err) && !zl8::removeTakeTrack(saved, back, 9, err));
+    CHECK(zl8::removeTakeTrack(saved, back, 1, err));
+    CHECK(!fs::exists(saved / "Audio" / "02_B.wav") && fs::exists(saved / "Audio" / "03_C.wav"));
+    CHECK(zl8::readSessionInfo(saved, back, err) && back.files.size() == 3 && back.files[1] == "Audio/03_C.wav");
+    CHECK(back.takes[1].take == 1 && back.takes[2].take == 2);
+    CHECK(back.metroBpm == 92.5f && back.metroBeats == 3 && back.metroFirstSec == 1.25);
 
     // Lo scarto elimina solo dentro "Da salvare".
     CHECK(!zl8::discardPendingSession(saved, err) && fs::exists(saved));
@@ -4532,6 +4644,7 @@ int main(int argc, char** argv)
     testRecordingCrashSafety();
     testTakePlayer();
     testOverdub();
+    testMetronome();
     testPendingSessions();
     testEffects();
     testScore();

@@ -1277,7 +1277,7 @@ void ClickGenerator::setSettings(const ClickSettings& s)
     m_in.write(s);
 }
 
-void ClickGenerator::render(float* out, unsigned frames, const int64_t* positions) noexcept
+void ClickGenerator::render(float* out, unsigned frames, const int64_t* positions, bool beforeStart) noexcept
 {
     ClickSettings fresh;
     if(m_in.read(fresh)){
@@ -1301,21 +1301,25 @@ void ClickGenerator::render(float* out, unsigned frames, const int64_t* position
     const float level = dbToGain(m_cur.levelDb);
     const int burstLen = static_cast<int>(0.04 * sr);
     const double decay = 1.0 / (0.008 * sr);
+    const int64_t stopped = beforeStart ? kSilent : -1;
+    auto running = [&](int64_t p) { return beforeStart ? p != kSilent : p >= 0; };
     for(unsigned i = 0; i < frames; ++i){
-        int64_t p = -1;
+        int64_t p = stopped;
         if(m_cur.followPlayer){
-            p = positions ? positions[i] : -1;
+            p = positions ? positions[i] : stopped;
         }
         else{
             p = m_freePos++;
         }
-        if(p >= 0){
+        if(running(p)){
             const double kf = (static_cast<double>(p) - offset) / spb;
             const auto k = static_cast<int64_t>(std::llround(kf));
-            if(k >= 0 && static_cast<int64_t>(std::llround(offset + static_cast<double>(k) * spb)) == p){
+            if((beforeStart || k >= 0) && static_cast<int64_t>(std::llround(offset + static_cast<double>(k) * spb)) == p){
+                const int64_t n = bpb;
+                const auto beat = static_cast<int>((k % n + n) % n);  // anche per i battiti prima dell'inizio
                 m_burst = 0;
-                m_burstAccent = m_cur.accent && (k % bpb) == 0;
-                m_beat.store(static_cast<int>(k % bpb), std::memory_order_relaxed);
+                m_burstAccent = m_cur.accent && beat == 0;
+                m_beat.store(beat, std::memory_order_relaxed);
             }
         }
         if(m_burst >= 0){
@@ -1328,7 +1332,7 @@ void ClickGenerator::render(float* out, unsigned frames, const int64_t* position
             }
         }
     }
-    if(m_cur.followPlayer && positions && frames && positions[frames - 1] < 0 && positions[0] < 0){
+    if(m_cur.followPlayer && positions && frames && !running(positions[frames - 1]) && !running(positions[0])){
         m_beat.store(-1, std::memory_order_relaxed);
     }
 }

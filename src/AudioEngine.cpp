@@ -214,6 +214,17 @@ typedef struct AtomicMeter
 } AtomicMeter;
 
 /**
+ * @brief Partenza di una registrazione chiesta dalla GUI: conteggio, poi riascolto o tempo nuovo.
+ */
+typedef struct RecTransport
+{
+    enum class Mode { None, Take, Fresh };
+    Mode mode = Mode::None;
+    int64_t from = 0;     // posizione di partenza in campioni
+    int64_t countIn = 0;  // durata del conteggio in campioni
+} RecTransport;
+
+/**
  * @brief Stato interno del motore audio.
  */
 struct AudioEngine::Impl
@@ -300,6 +311,13 @@ struct AudioEngine::Impl
     TakePlayer takes;
     std::atomic<int> takeOut{0};  // uscita sinistra, -1 = nessuna
     std::vector<float> takeL, takeR;
+    ClickGenerator metro;
+    std::vector<float> metroBuf;
+    std::vector<int64_t> metroPos;
+    TripleBuffer<RecTransport> transportIn;
+    RecTransport transport;    // thread audio
+    int64_t transportPos = 0;  // thread audio: prossimo campione, prima di from = conteggio
+    std::atomic<bool> counting{false};
     ClickGenerator click;
     std::vector<float> virtBuf;                 // kVirtualChannels x maxFrames
     std::vector<int64_t> posBacking, posMulti;  // posizione delle basi per campione
@@ -443,6 +461,9 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
     m.takes.setOutputRate(sampleRate);
     m.takeL.assign(m.maxFrames, 0.0f);
     m.takeR.assign(m.maxFrames, 0.0f);
+    m.metro.prepare(sampleRate);
+    m.metroBuf.assign(m.maxFrames, 0.0f);
+    m.metroPos.assign(m.maxFrames, ClickGenerator::kSilent);
     m.fadeBuf.assign(static_cast<size_t>(kVirtualChannels) * m.maxFrames, 0.0f);
     for(unsigned v = 0; v < kVirtualChannels; ++v){
         m.fadePtr[v] = m.fadeBuf.data() + static_cast<size_t>(v) * m.maxFrames;
@@ -894,7 +915,36 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
 
     // 2b''. Riascolto: prima della registrazione, che in sovraincisione parte sullo
     // stesso blocco in cui il riascolto comincia ad avanzare.
-    const bool takeRolling = m.takes.render(m.takeL.data(), m.takeR.data(), frames);
+    // Con il metronomo può esserci prima il conteggio: il riascolto resta fermo fino alla fine.
+    // playing() si legge prima della richiesta: la GUI scrive prima la richiesta e poi avvia.
+    const bool takeWanted = m.takes.playing();
+    {
+        RecTransport t;
+        if(m.transportIn.read(t)){
+            m.transport = t;
+            // Il conteggio dura un numero intero di blocchi, così si parte all'inizio di un blocco.
+            const int64_t n = std::max(1u, frames);
+            m.transportPos = t.from - (t.countIn + n - 1) / n * n;
+        }
+    }
+    const auto& tr = m.transport;
+    const bool counting = tr.mode != RecTransport::Mode::None && m.transportPos < tr.from;
+    const bool freshRolling = tr.mode == RecTransport::Mode::Fresh && !counting;
+    const bool takeRolling = m.takes.render(m.takeL.data(), m.takeR.data(), frames, !takeWanted || counting);
+    m.counting.store(counting, std::memory_order_relaxed);
+    {
+        const bool beats = counting || freshRolling || takeRolling;
+        const int64_t at = takeRolling ? m.takes.blockStart() : m.transportPos;
+        // Due campioni di margine: la durata del conteggio e i battiti sono arrotondati.
+        const int64_t first = counting ? tr.from - tr.countIn - 2 : at;
+        for(unsigned i = 0; i < frames; ++i){
+            m.metroPos[i] = beats && at + i >= first ? at + i : ClickGenerator::kSilent;
+        }
+        m.metro.render(m.metroBuf.data(), frames, m.metroPos.data(), true);
+        if(counting || freshRolling){
+            m.transportPos += frames;
+        }
+    }
 
     // 2c. Registrazione: stessi buffer, nello stesso callback (tracce allineate).
     if(m.recorder.active()){
@@ -913,7 +963,7 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         }
         taps.virtuals = m.chPtr.data() + kVirtualBase;
         taps.virtualCount = kVirtualChannels;
-        m.recorder.capture(taps, frames, takeRolling);
+        m.recorder.capture(taps, frames, takeRolling || freshRolling);
     }
 
     // 3. Uscite: Master e bus monitor sulle uscite scelte (si sommano se
@@ -957,7 +1007,7 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
             }
             const float* x = side ? m.takeR.data() : m.takeL.data();
             for(unsigned i = 0; i < frames; ++i){
-                m.outPtr[o][i] += x[i];
+                m.outPtr[o][i] += x[i] + m.metroBuf[i];
             }
         }
     }
@@ -1570,6 +1620,26 @@ TakePlayer& AudioEngine::takes()
 void AudioEngine::setTakeOutput(int left)
 {
     m_impl->takeOut.store(left);
+}
+ClickGenerator& AudioEngine::metronome()
+{
+    return m_impl->metro;
+}
+void AudioEngine::startTransport(int64_t from, int64_t countIn, bool withTake)
+{
+    RecTransport t;
+    t.mode = withTake ? RecTransport::Mode::Take : RecTransport::Mode::Fresh;
+    t.from = from;
+    t.countIn = std::max<int64_t>(0, countIn);
+    m_impl->transportIn.write(t);
+}
+void AudioEngine::stopTransport()
+{
+    m_impl->transportIn.write(RecTransport{});
+}
+bool AudioEngine::countingIn() const
+{
+    return m_impl->counting.load(std::memory_order_relaxed);
 }
 BackingPlayer& AudioEngine::backing()
 {

@@ -5,6 +5,7 @@
 
 #include <qrcodegen.hpp>
 
+#include <FL/Fl_Input_.H>
 #include <FL/Fl.H>
 #include <FL/Fl_Window.H>
 #include <FL/fl_draw.H>
@@ -781,6 +782,18 @@ bool LitButton::showState(int v)
     }
     value(v);
     return true;
+}
+
+int LitButton::handle(int event)
+{
+    if(event == FL_PUSH && dynamic_cast<Fl_Input_*>(Fl::focus())){
+        Fl_Widget_Tracker alive(this);
+        Fl::focus(nullptr);
+        if(alive.deleted()){
+            return 1;
+        }
+    }
+    return Fl_Button::handle(event);
 }
 
 void LitButton::draw()
@@ -1655,6 +1668,7 @@ int WaveformView::handle(int event)
 namespace {
 constexpr int kRulerH = 22;
 constexpr int kOnW = 34, kOnH = 18;
+constexpr int kRemoveW = 20;  // X delle sovraincisioni
 constexpr float kTakeMinDb = -40.0f, kTakeMaxDb = 6.0f;
 
 /**
@@ -1868,7 +1882,18 @@ void TakeTimeline::drawLane(size_t i, int top)
     fl_draw(ln.listen ? "ON" : "OFF", x() + 4, top + 4, kOnW, kOnH, FL_ALIGN_CENTER);
     fl_font(FL_HELVETICA, 12);
     fl_color(ln.take ? fl_rgb_color(255, 150, 130) : fl_rgb_color(225, 225, 225));
-    fl_draw(ln.name.c_str(), x() + kOnW + 9, top + 4, hw - kOnW - 13, kOnH, FL_ALIGN_LEFT | FL_ALIGN_CLIP, nullptr, 0);
+    const bool removable = ln.take > 0 && m_recordFrom < 0.0;
+    fl_draw(ln.name.c_str(), x() + kOnW + 9, top + 4, hw - kOnW - 13 - (removable ? kRemoveW : 0), kOnH,
+            FL_ALIGN_LEFT | FL_ALIGN_CLIP, nullptr, 0);
+    if(removable){
+        const int rx = x() + hw - 4 - kRemoveW, ry = top + 4;
+        fl_rectf(rx, ry, kRemoveW, kOnH, fl_rgb_color(110, 45, 42));
+        fl_color(FL_WHITE);
+        fl_line_style(FL_SOLID, 2);
+        fl_line(rx + 6, ry + 5, rx + kRemoveW - 7, ry + kOnH - 6);
+        fl_line(rx + 6, ry + kOnH - 6, rx + kRemoveW - 7, ry + 5);
+        fl_line_style(0);
+    }
     const int bw = hw - 58, by = top + 28;
     const float rel = (std::clamp(ln.gainDb, kTakeMinDb, kTakeMaxDb) - kTakeMinDb) / (kTakeMaxDb - kTakeMinDb);
     fl_rectf(x() + 4, by, bw, 4, fl_rgb_color(70, 70, 74));
@@ -1952,6 +1977,16 @@ void TakeTimeline::draw()
     fl_pop_clip();
 }
 
+bool TakeTimeline::onRemoveMark(size_t lane) const
+{
+    if(lane < m_firstLane || lane >= m_lanes.size() || m_lanes[lane].take == 0 || m_recordFrom >= 0.0){
+        return false;
+    }
+    const int rx = x() + headWidth() - 4 - kRemoveW;
+    const int ry = y() + kRulerH + static_cast<int>(lane - m_firstLane) * laneHeight() + 4;
+    return Fl::event_inside(rx, ry, kRemoveW, kOnH) != 0;
+}
+
 void TakeTimeline::dragGain()
 {
     const int bw = headWidth() - 58;
@@ -1993,6 +2028,10 @@ int TakeTimeline::handle(int event)
                     if(m_onListen){
                         m_onListen(lane, m_lanes[lane].listen);
                     }
+                }
+                else if(onRemoveMark(lane)){
+                    m_drag = Drag::Remove;  // si conferma rilasciando sulla X
+                    m_dragLane = lane;
                 }
                 return 1;
             }
@@ -2037,6 +2076,11 @@ int TakeTimeline::handle(int event)
             }
             else if(was == Drag::Gain && m_onGain){
                 m_onGain(m_dragLane, m_lanes[m_dragLane].gainDb, true);
+            }
+            else if(was == Drag::Remove && m_onRemove && onRemoveMark(m_dragLane)){
+                // La domanda di conferma lascia girare il programma: dopo non si usa più questo oggetto.
+                const auto remove = m_onRemove;
+                remove(m_dragLane);
             }
             return 1;
         }

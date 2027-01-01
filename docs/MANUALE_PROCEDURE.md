@@ -590,7 +590,25 @@ partendo dal volume basso. Il riascolto non passa dal MIXER del programma.
    finire; puoi andare oltre la fine del pezzo. Non c'è la pausa.
 4. La testina torna al punto di partenza: **PLAY** per sentire il risultato.
    Non va bene? **TOGLI ULTIMA** e riprova. Va bene? Puoi aggiungerne un'altra.
+   Per eliminare una sola traccia a scelta premi la **X** rossa nella sua corsia:
+   c'è solo sulle sovraincisioni e non mentre registri.
 5. **SALVA** quando hai finito. Spegni **OVERDUB** per fare una registrazione nuova.
+
+**Con il metronomo**
+
+1. Accendi **METRONOMO** e scrivi i **BPM** (Invio per confermare), o batti
+   il tempo su **TAP**.
+2. Il pulsante a destra (per esempio *4/4 conta 1*) apre metrica, conteggio prima
+   di REC (0, 1 o 2 battute), volume, accento e primo battito.
+3. Premi **REC**: senti il conteggio, poi parte la registrazione. Funziona anche per
+   una registrazione nuova: il file comincia sul primo battito e non c'è la pausa.
+   Con **PLAY** il metronomo batte insieme al riascolto, senza conteggio.
+4. Se la registrazione era senza metronomo, ferma la testina sul primo battito e
+   scegli **Primo battito alla testina** nello stesso menu.
+
+Il metronomo esce dalle uscite di **Ascolto su** e non viene registrato. Attenzione:
+se il PC rientra in CH7, non registrare l'ingresso 7 né il MASTER dello L-8, perché
+contengono anche ciò che manda il PC.
 
 Sullo L-8 una registrazione con OVERDUB sostituisce la traccia del canale; qui
 ogni sovraincisione è una traccia in più e le altre non vengono toccate.

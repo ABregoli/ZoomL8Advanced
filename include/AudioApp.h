@@ -149,6 +149,18 @@ typedef struct RecordingSettings
 
 inline constexpr unsigned kMaxOutputPairs = 24;  // coppie di uscite (kMixerMaxChannels / 2)
 /**
+ * @brief Metronomo di RECORDING: segue la linea del tempo della registrazione, non passa dal mixer.
+ */
+typedef struct MetronomeSettings
+{
+    float bpm = 120.0f;         // 30..300
+    unsigned beatsPerBar = 4;   // 1..12
+    bool accent = true;         // primo movimento più acuto e più forte
+    float levelDb = -6.0f;      // -40..0 dBFS
+    unsigned countInBars = 1;   // battute di conteggio prima della registrazione, 0..2
+} MetronomeSettings;
+
+/**
  * @brief Riascolto e sovraincisione: uscita, volume e ritardo. Valgono per il PC, non per il brano.
  */
 typedef struct ReviewSettings
@@ -156,6 +168,7 @@ typedef struct ReviewSettings
     unsigned outputPair = 0;  // coppia di uscite: 0 = uscite 1-2, 1 = uscite 3-4...
     float levelDb = 0.0f;     // volume generale del riascolto, -40..6 dB
     float latencyMs = -1.0f;  // ritardo da compensare nella sovraincisione; -1 = automatico
+    MetronomeSettings metronome;
 } ReviewSettings;
 
 /**
@@ -2844,6 +2857,10 @@ typedef struct SessionInfo
     uint64_t droppedFrames = 0;
     std::string device;
     bool recovered = false;  // riparata dopo una chiusura improvvisa
+    // Metronomo della registrazione: riaprendola si ritrova lo stesso tempo.
+    float metroBpm = 0.0f;  // 0 = registrata senza metronomo
+    unsigned metroBeats = 4;
+    double metroFirstSec = 0.0;  // posizione del primo battito della battuta 1
 } SessionInfo;
 /**
  * @brief Serializza la descrizione di una sessione.
@@ -2910,6 +2927,17 @@ bool discardPendingSession(const std::filesystem::path& pendingDir, std::string&
  * @return true se l'operazione riesce; altrimenti false e il motivo in error.
  */
 bool removeLastTake(const std::filesystem::path& sessionDir, SessionInfo& info, std::string& error);
+/**
+ * @brief Elimina una sola traccia sovraincisa, con il suo file, e aggiorna InfoSessione.json.
+ *
+ * Le altre tracce restano, anche quelle della stessa sovraincisione. Rifiuta le tracce originali.
+ * @param sessionDir Cartella della sessione.
+ * @param info Descrizione della sessione, aggiornata.
+ * @param track Indice della traccia.
+ * @param error Messaggio in caso di errore.
+ * @return true se l'operazione riesce; altrimenti false e il motivo in error.
+ */
+bool removeTakeTrack(const std::filesystem::path& sessionDir, SessionInfo& info, size_t track, std::string& error);
 
 /**
  * @brief Ripara l'intestazione di un file WAV interrotto.
@@ -3409,9 +3437,15 @@ uint64_t underruns() const;
  * @param outL Canale sinistro.
  * @param outR Canale destro.
  * @param frames Numero di campioni per canale.
+ * @param hold true per restare fermo anche dopo play() (conteggio del metronomo).
  * @return true se in questo blocco il riascolto è avanzato.
  */
-bool render(float* outL, float* outR, unsigned frames) noexcept;
+bool render(float* outL, float* outR, unsigned frames, bool hold = false) noexcept;
+/**
+ * @brief Restituisce la posizione del primo campione dell'ultimo blocco in cui il riascolto è avanzato.
+ * @return La posizione in campioni, alla frequenza di uscita.
+ */
+int64_t blockStart() const noexcept;
 };
 
 /**
@@ -3434,6 +3468,8 @@ private:
     std::atomic<int> m_beat{-1};
 
 public:
+    static constexpr int64_t kSilent = INT64_MIN;  // posizione "fermo" quando anche le negative sono valide
+
 /**
  * @brief Prepara il click per la frequenza di campionamento.
  * @param sampleRate Frequenza di campionamento in Hz.
@@ -3452,8 +3488,10 @@ void setSettings(const ClickSettings& s);  // thread GUI
  * @param out Memoria per i campioni prodotti.
  * @param frames Numero di campioni per canale.
  * @param positions Posizione della base per ogni campione, facoltativa.
+ * @param beforeStart true per battere anche prima del primo battito e a posizioni negative
+ *        (metronomo di RECORDING): fermo = kSilent.
  */
-void render(float* out, unsigned frames, const int64_t* positions) noexcept;
+void render(float* out, unsigned frames, const int64_t* positions, bool beforeStart = false) noexcept;
 /**
  * @brief Restituisce il battito attuale, -1 se il click è fermo.
  * @return Il battito attuale, -1 se il click è fermo.
@@ -4673,6 +4711,33 @@ TakePlayer& takes();
  * @param left Indice dell'uscita sinistra (la destra è la successiva), -1 = nessuna.
  */
 void setTakeOutput(int left);
+/**
+ * @brief Restituisce il metronomo di RECORDING, sulle stesse uscite del riascolto e mai registrato.
+ *
+ * Batte con il riascolto e durante startTransport(). Serve ClickSettings::followPlayer acceso.
+ * @return Il metronomo di RECORDING.
+ */
+ClickGenerator& metronome();
+/**
+ * @brief Prepara la partenza di una registrazione con il metronomo.
+ *
+ * Il metronomo batte per countIn campioni prima di from; poi, sul campione esatto, parte il
+ * riascolto (se takes() è in play) o il tempo di una registrazione nuova. Un Recorder avviato con
+ * followTransport comincia in quel punto. Per il riascolto va chiamata prima di TakePlayer::play.
+ * @param from Posizione di partenza in campioni.
+ * @param countIn Durata del conteggio in campioni, 0 = nessuno.
+ * @param withTake true se dopo il conteggio parte il riascolto, false per una registrazione nuova.
+ */
+void startTransport(int64_t from, int64_t countIn, bool withTake);
+/**
+ * @brief Annulla il conteggio e ferma il tempo della registrazione nuova.
+ */
+void stopTransport();
+/**
+ * @brief Indica se è in corso il conteggio.
+ * @return true durante il conteggio, altrimenti false.
+ */
+bool countingIn() const;
 /**
  * @brief Restituisce il generatore del click.
  * @return Il generatore del click.

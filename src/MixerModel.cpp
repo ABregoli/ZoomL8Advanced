@@ -139,6 +139,23 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg)
         fixes.push_back("review.latencyMs fuori range (-1, 0..1000), uso -1 (automatico)");
         rv.latencyMs = -1.0f;
     }
+    auto& mt = rv.metronome;
+    if(!(mt.bpm >= 30.0f && mt.bpm <= 300.0f)){
+        fixes.push_back("review.metronome.bpm fuori range (30..300), uso 120");
+        mt.bpm = 120.0f;
+    }
+    if(mt.beatsPerBar < 1 || mt.beatsPerBar > 12){
+        fixes.push_back("review.metronome.beatsPerBar fuori range (1..12), uso 4");
+        mt.beatsPerBar = 4;
+    }
+    if(!(mt.levelDb >= -40.0f && mt.levelDb <= 0.0f)){
+        fixes.push_back("review.metronome.levelDb fuori range (-40..0), uso -6");
+        mt.levelDb = -6.0f;
+    }
+    if(mt.countInBars > 2){
+        fixes.push_back("review.metronome.countInBars fuori range (0..2), uso 1");
+        mt.countInBars = 1;
+    }
     auto& ck = cfg.click;
     if(!(ck.bpm >= 30.0f && ck.bpm <= 300.0f)){
         fixes.push_back("click.bpm fuori range (30..300), uso 120");
@@ -304,6 +321,14 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out)
         readField(*it, "outputPair", cfg.review.outputPair, r.warnings, "review");
         readField(*it, "levelDb", cfg.review.levelDb, r.warnings, "review");
         readField(*it, "latencyMs", cfg.review.latencyMs, r.warnings, "review");
+        if(auto mt = it->find("metronome"); mt != it->end() && mt->is_object()){
+            auto& m = cfg.review.metronome;
+            readField(*mt, "bpm", m.bpm, r.warnings, "review.metronome");
+            readField(*mt, "beatsPerBar", m.beatsPerBar, r.warnings, "review.metronome");
+            readField(*mt, "accent", m.accent, r.warnings, "review.metronome");
+            readField(*mt, "levelDb", m.levelDb, r.warnings, "review.metronome");
+            readField(*mt, "countInBars", m.countInBars, r.warnings, "review.metronome");
+        }
     }
     if(auto it = j.find("click"); it != j.end() && it->is_object()){
         readField(*it, "enabled", cfg.click.enabled, r.warnings, "click");
@@ -400,7 +425,13 @@ std::string configToJson(const AppConfig& cfg)
         {"review",
          {{"outputPair", cfg.review.outputPair},
           {"levelDb", cfg.review.levelDb},
-          {"latencyMs", cfg.review.latencyMs}}},
+          {"latencyMs", cfg.review.latencyMs},
+          {"metronome",
+           {{"bpm", cfg.review.metronome.bpm},
+            {"beatsPerBar", cfg.review.metronome.beatsPerBar},
+            {"accent", cfg.review.metronome.accent},
+            {"levelDb", cfg.review.metronome.levelDb},
+            {"countInBars", cfg.review.metronome.countInBars}}}}},
         {"click",
          {{"enabled", cfg.click.enabled},
           {"bpm", cfg.click.bpm},
