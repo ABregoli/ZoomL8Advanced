@@ -103,4 +103,5 @@ int getValue() const;
 - Prima di modificare il codice esistente, verificare struttura, convenzioni e dipendenze del progetto.
 - Applicare queste regole in modo coerente ai file modificati; evitare riformattazioni massive non richieste.
 - Non cambiare API pubbliche, comportamento, formati persistenti o configurazioni di build senza una ragione tecnica e senza evidenziare l'impatto.
-- Dopo le modifiche, eseguire la compilazione e i test disponibili. Se non è possibile eseguirli, indicare chiaramente cosa è rimasto da verificare.
+- Non compilare automaticamente il progetto: la prima compilazione la esegue l'utente. Compilare, o eseguire test che richiedono la compilazione, solo quando l'utente lo chiede esplicitamente. Questa regola vale anche per la verifica con FLTK della sezione 5.
+- Dopo le modifiche, indicare chiaramente cosa non è stato compilato o provato e cosa resta da verificare.
