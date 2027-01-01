@@ -1,6 +1,6 @@
 # Piano di lavoro – ZOOM L-8 ADVANCED
 
-Aggiornato: 1 gennaio 2027 · **Versione 1.6.0** (schermate raggruppate e aspetto Windows 11, riascolto, sovraincisione e metronomo: da compilare e provare): Fasi 1-10 completate, Fase 11 svolta in parte (vedi sotto). Storia delle versioni in [CHANGELOG.md](../CHANGELOG.md).
+Aggiornato: 1 gennaio 2027 · **Versione 1.7.0** (schermate raggruppate e aspetto Windows 11, riascolto, sovraincisione, metronomo e REC dal telefono: da compilare e provare): Fasi 1-10 completate, Fase 11 svolta in parte (vedi sotto). Storia delle versioni in [CHANGELOG.md](../CHANGELOG.md).
 
 ## 1. Cosa sappiamo dello Zoom L-8 via USB
 
@@ -525,7 +525,9 @@ Da fare con il sistema reale (non si può fare senza lo L-8 e i musicisti):
   allineamento reale con lo L-8 (ritardo dichiarato dal driver ASIO confrontato
   con la misura in SETTINGS);
 - metronomo di RECORDING ed eliminazione di una sola traccia (v1.6.0): compilazione,
-  test nuovo (`testMetronome`), conteggio e allineamento con lo L-8 reale.
+  test nuovo (`testMetronome`), conteggio e allineamento con lo L-8 reale;
+- REC e battiti dal telefono (v1.7.0): compilazione, pallini a tempo con il suono
+  (ogni risposta di `GET /api/state` porta l'ora del PC in `X-ZL8-Time`).
 
 Corretti:
 - compilazione con Visual Studio, non riuscita dalla 0.22.0 alla 1.1.1 per un

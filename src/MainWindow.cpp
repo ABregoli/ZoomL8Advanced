@@ -4067,8 +4067,7 @@ void MainWindow::startRecording()
 
     const auto st = m_engine.status();
     const auto fmt = m_cfg.recording.format;
-    // Metronomo solo se si registra da questa schermata: REC da LIVE o dal telefono parte subito.
-    const bool metro = m_metroOn && m_pages->value() == m_screens[static_cast<size_t>(Screen::Recording)];
+    const bool metro = m_metroOn;
     RecordOptions opt;
     if(metro){
         // Il file comincia quando chi suona sente il primo battito: le sovraincisioni restano a tempo.
@@ -8793,7 +8792,13 @@ void MainWindow::updateRemote()
         }
         m_remBusy = false;
     }
-    if(changed || ++m_remTick % 6 == 0){
+    // Partenza o fine del tempo: i telefoni devono saperlo subito, non al giro successivo.
+    const auto clock = m_engine.metronomeClock();
+    const bool wasRunning = m_remClock.running;
+    m_remClock = clock;
+    m_remClock.running = clock.running && m_engine.isActive();
+    changed = changed || m_remClock.running != wasRunning;
+    if(++m_remTick % 6 == 0 || changed){
         m_remote.publishState(remoteStateJson());
     }
     if(m_remTick % 30 == 0){
@@ -8909,6 +8914,42 @@ void MainWindow::applyRemoteCommand(const RemoteCommand& c)
                 liveAction(c.action);
             }
             break;
+        case T::Record: remoteRecord(c.on); break;
+        case T::Metronome:
+            // Una registrazione nuova partita senza metronomo non ha un tempo da seguire.
+            if(!m_recording || m_overdubbing || m_metroRec){
+                m_metroOn = c.on;
+                m_rvMetro->showState(c.on);
+                applyMetronome();
+            }
+            break;
+    }
+}
+
+void MainWindow::remoteRecord(bool start)
+{
+    ++m_remRecCount;
+    if(start == m_recording){
+        return;  // già fatto: comando ripetuto
+    }
+    if(!start){
+        const bool overdub = m_overdubbing;
+        stopRecording();
+        m_remRecText = m_takeDir.empty() ? "Annullata durante il conteggio"
+                       : overdub         ? "Sovraincisione fermata: riascoltala sul PC"
+                                         : "Registrazione fermata: riascoltala e salvala sul PC";
+        return;
+    }
+    if(Fl::modal() || Fl::grab()){
+        m_remRecText = "Non avviata: sul PC c'è una finestra o un menu aperto";
+        return;
+    }
+    startRecording();
+    m_remRecText.clear();
+    if(!m_recording){
+        // Il motivo è quello della barra di stato.
+        const auto from = m_statusText.find_first_not_of(' ');
+        m_remRecText = from == std::string::npos ? "Registrazione non avviata" : m_statusText.substr(from);
     }
 }
 
@@ -8963,7 +9004,29 @@ std::string MainWindow::remoteStateJson() const
     }
     const bool playing = m_engine.backing().state() == BackingPlayer::State::Playing ||
                          m_engine.multitrack().state() == BackingPlayer::State::Playing;
+    // Istanti in millisecondi dell'orologio del PC (X-ZL8-Time): il telefono calcola da solo i battiti.
+    // Si aggiunge metà del giro di andata e ritorno: il battito si sente dopo che è stato calcolato.
+    const auto& mt = m_cfg.review.metronome;
+    const double rate = std::max(1u, m_engine.status().sampleRate);
+    const double heardMs = static_cast<double>(m_remClock.steadyUs) / 1000.0 + roundTripMs() / 2.0;
+    const auto at = [&](double samples) { return heardMs + (samples - static_cast<double>(m_remClock.position)) * 1000.0 / rate; };
+    const json metro = {{"on", m_metroOn},
+                        {"bpm", mt.bpm},
+                        {"beats", mt.beatsPerBar},
+                        {"accent", mt.accent},
+                        {"running", m_metroOn && m_remClock.running},
+                        {"locked", m_recording && !m_overdubbing && !m_metroRec},
+                        {"zeroAt", at(m_metroFirst * rate)},
+                        {"startAt", at(static_cast<double>(m_remClock.startAt))}};
+    const json rec = {{"on", m_recording},
+                      {"paused", m_recording && m_engine.recorder().status().state == Recorder::State::Paused},
+                      {"overdub", m_recording ? m_overdubbing : !m_takeDir.empty() && m_rvOverdub->value() != 0},
+                      {"time", m_recTimeText},
+                      {"n", m_remRecCount},
+                      {"text", m_recording ? std::string() : m_remRecText}};
     const json j = {{"engine", engineStateName(m_engine.status().state)},
+                    {"rec", rec},
+                    {"metro", metro},
                     {"minDb", kFaderMinDb},
                     {"maxDb", kFaderMaxDb},
                     {"strips", std::move(strips)},

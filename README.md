@@ -5,7 +5,7 @@ computer come centro di controllo audio dal vivo insieme al mixer
 Zoom LiveTrak L-8: mixer virtuale, 4 mix monitor indipendenti, EQ e
 anti-Larsen, registrazione multitraccia, basi musicali, profili, scene e scalette.
 
-> **Versione 1.6.0** – Fasi 1-10 del piano completate e provate in DEMO su
+> **Versione 1.7.0** – Fasi 1-10 del piano completate e provate in DEMO su
 > Linux; Fase 11 (test sul sistema reale) svolta in parte. Schermate:
 > **MIXER** (Master, MONITOR 1-4, matrice, EQ di uscita, ritorno CH7/CH8),
 > **STAGE** (mappa del palco), **SPECTRUM**, **EQUALIZER** (20 bande,
@@ -351,7 +351,9 @@ installare, basta il browser.
 
 Dal telefono: fader, mute, solo e pan dei canali e del Master, le mandate dei
 4 MONITOR (ogni musicista può regolarsi il proprio ascolto) e i pulsanti della
-schermata LIVE. Lo stato si aggiorna 4 volte al secondo, con i livelli.
+schermata LIVE. Lo stato si aggiorna 4 volte al secondo, con i livelli. La
+scheda **REC** avvia e ferma la registrazione e mostra i battiti del metronomo di
+RECORDING con una fila di pallini. Chi ha il PIN può anche registrare.
 Con **Salva** porta, PIN e "Avvia all'apertura" finiscono in `config/user.json`
 (sezione `remote`). Al primo uso il programma propone un PIN casuale di 6 cifre.
 Dopo 5 PIN errati un dispositivo resta bloccato per 30 s; dopo 30 errori in un

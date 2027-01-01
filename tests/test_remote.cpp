@@ -60,6 +60,15 @@ void testRemoteCommands()
     CHECK(c.type == T::MasterFader && c.value == zl8::kFaderMaxDb);
     CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"live","a":"nextScene"})"), c, err));
     CHECK(c.type == T::Live && c.action == 7);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"rec","a":"start"})"), c, err));
+    CHECK(c.type == T::Record && c.on);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"rec","a":"stop"})"), c, err));
+    CHECK(c.type == T::Record && !c.on);
+    CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"metro","on":true})"), c, err));
+    CHECK(c.type == T::Metronome && c.on);
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"rec"})"), c, err));
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"rec","a":"toggle"})"), c, err));
+    CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"metro","on":1})"), c, err));
 
     // Rifiutati: tipo sconosciuto, indici fuori range o del tipo sbagliato, campi mancanti.
     CHECK(!zl8::parseRemoteCommand(json::parse(R"({"t":"boom"})"), c, err));
@@ -119,6 +128,12 @@ void testRemoteServerHttp()
     const httplib::Headers ok = {{"X-ZL8-PIN", "2468"}};
     st = cli.Get("/api/state", ok);
     CHECK(st && st->status == 200 && st->body == R"({"hello":1})");
+    // Ora del PC per i battiti: cresce fra una risposta e l'altra.
+    const std::string t1 = st ? st->get_header_value("X-ZL8-Time") : "";
+    st = cli.Get("/api/state", ok);
+    const std::string t2 = st ? st->get_header_value("X-ZL8-Time") : "";
+    CHECK(!t1.empty() && !t2.empty() && t1.find_first_not_of("0123456789") == std::string::npos);
+    CHECK(!t1.empty() && !t2.empty() && std::stoll(t2) > std::stoll(t1));
 
     // Comandi: uno singolo e un elenco arrivano nella coda, in ordine.
     auto res = cli.Post("/api/cmd", ok, R"({"t":"mute","s":2,"on":true})", "application/json");

@@ -2,6 +2,15 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## 1.7.0 – 01/01/2027
+**Controllo da telefono**: nuova scheda **REC**. Da compilare e da provare.
+- **Registrare dal telefono**: avvio e arresto, tempo e stato. Vale ciò che è scelto sul PC in
+  RECORDING: con OVERDUB acceso parte la sovraincisione, con il metronomo acceso c'è il
+  conteggio. Se non parte la pagina mostra il motivo.
+- **Pallini dei battiti**: uno per movimento, a tempo con il metronomo anche con il ritardo
+  del Wi-Fi: la pagina si allinea all'orologio del PC e calcola da sola i battiti.
+- **METRONOMO** si accende e si spegne anche dal telefono.
+
 ## 1.6.0 – 01/01/2027
 Sovraincisione in **RECORDING**. Da compilare e da provare con lo L-8.
 - **Metronomo** accanto a OVERDUB: BPM (anche con TAP), metrica, conteggio di 0, 1 o 2
@@ -9,8 +18,7 @@ Sovraincisione in **RECORDING**. Da compilare e da provare con lo L-8.
   REC sulle uscite del riascolto e non entra nelle tracce registrate. Separato dal click di
   BACKING TRACK. Il tempo resta nella registrazione (`metronome` in `InfoSessione.json`).
 - **Registrazione nuova a tempo**: con il metronomo acceso REC conta e poi comincia sul primo
-  battito, così le sovraincisioni restano sulla stessa griglia. Solo da RECORDING: REC da
-  LIVE o dal telefono parte subito e senza metronomo.
+  battito, così le sovraincisioni restano sulla stessa griglia.
 - **Eliminare una sola sovraincisione**: **X** nella corsia della traccia. **TOGLI ULTIMA** resta.
 - **Campi numerici**: nei BPM il valore tornava a 30 dalla prima cifra. Ora si applica a
   numero completo: con Invio, uscendo dal campo o premendo un pulsante come REC o

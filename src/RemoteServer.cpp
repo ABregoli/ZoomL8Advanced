@@ -197,6 +197,21 @@ bool parseRemoteCommand(const json& j, RemoteCommand& out, std::string& error)
             error = "azione LIVE sconosciuta";
         }
     }
+    else if(type == "rec"){
+        // Avvio e arresto distinti: un tocco ripetuto o arrivato tardi non inverte lo stato.
+        c.type = T::Record;
+        const auto a = j.find("a");
+        const std::string name = a != j.end() && a->is_string() ? a->get<std::string>() : std::string();
+        c.on = name == "start";
+        ok = c.on || name == "stop";
+        if(!ok){
+            error = "azione di registrazione sconosciuta";
+        }
+    }
+    else if(type == "metro"){
+        c.type = T::Metronome;
+        ok = readBool(j, c.on, error);
+    }
     else{
         error = "comando sconosciuto: " + type;
     }
@@ -550,6 +565,9 @@ bool RemoteServer::start(const std::string& host, unsigned port, const std::stri
             std::lock_guard lk(self->mutex);
             body = self->state;
         }
+        // Ora del PC al momento della risposta: il telefono ci allinea i battiti del metronomo.
+        res.set_header("X-ZL8-Time",
+                       std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count()));
         Impl::sendJson(res, 200, body);
     });
     svr.Post("/api/cmd", [self](const httplib::Request& req, httplib::Response& res) {

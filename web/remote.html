@@ -67,6 +67,22 @@ input[type=range]::-moz-range-thumb { width:26px; height:26px; border-radius:6px
 .grid button { height:72px; border-radius:12px; border:0; font-size:17px; font-weight:800; color:#111; }
 .c-song { background:#6eaaf0; } .c-load { background:#f09628; } .c-play { background:#46be5a; }
 .c-stop { background:#e65046; color:#fff !important; } .c-rst { background:#c8c8c8; } .c-scene { background:#f5aa3c; }
+#navRec.rec { color:#fff; background:var(--mute); }
+.recTime { font:800 44px ui-monospace, Menlo, Consolas, monospace; text-align:center; }
+.recState { text-align:center; font-weight:700; color:var(--dim); min-height:20px; }
+.recState.on { color:#ff7468; }
+.recText { text-align:center; font-size:13px; color:var(--solo); min-height:18px; }
+#beats { display:flex; justify-content:center; align-items:center; gap:3%; height:84px; }
+#beats i { flex:0 1 52px; aspect-ratio:1; border-radius:50%; background:#3b3c42; }
+#beats i.first { border:2px solid var(--accent); }
+#beats i.hit { background:var(--ok); box-shadow:0 0 18px var(--ok); transform:scale(1.15); }
+#beats i.first.hit { background:var(--accent); box-shadow:0 0 18px var(--accent); }
+#btnRec { width:100%; height:96px; border:0; border-radius:14px; font-size:24px; font-weight:800; color:#fff; background:var(--mute); }
+#btnRec.stop { background:#4a4b52; border:3px solid var(--mute); }
+#btnRec:disabled, #btnMetro:disabled { opacity:.5; }
+#btnMetro { width:100%; height:52px; margin-top:8px; border-radius:12px; border:1px solid var(--line);
+  background:#323338; color:var(--text); font-size:16px; font-weight:800; }
+#btnMetro.on { background:var(--ok); color:#111; }
 #pin { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; z-index:10;
   align-items:center; justify-content:center; }
 #pin.show { display:flex; }
@@ -85,6 +101,7 @@ input[type=range]::-moz-range-thumb { width:26px; height:26px; border-radius:6px
     <button data-p="mixer" class="sel">MIXER</button>
     <button data-p="monitor">MONITOR</button>
     <button data-p="live">LIVE</button>
+    <button data-p="rec" id="navRec">REC</button>
   </nav>
 </header>
 <main>
@@ -119,6 +136,17 @@ input[type=range]::-moz-range-thumb { width:26px; height:26px; border-radius:6px
       <button class="c-load" data-a="load">LOAD</button>
     </div>
   </section>
+  <section class="page" id="p-rec">
+    <div class="info">
+      <div class="recTime" id="recTime">00:00:00</div>
+      <div class="recState" id="recState"></div>
+      <div id="beats"></div>
+      <div class="recText" id="recText"></div>
+    </div>
+    <button id="btnRec">&#9679; REGISTRA</button>
+    <button id="btnMetro">METRONOMO</button>
+    <p class="note">BPM, metrica e conteggio si scelgono sul PC, in RECORDING. La registrazione si riascolta e si salva dal PC.</p>
+  </section>
 </main>
 <div id="pin"><div>
   <b>Codice PIN</b>
@@ -144,7 +172,9 @@ async function api(path, body) {
   const opt = {headers:{"X-ZL8-PIN":pin}, cache:"no-store"};
   if (body !== undefined) { opt.method = "POST"; opt.body = JSON.stringify(body);
     opt.headers["Content-Type"] = "application/json"; }
+  const sent = performance.now();
   const r = await fetch(path, opt);
+  syncClock(sent, performance.now(), r.headers.get("X-ZL8-Time"));
   if (r.status === 401 || r.status === 429) {
     const e = await r.json().catch(() => ({}));
     askPin(e.error || "Codice PIN errato");
@@ -268,7 +298,104 @@ function render() {
   $("lvPlayer").textContent = lv.player || "";
   $("lvRec").textContent = lv.rec || "";
   $("lvPlay").innerHTML = lv.playing ? "&#10074;&#10074; PAUSA" : "&#9654; PLAY";
+  renderRec();
 }
+
+// --- Registrazione e metronomo ------------------------------------------
+// Il PC manda l'istante del primo battito sul suo orologio; il telefono conosce
+// la differenza fra i due orologi e calcola da solo ogni battito: il ritardo del
+// Wi-Fi non si vede. Fra le ultime risposte vale la più veloce, la più precisa.
+const samples = [];
+let clockOffset = null;      // orologio del PC - orologio del telefono, ms
+let metro = null;            // {zeroAt, startAt, beatMs, beats}, null = fermo
+let recWanted = null;        // stato chiesto con il pulsante, finché il PC non conferma
+let recAskedAt = 0, recAskedN = 0, recError = "";
+function syncClock(sent, got, header) {
+  const us = Number(header);
+  if (!header || !Number.isFinite(us)) return;
+  const s = {rtt:got - sent, off:us / 1000 - (sent + got) / 2};
+  // Orologio del telefono fermo durante il blocco schermo, o PC riavviato: si ricomincia.
+  if (clockOffset !== null && Math.abs(s.off - clockOffset) > s.rtt / 2 + 50) samples.length = 0;
+  samples.push(s);
+  if (samples.length > 40) samples.shift();
+  clockOffset = samples.reduce((a, b) => b.rtt < a.rtt ? b : a).off;
+}
+
+function renderRec() {
+  const r = state.rec, m = state.metro;
+  if (!r || !m) return;
+  if (recWanted !== null) {
+    const late = performance.now() - recAskedAt > 4000;
+    if (r.n !== recAskedN || late) {  // comando eseguito, riuscito o no
+      if (r.n === recAskedN) recError = "Il PC non ha risposto al comando: riprova";
+      recWanted = null;
+    }
+  }
+  // Battiti: piccole differenze fra due stati (pochi ms) si smussano, le altre valgono subito.
+  if (m.running) {
+    const beatMs = 60000 / m.bpm;
+    let zero = m.zeroAt;
+    if (metro && metro.beatMs === beatMs && Math.abs(zero - metro.zeroAt) < 40) zero = metro.zeroAt + (zero - metro.zeroAt) * 0.2;
+    metro = {zeroAt:zero, startAt:m.startAt, beatMs, beats:m.beats};
+  } else metro = null;
+  const box = $("beats"), want = m.on ? m.beats : 0, key = want + "|" + m.accent;
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.innerHTML = Array.from({length:want}, (_, i) => `<i class="${i === 0 && m.accent ? "first" : ""}"></i>`).join("");
+    lit = -1;
+  }
+  $("navRec").classList.toggle("rec", r.on);
+  $("recTime").textContent = r.time || "00:00:00";
+  const b = $("btnRec");
+  b.classList.toggle("stop", r.on);
+  b.innerHTML = r.on ? "&#9632; STOP" : r.overdub ? "&#9679; SOVRAINCIDI" : "&#9679; REGISTRA";
+  b.disabled = recWanted !== null;
+  $("recText").textContent = recWanted === null && !r.on ? recError || r.text : "";
+  const mb = $("btnMetro");
+  mb.classList.toggle("on", m.on);
+  mb.disabled = m.locked;
+  mb.textContent = "METRONOMO " + (m.on ? "ACCESO" : "SPENTO") + "  " + m.bpm.toFixed(1).replace(".0", "") + " BPM  " + m.beats + "/4";
+  drawBeats();
+}
+
+let lit = -1;
+function drawBeats() {
+  const r = state && state.rec;
+  if (!r) return;
+  let beat = -1, counting = false;
+  if (metro && clockOffset !== null) {
+    const now = performance.now() + clockOffset;
+    // Prima del primo battito (conteggio) n è negativo: il resto si riporta fra 0 e beats - 1.
+    const n = Math.floor((now - metro.zeroAt) / metro.beatMs);
+    beat = ((n % metro.beats) + metro.beats) % metro.beats;
+    counting = now < metro.startAt;
+  }
+  if (beat !== lit) {
+    lit = beat;
+    [...$("beats").children].forEach((e, i) => e.classList.toggle("hit", i === beat));
+  }
+  const text = recWanted === true ? "AVVIO..." : recWanted === false ? "ARRESTO..." : !r.on ? "pronto"
+    : counting ? "CONTEGGIO " + (beat + 1) : r.paused ? "IN PAUSA" : r.overdub ? "IN SOVRAINCISIONE" : "IN REGISTRAZIONE";
+  if ($("recState").textContent !== text) $("recState").textContent = text;
+  $("recState").classList.toggle("on", r.on);
+}
+function beatLoop() {
+  if ($("p-rec").classList.contains("sel")) drawBeats();
+  requestAnimationFrame(beatLoop);
+}
+requestAnimationFrame(beatLoop);
+
+$("btnRec").onclick = async () => {
+  if (!state || !state.rec || recWanted !== null) return;
+  recWanted = !state.rec.on;
+  recAskedAt = performance.now();
+  recAskedN = state.rec.n;
+  recError = "";
+  renderRec();
+  try { await api("/api/cmd", {t:"rec", a:recWanted ? "start" : "stop"}); poll(); }
+  catch (e) { recWanted = null; if (e.message !== "pin") recError = "Comando non arrivato al PC: riprova"; renderRec(); }
+};
+$("btnMetro").onclick = () => { if (state && state.metro) queue("metro", {t:"metro", on:!state.metro.on}); };
 
 let fails = 0;
 async function poll() {
@@ -279,7 +406,7 @@ async function poll() {
     fails = 0;
     $("dot").classList.add("on"); $("conn").textContent = state.engine || "connesso";
     render();
-    poll.t = setTimeout(poll, 250);
+    poll.t = setTimeout(poll, $("p-rec").classList.contains("sel") ? 120 : 250);
   } catch (e) {
     if (e.message === "pin") return;  // si riparte dal pulsante ENTRA
     if (++fails > 2) { $("dot").classList.remove("on"); $("conn").textContent = "non connesso"; }

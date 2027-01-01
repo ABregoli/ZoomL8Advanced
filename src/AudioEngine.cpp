@@ -318,6 +318,8 @@ struct AudioEngine::Impl
     RecTransport transport;    // thread audio
     int64_t transportPos = 0;  // thread audio: prossimo campione, prima di from = conteggio
     std::atomic<bool> counting{false};
+    TripleBuffer<MetronomeClock> clockOut;  // thread audio -> GUI
+    MetronomeClock clock;                   // ultimo valore letto dalla GUI
     ClickGenerator click;
     std::vector<float> virtBuf;                 // kVirtualChannels x maxFrames
     std::vector<int64_t> posBacking, posMulti;  // posizione delle basi per campione
@@ -941,6 +943,12 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
             m.metroPos[i] = beats && at + i >= first ? at + i : ClickGenerator::kSilent;
         }
         m.metro.render(m.metroBuf.data(), frames, m.metroPos.data(), true);
+        MetronomeClock ck;
+        ck.running = beats;
+        ck.position = at;
+        ck.startAt = counting ? tr.from : at;
+        ck.steadyUs = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        m.clockOut.write(ck);
         if(counting || freshRolling){
             m.transportPos += frames;
         }
@@ -1620,6 +1628,11 @@ TakePlayer& AudioEngine::takes()
 void AudioEngine::setTakeOutput(int left)
 {
     m_impl->takeOut.store(left);
+}
+MetronomeClock AudioEngine::metronomeClock()
+{
+    m_impl->clockOut.read(m_impl->clock);
+    return m_impl->clock;
 }
 ClickGenerator& AudioEngine::metronome()
 {

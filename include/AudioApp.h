@@ -4489,6 +4489,17 @@ int setlistNext(const Setlist& s, int current);
 int setlistPrevious(const Setlist& s, int current);
 
 /**
+ * @brief Posizione del metronomo di RECORDING in un istante preciso.
+ */
+typedef struct MetronomeClock
+{
+    bool running = false;    // conteggio, registrazione o riascolto in corso
+    int64_t position = 0;    // campione della linea del tempo, negativo durante il conteggio iniziale
+    int64_t startAt = 0;     // fine del conteggio: fino a qui si conta soltanto
+    int64_t steadyUs = 0;    // istante di position, microsecondi di std::chrono::steady_clock
+} MetronomeClock;
+
+/**
  * @brief Motore audio: ingressi, mixer, monitor, effetti e uscite.
  */
 class AudioEngine
@@ -4711,6 +4722,13 @@ TakePlayer& takes();
  * @param left Indice dell'uscita sinistra (la destra è la successiva), -1 = nessuna.
  */
 void setTakeOutput(int left);
+/**
+ * @brief Restituisce il tempo della registrazione o del riascolto, per mostrare i battiti altrove.
+ *
+ * Solo thread GUI.
+ * @return Posizione e istante dell'ultimo blocco elaborato.
+ */
+MetronomeClock metronomeClock();
 /**
  * @brief Restituisce il metronomo di RECORDING, sulle stesse uscite del riascolto e mai registrato.
  *
@@ -5078,17 +5096,17 @@ inline constexpr std::array<const char*, 8> kRemoteLiveActions = {
  */
 typedef struct RemoteCommand
 {
-    enum class Type { Fader, Pan, Mute, Solo, MasterFader, MasterMute, SendLevel, SendMute, MonitorFader, MonitorMute, Live };
+    enum class Type { Fader, Pan, Mute, Solo, MasterFader, MasterMute, SendLevel, SendMute, MonitorFader, MonitorMute, Live, Record, Metronome };
     Type type = Type::Fader;
     int strip = -1;   // indice globale della striscia (MixerModel::strip)
     int bus = -1;     // monitor 0..kMonitorBuses-1
     float value = 0;  // dB per fader e mandate, -1..1 per il pan
-    bool on = false;  // mute / solo
+    bool on = false;  // mute / solo, registrazione avviata, metronomo acceso
     int action = -1;  // indice in kRemoteLiveActions
 } RemoteCommand;
 
 /**
- * @brief Interpreta un comando JSON, per esempio {"t":"fader","s":3,"pos":0.76} ("pos" = corsa 0..1 del fader, oppure "v" = dB), {"t":"mute","s":2,"on":true}, {"t":"send","m":0,"s":4,"pos":0.5}, {"t":"live","a":"nextSong"}.
+ * @brief Interpreta un comando JSON, per esempio {"t":"fader","s":3,"pos":0.76} ("pos" = corsa 0..1 del fader, oppure "v" = dB), {"t":"mute","s":2,"on":true}, {"t":"send","m":0,"s":4,"pos":0.5}, {"t":"live","a":"nextSong"}, {"t":"rec","a":"start"} o "stop", {"t":"metro","on":true}.
  *
  * Controlla tipi e intervalli; l'esistenza della striscia la verifica la GUI.
  * @param j Oggetto JSON.

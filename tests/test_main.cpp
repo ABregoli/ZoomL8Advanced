@@ -4282,15 +4282,20 @@ static void testMetronome()
         rig.e.startTransport(0, 9600, false);
         rig.run(38, silence);
         CHECK(rig.e.countingIn() && rig.e.metronome().currentBeat() == 0);
+        // Ultimo blocco del conteggio: comincia 256 campioni prima della partenza.
+        auto clock = rig.e.metronomeClock();
+        CHECK(clock.running && clock.position == -256 && clock.startAt == 0 && clock.steadyUs > 0);
         rig.run(100, silence);
         CHECK(!rig.e.countingIn());
+        clock = rig.e.metronomeClock();
+        CHECK(clock.running && clock.position == 99 * 256 && clock.startAt == clock.position);
         const auto st = rec.stop();
         CHECK(st.frames == 100u * 256u - kDelay);
         const auto d = readWav(rec.files()[0], ch, rate, bits);
         CHECK(peakNear(d, 0) == 0 && peakNear(d, 9600) == 9600 && peakNear(d, 19200) == 19200);
         rig.e.stopTransport();
         rig.run(20, silence);
-        CHECK(rig.e.metronome().currentBeat() == -1);
+        CHECK(rig.e.metronome().currentBeat() == -1 && !rig.e.metronomeClock().running);
     }
     {
         // Sovraincisione da metà: il riascolto aspetta il conteggio e i battiti seguono il brano.

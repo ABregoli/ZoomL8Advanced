@@ -240,6 +240,18 @@ Se chiudi il programma durante una registrazione, scegli **Salva e chiudi**.
 
 <img src="img/telefono-monitor.png" alt="Pagina sul telefono: mandate del monitor" width="280">
 
+**Registrare dal telefono**
+
+1. Sul PC, in **RECORDING**, scegli le tracce e, se lo vuoi, BPM, metrica e
+   conteggio del metronomo (procedura 20).
+2. Sul telefono apri la scheda **REC**. **METRONOMO** lo accende o lo spegne.
+3. Premi **REGISTRA** (o **SOVRAINCIDI**, se sul PC è acceso OVERDUB): parte il
+   conteggio e i pallini scorrono a tempo, il primo in arancio. **STOP** per finire.
+4. Riascolta e salva sul PC. Se non parte, il motivo compare sotto i pallini.
+
+I pallini si muovono durante registrazione e riascolto, a metronomo acceso. Chi ha il
+PIN può anche registrare.
+
 ## 9. Recuperare una registrazione dopo un blocco
 
 Non serve fare nulla: al riavvio il programma ripara le sessioni rimaste

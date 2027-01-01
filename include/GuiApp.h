@@ -2435,6 +2435,9 @@ private:
     std::string m_remError;
     unsigned m_remTick = 0;
     std::vector<RemoteCommand> m_remPending;  // comandi LIVE in attesa che si chiuda un menu
+    MetronomeClock m_remClock;                // tempo del metronomo per i telefoni
+    unsigned m_remRecCount = 0;               // comandi di registrazione eseguiti: la pagina sa quando il suo è arrivato
+    std::string m_remRecText;                 // esito dell'ultimo comando di registrazione dal telefono
     bool m_remBusy = false;                   // un comando ha aperto una finestra modale: niente comandi annidati
     float m_remMaster[2] = {-90.0f, -90.0f};  // dB, con caduta come i meter
     float m_remMon[kMonitorBuses][2] = {};
@@ -3251,6 +3254,11 @@ void updateRemote();
  * @param c Comando da applicare.
  */
 void applyRemoteCommand(const RemoteCommand& c);
+/**
+ * @brief Avvia o ferma la registrazione su richiesta del telefono.
+ * @param start true per avviare, false per fermare.
+ */
+void remoteRecord(bool start);
 /**
  * @brief Serializza lo stato per il telefono.
  * @return Testo JSON dello stato.
