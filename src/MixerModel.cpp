@@ -126,6 +126,19 @@ std::vector<std::string> sanitizeConfig(AppConfig& cfg)
         fixes.push_back("antiLarsen.maxCutDb fuori range (-30..-3), uso -12");
         al.maxCutDb = -12.0f;
     }
+    auto& rv = cfg.review;
+    if(rv.outputPair >= kMaxOutputPairs){
+        fixes.push_back("review.outputPair fuori range (0..23), uso 0");
+        rv.outputPair = 0;
+    }
+    if(!(rv.levelDb >= -40.0f && rv.levelDb <= 6.0f)){
+        fixes.push_back("review.levelDb fuori range (-40..6), uso 0");
+        rv.levelDb = 0.0f;
+    }
+    if(rv.latencyMs != -1.0f && !(rv.latencyMs >= 0.0f && rv.latencyMs <= 1000.0f)){
+        fixes.push_back("review.latencyMs fuori range (-1, 0..1000), uso -1 (automatico)");
+        rv.latencyMs = -1.0f;
+    }
     auto& ck = cfg.click;
     if(!(ck.bpm >= 30.0f && ck.bpm <= 300.0f)){
         fixes.push_back("click.bpm fuori range (30..300), uso 120");
@@ -287,6 +300,11 @@ ConfigResult parseConfig(std::string_view jsonText, AppConfig& out)
         readField(*it, "backing", cfg.recording.backing, r.warnings, "recording");
         readField(*it, "click", cfg.recording.click, r.warnings, "recording");
     }
+    if(auto it = j.find("review"); it != j.end() && it->is_object()){
+        readField(*it, "outputPair", cfg.review.outputPair, r.warnings, "review");
+        readField(*it, "levelDb", cfg.review.levelDb, r.warnings, "review");
+        readField(*it, "latencyMs", cfg.review.latencyMs, r.warnings, "review");
+    }
     if(auto it = j.find("click"); it != j.end() && it->is_object()){
         readField(*it, "enabled", cfg.click.enabled, r.warnings, "click");
         readField(*it, "bpm", cfg.click.bpm, r.warnings, "click");
@@ -379,6 +397,10 @@ std::string configToJson(const AppConfig& cfg)
           {"monitors", cfg.recording.monitors},
           {"backing", cfg.recording.backing},
           {"click", cfg.recording.click}}},
+        {"review",
+         {{"outputPair", cfg.review.outputPair},
+          {"levelDb", cfg.review.levelDb},
+          {"latencyMs", cfg.review.latencyMs}}},
         {"click",
          {{"enabled", cfg.click.enabled},
           {"bpm", cfg.click.bpm},

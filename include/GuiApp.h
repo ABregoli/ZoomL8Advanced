@@ -16,6 +16,9 @@
 #include <functional>
 #include <chrono>
 #include <memory>
+#include <atomic>
+#include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,18 +34,95 @@ class Fl_Light_Button;
 class Fl_Multi_Browser;
 class Fl_Progress;
 class Fl_Scroll;
-class Fl_Tabs;
 class Fl_Value_Input;
 class Fl_Window;
+class Fl_Wizard;
 
 namespace zl8::gui {
+
+// Colori di base del tema scuro in stile Windows 11. Lo sfondo delle schermate è
+// FL_BACKGROUND_COLOR (applyL8Theme()).
+inline const Fl_Color kNavColor = fl_rgb_color(24, 24, 24);      // barre di navigazione e di stato
+inline const Fl_Color kCardColor = fl_rgb_color(43, 43, 43);     // riquadri sopra lo sfondo
+inline const Fl_Color kAccentColor = fl_rgb_color(230, 120, 30);  // arancio dello L-8
 
 /**
  * @brief Applica il tema grafico dell'applicazione.
  *
- * Palette ispirata al pannello dello Zoom L-8 (CustomWidgets.cpp).
+ * Tema scuro in stile Windows 11 (angoli arrotondati, superfici piatte) con l'arancio dello
+ * Zoom L-8 come colore principale (CustomWidgets.cpp).
  */
 void applyL8Theme();
+
+/**
+ * @brief Barra di navigazione orizzontale in stile Windows 11.
+ *
+ * Usata due volte nella finestra principale: gruppi di schermate e schermate del gruppo scelto.
+ * L'etichetta del widget, se c'è, è il titolo a sinistra. Se le voci non ci stanno il testo si
+ * rimpicciolisce. Non prende il focus, così i tasti di LIVE restano alla finestra. La callback
+ * parte quando l'utente sceglie una voce.
+ */
+class NavBar : public Fl_Widget
+{
+private:
+    std::vector<std::string> m_items;
+    std::vector<int> m_left, m_width;  // posizione delle voci, calcolata da draw()
+    int m_value = 0;
+    int m_hover = -1;   // voce sotto il mouse
+    int m_pushed = -1;  // voce su cui è iniziato il clic
+    int m_textSize;
+
+/**
+ * @brief Calcola posizione e larghezza delle voci e imposta il carattere.
+ */
+void layoutItems();
+/**
+ * @brief Cerca la voce sotto il mouse.
+ * @return Indice della voce, -1 se non c'è.
+ */
+int itemAtMouse() const;
+
+public:
+/**
+ * @brief Crea un oggetto NavBar.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ * @param textSize Dimensione massima del testo delle voci.
+ * @param label Titolo a sinistra, nullptr = nessuno.
+ */
+NavBar(int x, int y, int w, int h, int textSize, const char* label = nullptr);
+/**
+ * @brief Imposta le voci e quella scelta, senza chiamare la callback.
+ * @param items Testi delle voci.
+ * @param value Indice della voce scelta.
+ */
+void setItems(const std::vector<std::string>& items, int value);
+/**
+ * @brief Imposta la voce scelta, senza chiamare la callback.
+ * @param v Indice della voce.
+ */
+void value(int v);
+/**
+ * @brief Restituisce la voce scelta.
+ * @return Indice della voce.
+ */
+int value() const
+{
+    return m_value;
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce gli eventi del widget.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
+};
 
 /**
  * @brief Disegna l'icona di un tipo di sorgente.
@@ -1098,6 +1178,212 @@ void draw() override;
 int handle(int event) override;
 };
 
+/**
+ * @brief Linea del tempo di una registrazione: una corsia per traccia, righello, testina e zoom.
+ *
+ * A sinistra di ogni corsia: ON/OFF dell'ascolto, nome e volume (trascinamento, doppio clic = 0 dB).
+ * Clic o trascinamento sul tempo = sposta la testina. Rotella = scorre le tracce, Ctrl+rotella =
+ * zoom, Maiusc+rotella = scorre il tempo. Disegnata dal codice: dipende dal numero di tracce.
+ */
+class TakeTimeline : public Fl_Widget
+{
+public:
+    /**
+     * @brief Traccia mostrata in una corsia.
+     */
+    typedef struct Lane
+    {
+        std::string name;
+        bool listen = true;
+        float gainDb = 0.0f;
+        double start = 0.0;   // inizio in secondi
+        double length = 0.0;  // durata in secondi
+        unsigned take = 0;    // oltre 0 = sovraincisione
+        std::vector<float> peaks;
+    } Lane;
+
+private:
+    enum class Drag { None, Seek, Gain };
+    std::vector<Lane> m_lanes;
+    double m_duration = 0.0, m_position = 0.0;
+    double m_viewStart = 0.0, m_viewLength = 0.0;  // parte visibile; 0 = tutta
+    double m_recordFrom = -1.0;                    // inizio della sovraincisione in corso, -1 = nessuna
+    double m_dragSec = -1.0;                       // testina trascinata, -1 = nessuna
+    size_t m_firstLane = 0;
+    size_t m_dragLane = 0;
+    Drag m_drag = Drag::None;
+    std::string m_message;
+
+/**
+ * @brief Restituisce la larghezza della parte sinistra delle corsie.
+ * @return Larghezza in pixel.
+ */
+int headWidth() const;
+/**
+ * @brief Restituisce l'altezza di una corsia.
+ * @return Altezza in pixel.
+ */
+int laneHeight() const;
+/**
+ * @brief Restituisce il numero di corsie visibili.
+ * @return Numero di corsie, almeno 1.
+ */
+size_t visibleLanes() const;
+/**
+ * @brief Restituisce la durata visibile.
+ * @return Durata in secondi.
+ */
+double viewLength() const;
+/**
+ * @brief Converte un tempo nella coordinata orizzontale.
+ * @param sec Tempo in secondi.
+ * @return Coordinata in pixel, anche fuori dal widget.
+ */
+int xOf(double sec) const;
+/**
+ * @brief Converte una coordinata orizzontale nel tempo.
+ * @param px Coordinata in pixel.
+ * @return Tempo in secondi, entro la durata.
+ */
+double secAt(int px) const;
+/**
+ * @brief Cambia la parte visibile, entro la durata.
+ * @param start Inizio in secondi.
+ * @param length Durata visibile in secondi.
+ */
+void setView(double start, double length);
+/**
+ * @brief Disegna il righello dei tempi.
+ */
+void drawRuler();
+/**
+ * @brief Disegna una corsia.
+ * @param i Indice della traccia.
+ * @param top Coordinata superiore in pixel.
+ */
+void drawLane(size_t i, int top);
+/**
+ * @brief Imposta il volume della corsia trascinata dalla posizione del mouse.
+ */
+void dragGain();
+
+public:
+    std::function<void(double sec)> m_onSeek;
+    std::function<void(size_t lane, bool on)> m_onListen;
+    std::function<void(size_t lane, float gainDb, bool done)> m_onGain;  // done = mouse rilasciato
+
+/**
+ * @brief Crea un oggetto TakeTimeline.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+TakeTimeline(int x, int y, int w, int h);
+/**
+ * @brief Imposta le tracce. Lo zoom resta se la durata non cambia.
+ * @param lanes Tracce da mostrare.
+ * @param duration Durata totale in secondi.
+ */
+void setLanes(std::vector<Lane> lanes, double duration);
+/**
+ * @brief Imposta la forma d'onda di una traccia.
+ * @param lane Indice della traccia.
+ * @param peaks Picchi, 0..1.
+ */
+void setPeaks(size_t lane, std::vector<float> peaks);
+/**
+ * @brief Imposta la testina; se esce dalla parte visibile la vista la segue.
+ * @param sec Posizione in secondi.
+ */
+void setPosition(double sec);
+/**
+ * @brief Segna in rosso la sovraincisione in corso e blocca lo spostamento.
+ * @param fromSec Inizio in secondi, -1 = nessuna.
+ */
+void setRecordFrom(double fromSec);
+/**
+ * @brief Imposta il testo mostrato quando non ci sono tracce.
+ * @param text Testo da mostrare.
+ */
+void setMessage(const std::string& text);
+/**
+ * @brief Ingrandisce o riduce attorno alla testina.
+ * @param factor Fattore sulla durata visibile: sotto 1 ingrandisce, 0 = mostra tutto.
+ */
+void zoom(double factor);
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const TakeTimeline& o);
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
+};
+
+/**
+ * @brief Ingressi da registrare nella sovraincisione: una casella per ingresso, rossa se scelta.
+ *
+ * Come i tasti REC/PLAY dello L-8. Disegnata dal codice: dipende dal numero di ingressi.
+ */
+class ArmBar : public Fl_Widget
+{
+private:
+    std::vector<std::string> m_names;
+    std::vector<bool> m_armed;
+
+/**
+ * @brief Calcola colonne e righe delle caselle.
+ * @param cols Numero di colonne.
+ * @param rows Numero di righe.
+ */
+void grid(int& cols, int& rows) const;
+
+public:
+    std::function<void(size_t input, bool on)> m_onToggle;
+
+/**
+ * @brief Crea un oggetto ArmBar.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+ArmBar(int x, int y, int w, int h);
+/**
+ * @brief Imposta gli ingressi; ridisegna solo se qualcosa è cambiato.
+ * @param names Nomi degli ingressi.
+ * @param armed Ingressi scelti.
+ */
+void setInputs(const std::vector<std::string>& names, const std::vector<bool>& armed);
+/**
+ * @brief Riprende lo stato da un altro widget dello stesso tipo.
+ * @param o Oggetto da cui copiare lo stato.
+ */
+void adoptState(const ArmBar& o)
+{
+    setInputs(o.m_names, o.m_armed);
+}
+/**
+ * @brief Disegna il contenuto.
+ */
+void draw() override;
+/**
+ * @brief Gestisce un evento FLTK.
+ * @param event Evento FLTK.
+ * @return 1 se l'evento è stato gestito, altrimenti 0.
+ */
+int handle(int event) override;
+};
+
 // Schermate previste dalle specifiche (sezione 14).
 enum class Screen {
     // I 4 monitor stanno nella schermata MIXER (tasti MASTER / MONITOR 1-4).
@@ -1556,7 +1842,11 @@ private:
     AppConfig& m_cfg;
     const AppPaths& m_paths;
     AudioEngine& m_engine;
-    Fl_Tabs* m_tabs = nullptr;
+    NavBar* m_groupBar = nullptr;     // gruppi di schermate
+    NavBar* m_pageBar = nullptr;      // schermate del gruppo scelto
+    Fl_Wizard* m_pages = nullptr;     // contiene le schermate, una visibile alla volta
+    size_t m_group = 0;               // gruppo scelto
+    std::vector<Screen> m_groupPage;  // ultima schermata aperta di ogni gruppo
     Fl_Box* m_status = nullptr;
     std::string m_statusText;
     std::chrono::steady_clock::time_point m_statusHoldUntil{};
@@ -1844,6 +2134,37 @@ private:
     unsigned m_recMeterIn = 0;
     std::chrono::steady_clock::time_point m_recSpaceAt{};
 
+    // Riascolto e sovraincisione (RECORDING, colonna destra)
+    std::filesystem::path m_takeDir;  // sessione aperta; vuoto = nessuna
+    bool m_takePending = false;       // ancora in "Da salvare"
+    SessionInfo m_takeInfo;
+    bool m_overdubbing = false;
+    int64_t m_odStart = 0;           // inizio della sovraincisione, in campioni
+    std::vector<bool> m_odArmed;     // ingressi scelti
+    double m_measuredLatMs = -1.0;   // dalla misura in SETTINGS, -1 = non fatta
+    std::thread m_takeWaveThread;
+    std::atomic<bool> m_takeWaveCancel{false};
+    std::mutex m_takeWaveMutex;
+    std::vector<std::pair<std::string, std::vector<float>>> m_takeWaveReady;  // file calcolati dal thread
+    std::map<std::string, std::vector<float>> m_takePeaks;                    // forme d'onda per file (GUI)
+    TakeTimeline* m_rvLine = nullptr;
+    ArmBar* m_rvArm = nullptr;
+    LitButton* m_rvPlay = nullptr;
+    LitButton* m_rvOverdub = nullptr;
+    Fl_Button* m_rvStart = nullptr;
+    Fl_Button* m_rvSave = nullptr;
+    Fl_Button* m_rvDiscard = nullptr;
+    Fl_Button* m_rvUndo = nullptr;
+    Fl_Button* m_rvOpen = nullptr;
+    Fl_Button* m_rvClose = nullptr;
+    Fl_Box* m_rvTime = nullptr;
+    std::string m_rvTimeText;
+    Fl_Box* m_rvInfo = nullptr;
+    std::string m_rvInfoText;
+    Fl_Choice* m_rvOut = nullptr;
+    Fl_Value_Input* m_rvLevel = nullptr;
+    Fl_Value_Input* m_rvLatency = nullptr;
+
     /**
      * @brief Controlli e stato di un lettore di basi.
      *
@@ -2097,7 +2418,7 @@ private:
  * @param w Larghezza in pixel.
  * @param h Altezza in pixel.
  */
-void buildScreens(int w, int h);  // tutte le schermate, nell'area sotto le schede
+void buildScreens(int w, int h);  // tutte le schermate, nell'area sotto la navigazione
 /**
  * @brief Ricostruisce le schermate alla misura attuale.
  */
@@ -2108,9 +2429,10 @@ void relayout();                  // ricostruzione alla misura attuale
  */
 static void relayoutCb(void* self);
 /**
- * @brief Adatta i testi delle schede alla larghezza.
+ * @brief Apre un gruppo di schermate sull'ultima usata.
+ * @param group Indice del gruppo.
  */
-void fitTabLabels();  // testo delle schede adatto alla larghezza
+void showGroup(size_t group);
 /**
  * @brief Costruisce la schermata indicata.
  * @param s Schermata.
@@ -2354,6 +2676,84 @@ void refreshRecordingControls();
  * @return Le sorgenti da registrare.
  */
 std::vector<RecordSource> recordingSources() const;
+/**
+ * @brief Costruisce i controlli di riascolto e sovraincisione, sotto i livelli di RECORDING.
+ * @param x Coordinata sinistra in pixel.
+ * @param y Coordinata superiore in pixel.
+ * @param w Larghezza in pixel.
+ * @param h Altezza in pixel.
+ */
+void buildReview(int x, int y, int w, int h);
+/**
+ * @brief Avvia la sovraincisione degli ingressi scelti dal punto della testina.
+ */
+void startOverdub();
+/**
+ * @brief Completa m_recInfo con l'esito della registrazione o della sovraincisione appena fermata.
+ * @param st Stato finale del registratore.
+ */
+void completeRecordingInfo(const Recorder::Status& st);
+/**
+ * @brief Sceglie le tracce da ascoltare in una registrazione nuova: gli strumenti, non i mix.
+ * @param info Descrizione della sessione, aggiornata.
+ */
+void chooseListenedTracks(SessionInfo& info) const;
+/**
+ * @brief Apre una sessione nel riascolto.
+ * @param dir Cartella della sessione.
+ * @param pending true se è ancora da salvare.
+ * @param posSec Posizione iniziale in secondi.
+ * @return true se l'operazione riesce, altrimenti false.
+ */
+bool openTake(const std::filesystem::path& dir, bool pending, double posSec = 0.0);
+/**
+ * @brief Chiude la sessione aperta nel riascolto; i file restano dove sono.
+ */
+void closeTake();
+/**
+ * @brief Ferma il calcolo delle forme d'onda.
+ */
+void stopTakeWaves();
+/**
+ * @brief Calcola in un thread le forme d'onda che mancano.
+ */
+void startTakeWaves();
+/**
+ * @brief Sposta la registrazione in esame nella cartella di destinazione, con il nome scritto in RECORDING.
+ * @param reopen true per lasciarla aperta nel riascolto.
+ * @param error Messaggio in caso di errore.
+ * @return true se non c'è più niente da salvare, altrimenti false (la registrazione resta in esame).
+ */
+bool saveTake(bool reopen, std::string& error);
+/**
+ * @brief Riapre la registrazione da salvare più recente, se non ce n'è un'altra aperta.
+ */
+void reopenPendingTake();
+/**
+ * @brief Alla chiusura del programma chiede che cosa fare della registrazione in esame.
+ * @return false se l'utente annulla la chiusura.
+ */
+bool askPendingTake();
+/**
+ * @brief Applica al lettore uscita, volume generale e volumi delle tracce.
+ */
+void applyTakeMix();
+/**
+ * @brief Salva in InfoSessione.json ascolto e volumi delle tracce.
+ */
+void storeTakeMix();
+/**
+ * @brief Riempie l'elenco delle uscite del riascolto.
+ */
+void refreshTakeOutputs();
+/**
+ * @brief Aggiorna testi e pulsanti attivi del riascolto.
+ */
+void refreshTakeControls();
+/**
+ * @brief Aggiorna testina, tempo e forme d'onda del riascolto. Chiamata dal timer.
+ */
+void updateTake();
 /**
  * @brief Costruisce la schermata BACKING TRACK.
  * @param x Coordinata sinistra in pixel.

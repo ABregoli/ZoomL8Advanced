@@ -147,6 +147,17 @@ typedef struct RecordingSettings
     bool click = false;     // click (Fase 8)
 } RecordingSettings;
 
+inline constexpr unsigned kMaxOutputPairs = 24;  // coppie di uscite (kMixerMaxChannels / 2)
+/**
+ * @brief Riascolto e sovraincisione: uscita, volume e ritardo. Valgono per il PC, non per il brano.
+ */
+typedef struct ReviewSettings
+{
+    unsigned outputPair = 0;  // coppia di uscite: 0 = uscite 1-2, 1 = uscite 3-4...
+    float levelDb = 0.0f;     // volume generale del riascolto, -40..6 dB
+    float latencyMs = -1.0f;  // ritardo da compensare nella sovraincisione; -1 = automatico
+} ReviewSettings;
+
 /**
  * @brief Click / metronomo (Fase 8).
  */
@@ -223,6 +234,7 @@ typedef struct AppConfig
     AnalyzerSettings analyzer;
     AntiLarsenSettings antiLarsen;
     RecordingSettings recording;
+    ReviewSettings review;
     ClickSettings click;
     LiveSettings live;
     UpdateSettings updates;
@@ -2663,6 +2675,16 @@ typedef struct RecordTaps
 } RecordTaps;
 
 /**
+ * @brief Opzioni di avvio del registratore, usate dalla sovraincisione.
+ */
+typedef struct RecordOptions
+{
+    bool followTransport = false;  // registra solo mentre il riascolto avanza (stesso campione di partenza)
+    uint64_t skipFrames = 0;       // campioni iniziali da scartare: ritardo di andata e ritorno
+    unsigned firstNumber = 1;      // numero del primo file; oltre 1 non sovrascrive mai un file esistente
+} RecordOptions;
+
+/**
  * @brief Registratore multitraccia.
  */
 class Recorder
@@ -2717,10 +2739,11 @@ Recorder& operator=(const Recorder&) = delete;
  * @param sampleRate Frequenza di campionamento in Hz.
  * @param format Formato dei campioni.
  * @param error Messaggio in caso di errore.
+ * @param options Opzioni della sovraincisione, facoltative.
  * @return true se l'operazione riesce; altrimenti false e il motivo in error.
  */
 bool start(const std::filesystem::path& audioDir, const std::vector<RecordSource>& sources,
-           unsigned sampleRate, SampleFormat format, std::string& error);
+           unsigned sampleRate, SampleFormat format, std::string& error, const RecordOptions& options = {});
 /**
  * @brief Mette in pausa o riprende la registrazione.
  * @param paused true per mettere in pausa.
@@ -2753,8 +2776,9 @@ bool active() const;  // Recording o Paused
  * Thread audio: non alloca, non blocca, non fa I/O.
  * @param taps Segnali del blocco.
  * @param frames Numero di campioni per canale.
+ * @param transport true se in questo blocco il riascolto sta avanzando.
  */
-void capture(const RecordTaps& taps, unsigned frames) noexcept;
+void capture(const RecordTaps& taps, unsigned frames, bool transport = true) noexcept;
 };
 
 /**
@@ -2787,6 +2811,22 @@ std::string defaultSessionName();  // "Sessione_AAAA-MM-GG_hh-mm-ss"
  */
 bool createSessionFolders(const std::filesystem::path& root, const std::string& name,
                           std::filesystem::path& sessionDir, std::string& error);
+// Le registrazioni appena fermate restano in <registrazioni>/Da salvare finché l'utente
+// non le salva (spostamento della cartella) o non le scarta.
+inline constexpr const char* kPendingFolder = "Da salvare";
+
+/**
+ * @brief Posto di una traccia nella linea del tempo della sessione e suo ascolto.
+ */
+typedef struct TrackTake
+{
+    uint64_t offsetFrames = 0;  // inizio del file nella linea del tempo
+    uint64_t frames = 0;        // durata del file
+    unsigned take = 0;          // 0 = registrazione originale, 1, 2... = sovraincisioni
+    bool listen = true;         // si sente nel riascolto
+    float gainDb = 0.0f;        // volume nel riascolto, -40..6 dB
+} TrackTake;
+
 /**
  * @brief Descrizione della sessione (InfoSessione.json).
  */
@@ -2799,9 +2839,11 @@ typedef struct SessionInfo
     SampleFormat format = SampleFormat::Pcm24;
     std::vector<RecordSource> sources;
     std::vector<std::string> files;  // relativi alla cartella della sessione
+    std::vector<TrackTake> takes;    // uno per sorgente; vuoto = tutte le tracce dall'inizio
     uint64_t frames = 0;
     uint64_t droppedFrames = 0;
     std::string device;
+    bool recovered = false;  // riparata dopo una chiusura improvvisa
 } SessionInfo;
 /**
  * @brief Serializza la descrizione di una sessione.
@@ -2809,6 +2851,65 @@ typedef struct SessionInfo
  * @return Testo JSON della sessione.
  */
 std::string sessionInfoToJson(const SessionInfo& info);
+/**
+ * @brief Legge la descrizione di una sessione.
+ *
+ * Le tracce con un percorso fuori dalla cartella della sessione vengono ignorate.
+ * @param sessionDir Cartella della sessione.
+ * @param info Descrizione letta; sources, files e takes hanno la stessa lunghezza.
+ * @param error Messaggio in caso di errore.
+ * @return true se l'operazione riesce; altrimenti false e il motivo in error.
+ */
+bool readSessionInfo(const std::filesystem::path& sessionDir, SessionInfo& info, std::string& error);
+/**
+ * @brief Percorso del file di una traccia.
+ * @param sessionDir Cartella della sessione.
+ * @param info Descrizione della sessione.
+ * @param track Indice della traccia.
+ * @return Percorso completo, vuoto se l'indice non esiste.
+ */
+std::filesystem::path sessionTrackPath(const std::filesystem::path& sessionDir, const SessionInfo& info, size_t track);
+/**
+ * @brief Durata della sessione: fine della traccia che arriva più lontano.
+ * @param info Descrizione della sessione.
+ * @return Durata in campioni.
+ */
+uint64_t sessionLength(const SessionInfo& info);
+/**
+ * @brief Cerca le registrazioni non ancora salvate né scartate.
+ * @param recordingsRoot Cartella delle registrazioni.
+ * @return Cartelle trovate, la più recente in fondo.
+ */
+std::vector<std::filesystem::path> findPendingSessions(const std::filesystem::path& recordingsRoot);
+/**
+ * @brief Salva una registrazione in esame: la sposta nella cartella di destinazione.
+ *
+ * Nessun file della sessione deve essere aperto. Non sovrascrive mai: se il nome esiste usa Nome_2,
+ * Nome_3... In caso di errore la registrazione resta dov'era.
+ * @param pendingDir Cartella della registrazione in esame.
+ * @param recordingsRoot Cartella di destinazione.
+ * @param name Nome da dare alla sessione.
+ * @param savedDir Cartella salvata.
+ * @param error Messaggio in caso di errore.
+ * @return true se l'operazione riesce; altrimenti false e il motivo in error.
+ */
+bool savePendingSession(const std::filesystem::path& pendingDir, const std::filesystem::path& recordingsRoot,
+                        const std::string& name, std::filesystem::path& savedDir, std::string& error);
+/**
+ * @brief Elimina una registrazione in esame. Rifiuta le cartelle fuori da "Da salvare".
+ * @param pendingDir Cartella della registrazione in esame.
+ * @param error Messaggio in caso di errore.
+ * @return true se l'operazione riesce; altrimenti false e il motivo in error.
+ */
+bool discardPendingSession(const std::filesystem::path& pendingDir, std::string& error);
+/**
+ * @brief Elimina i file dell'ultima sovraincisione e aggiorna InfoSessione.json.
+ * @param sessionDir Cartella della sessione.
+ * @param info Descrizione della sessione, aggiornata.
+ * @param error Messaggio in caso di errore.
+ * @return true se l'operazione riesce; altrimenti false e il motivo in error.
+ */
+bool removeLastTake(const std::filesystem::path& sessionDir, SessionInfo& info, std::string& error);
 
 /**
  * @brief Ripara l'intestazione di un file WAV interrotto.
@@ -3175,6 +3276,142 @@ uint64_t underruns() const;  // campioni mancanti (decodifica troppo lenta)
  * @param positions Posizione della base per ogni campione, facoltativa.
  */
 void render(float* const* out, unsigned frames, int64_t* positions) noexcept;
+};
+
+/**
+ * @brief Riascolto di una sessione: tutte le tracce insieme, ognuna dal suo punto della linea del tempo.
+ *
+ * Un thread legge i file e mette i campioni di tutte le tracce, interlacciati, in una sola coda;
+ * il callback li somma in stereo con il volume di ogni traccia. Non passa dal mixer. Se il disco
+ * resta indietro i campioni mancanti diventano silenzio e la posizione avanza lo stesso: una
+ * sovraincisione in corso resta allineata.
+ */
+class TakePlayer
+{
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+
+public:
+    /**
+     * @brief Traccia da riascoltare.
+     */
+    typedef struct Track
+    {
+        std::filesystem::path path;
+        uint64_t offsetFrames = 0;  // inizio nella linea del tempo, alla frequenza del file
+    } Track;
+    static constexpr unsigned kMaxTracks = 128;
+    static constexpr unsigned kMaxBlock = 4096;
+    static constexpr double kQueueSeconds = 1.0;
+
+/**
+ * @brief Crea un oggetto TakePlayer.
+ */
+TakePlayer();
+/**
+ * @brief Libera le risorse dell'oggetto.
+ */
+~TakePlayer();
+/**
+ * @brief Copia non consentita.
+ */
+TakePlayer(const TakePlayer&) = delete;
+/**
+ * @brief Assegnazione non consentita.
+ * @return Riferimento a questo oggetto.
+ */
+TakePlayer& operator=(const TakePlayer&) = delete;
+
+// --- Thread GUI ---------------------------------------------------------
+/**
+ * @brief Apre le tracce e si prepara dall'inizio. Quelle illeggibili restano mute.
+ * @param tracks Tracce da riascoltare.
+ * @param error Messaggio in caso di errore.
+ * @param warning Tracce non lette, facoltativo.
+ * @return true se almeno una traccia è leggibile; altrimenti false e il motivo in error.
+ */
+bool load(const std::vector<Track>& tracks, std::string& error, std::string* warning = nullptr);
+/**
+ * @brief Chiude i file e svuota il lettore.
+ */
+void unload();
+/**
+ * @brief Indica se ci sono tracce aperte.
+ * @return true se ci sono tracce aperte, altrimenti false.
+ */
+bool loaded() const;
+/**
+ * @brief Imposta la frequenza di uscita. Chiamata da AudioEngine::prepare (motore fermo).
+ * @param sampleRate Frequenza di campionamento in Hz.
+ */
+void setOutputRate(unsigned sampleRate);
+/**
+ * @brief Avvia il riascolto dal punto attuale, o dall'inizio se è alla fine.
+ * @param pastEnd true per proseguire in silenzio oltre la fine (sovraincisione).
+ */
+void play(bool pastEnd = false);
+/**
+ * @brief Ferma il riascolto nel punto attuale.
+ */
+void pause();
+/**
+ * @brief Indica se il riascolto è in corso.
+ * @return true se il riascolto è in corso, altrimenti false.
+ */
+bool playing() const;
+/**
+ * @brief Sposta il riascolto.
+ * @param frame Posizione in campioni, alla frequenza di uscita.
+ * @return Posizione effettiva, entro la durata.
+ */
+int64_t seekFrame(int64_t frame);
+/**
+ * @brief Sposta il riascolto.
+ * @param seconds Posizione in secondi.
+ */
+void seek(double seconds);
+/**
+ * @brief Restituisce la posizione in campioni, alla frequenza di uscita.
+ * @return La posizione in campioni.
+ */
+int64_t positionFrames() const;
+/**
+ * @brief Restituisce la posizione in secondi.
+ * @return La posizione in secondi.
+ */
+double position() const;
+/**
+ * @brief Restituisce la durata in secondi.
+ * @return La durata in secondi.
+ */
+double duration() const;
+/**
+ * @brief Imposta il volume di una traccia, con effetto immediato.
+ * @param track Indice della traccia.
+ * @param gain Guadagno lineare, 0 = muta.
+ */
+void setTrackGain(size_t track, float gain);
+/**
+ * @brief Imposta il volume generale.
+ * @param gain Guadagno lineare.
+ */
+void setLevel(float gain);
+/**
+ * @brief Restituisce i campioni mancati per lettura lenta.
+ * @return I campioni mancati per lettura lenta.
+ */
+uint64_t underruns() const;
+
+// --- Thread audio -------------------------------------------------------
+/**
+ * @brief Produce il prossimo blocco stereo (silenzio se fermo).
+ * @param outL Canale sinistro.
+ * @param outR Canale destro.
+ * @param frames Numero di campioni per canale.
+ * @return true se in questo blocco il riascolto è avanzato.
+ */
+bool render(float* outL, float* outR, unsigned frames) noexcept;
 };
 
 /**
@@ -4426,6 +4663,16 @@ int activeSlot() const;
  * @param fadeSec Durata della dissolvenza in secondi.
  */
 void setActiveSlot(int slot, float fadeSec);
+/**
+ * @brief Restituisce il lettore per riascoltare e sovraincidere le registrazioni.
+ * @return Il lettore delle registrazioni.
+ */
+TakePlayer& takes();
+/**
+ * @brief Sceglie le uscite del riascolto.
+ * @param left Indice dell'uscita sinistra (la destra è la successiva), -1 = nessuna.
+ */
+void setTakeOutput(int left);
 /**
  * @brief Restituisce il generatore del click.
  * @return Il generatore del click.

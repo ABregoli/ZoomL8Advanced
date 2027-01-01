@@ -1,6 +1,6 @@
 # Piano di lavoro – ZOOM L-8 ADVANCED
 
-Aggiornato: 24 dicembre 2026 · **Versione 1.3.3**: Fasi 1-10 completate, Fase 11 svolta in parte (vedi sotto). Storia delle versioni in [CHANGELOG.md](../CHANGELOG.md).
+Aggiornato: 1 gennaio 2027 · **Versione 1.5.0** (schermate raggruppate e aspetto Windows 11, riascolto e sovraincisione: da compilare e provare): Fasi 1-10 completate, Fase 11 svolta in parte (vedi sotto). Storia delle versioni in [CHANGELOG.md](../CHANGELOG.md).
 
 ## 1. Cosa sappiamo dello Zoom L-8 via USB
 
@@ -520,6 +520,10 @@ Da fare con il sistema reale (non si può fare senza lo L-8 e i musicisti):
 - anti-Larsen (la versione 0.17.0, dopo la prova non riuscita del 16/12),
   ritorno CH8, spartito, accordatore, scheda SD e secondo monitor con
   strumenti, mixer e schermi veri.
+- riascolto e sovraincisione (v1.5.0): compilazione, test nuovi
+  (`testTakePlayer`, `testOverdub`, `testPendingSessions`), schermata a 1024x600,
+  allineamento reale con lo L-8 (ritardo dichiarato dal driver ASIO confrontato
+  con la misura in SETTINGS).
 
 Corretti:
 - compilazione con Visual Studio, non riuscita dalla 0.22.0 alla 1.1.1 per un

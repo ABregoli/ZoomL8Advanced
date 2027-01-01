@@ -30,6 +30,24 @@ per i limiti hardware dello L-8 vedi [PIANO_DI_LAVORO.md](PIANO_DI_LAVORO.md).
 17. [Suonare con le basi e il click (BACKING TRACK)](#17-suonare-con-le-basi-e-il-click-backing-track)
 18. [Leggere lo spettro di un canale (SPECTRUM)](#18-leggere-lo-spettro-di-un-canale-spectrum)
 19. [Chiudere il programma e salvare le impostazioni](#19-chiudere-il-programma-e-salvare-le-impostazioni)
+20. [Riascoltare e suonare sopra una registrazione (OVERDUB)](#20-riascoltare-e-suonare-sopra-una-registrazione-overdub)
+
+## Dove sono le schermate
+
+La barra in alto sceglie il gruppo, la riga sotto la schermata. Ogni gruppo si
+riapre sull'ultima schermata usata.
+
+| Gruppo | Tasti | Schermate |
+|---|---|---|
+| **Mixer** | Ctrl+1 | MIXER, STAGE |
+| **Suono** | Ctrl+2 | SPECTRUM, EQUALIZER, EFFECTS |
+| **Basi e registrazione** | Ctrl+3 | BACKING TRACK, RECORDING, SCHEDA SD |
+| **Musica** | Ctrl+4 | SPARTITO, ACCORDATORE |
+| **Brani** | Ctrl+5 | SONG PROFILES, SCENES, SETLIST |
+| **Live** | Ctrl+6 | LIVE |
+| **Sistema** | Ctrl+7 | REMOTE, SCHERMO 2, SETTINGS |
+
+Le immagini di questo manuale mostrano ancora l'aspetto precedente alla 1.4.0.
 
 ## Come viaggia l'audio
 
@@ -180,7 +198,10 @@ microfoni e spie resta la prima difesa.
    (ingressi, Mix Master, mix monitor, basi, click) e il formato.
 2. Controlla **spazio libero** e **autonomia stimata**.
 3. **REC** per partire, **PAUSA** e **STOP** valgono per tutte le tracce.
-4. I file sono in `Recordings/<nome sessione>/Audio/`.
+4. Dopo lo **STOP** riascolta (procedura 20) e premi **SALVA**: i file vanno in
+   `Recordings/<nome sessione>/Audio/`. **SCARTA** li elimina.
+5. Se hai fretta premi di nuovo **REC**: la registrazione precedente viene
+   salvata da sola e ne comincia una nuova.
 
 ![RECORDING durante una registrazione](img/recording.png)
 
@@ -223,7 +244,7 @@ Se chiudi il programma durante una registrazione, scegli **Salva e chiudi**.
 
 Non serve fare nulla: al riavvio il programma ripara le sessioni rimaste
 aperte e mostra cosa ha recuperato (si perdono al massimo gli ultimi
-2 secondi). In `InfoSessione.json` compare `"recovered": true`.
+2 secondi). Una registrazione non ancora salvata si riapre in **RECORDING**. In `InfoSessione.json` compare `"recovered": true`.
 
 ![Messaggio di recupero di una registrazione interrotta](img/recupero-registrazione.png)
 
@@ -534,6 +555,8 @@ il segnale diretto degli ingressi, prima degli effetti.
 1. Chiudi con la **X** o Alt+F4 (Esc non chiude).
 2. Con una registrazione in corso scegli **Salva e chiudi**: i file vengono
    completati prima di uscire.
+   Con una registrazione fermata ma non salvata scegli **Salva** o **Decido
+   dopo** (si riapre al prossimo avvio).
 3. Se hai cambiato il mixer o la configurazione il programma chiede:
    - **Salva**: al prossimo avvio ritrovi tutto com'è adesso;
    - **Non salvare**: al prossimo avvio tornano le ultime impostazioni salvate;
@@ -544,3 +567,38 @@ il segnale diretto degli ingressi, prima degli effetti.
 Se il programma si è chiuso male, all'avvio scegli tra **Recupera le modifiche**
 e **Ultime salvate**. Per una copia di sicurezza di tutto copia la cartella dati
 (`%APPDATA%\ZoomL8Advanced` su Windows, `~/.local/share/ZoomL8Advanced` su Linux).
+
+## 20. Riascoltare e suonare sopra una registrazione (OVERDUB)
+
+**Una volta sola: senti il PC sullo L-8.** In **RECORDING** scegli **Ascolto su**
+USB 1-2. Sullo L-8 metti **INPUT SEL** del canale 7 su **USB** e alza CH7,
+partendo dal volume basso. Il riascolto non passa dal MIXER del programma.
+
+**Riascoltare**
+
+1. Dopo lo STOP, o con **APRI...** su una registrazione salvata, premi **PLAY**.
+2. Clicca o trascina sulla linea del tempo per spostarti. **+**, **-** e
+   **TUTTO** (o Ctrl+rotella) cambiano lo zoom; con molte tracce usa la rotella.
+3. A sinistra di ogni traccia: **ON/OFF** per ascoltarla o no, barra arancio per
+   il volume (doppio clic = 0 dB). I file non cambiano.
+
+**Suonarci sopra**
+
+1. Porta la testina dove vuoi cominciare: all'inizio, a metà o alla fine.
+2. Accendi **OVERDUB** e, lì accanto, in rosso gli ingressi da registrare.
+3. Premi **REC**: parte il riascolto e insieme la registrazione. **STOP** per
+   finire; puoi andare oltre la fine del pezzo. Non c'è la pausa.
+4. La testina torna al punto di partenza: **PLAY** per sentire il risultato.
+   Non va bene? **TOGLI ULTIMA** e riprova. Va bene? Puoi aggiungerne un'altra.
+5. **SALVA** quando hai finito. Spegni **OVERDUB** per fare una registrazione nuova.
+
+Sullo L-8 una registrazione con OVERDUB sostituisce la traccia del canale; qui
+ogni sovraincisione è una traccia in più e le altre non vengono toccate.
+
+**Se la traccia nuova è in anticipo o in ritardo:** misura la latenza in
+**SETTINGS** (con CH7 collegato come sopra); con **Ritardo ms** a -1 il programma
+usa quella misura, fino al riavvio del motore audio. Altrimenti scrivi tu i
+millisecondi: se la traccia nuova suona in ritardo aumenta il valore, se è in
+anticipo diminuiscilo. Vale per le sovraincisioni successive.
+
+La registrazione e il motore devono avere la stessa frequenza (44,1 o 48 kHz).

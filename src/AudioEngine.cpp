@@ -296,6 +296,10 @@ struct AudioEngine::Impl
     unsigned fadePos = 0, fadeLen = 1;
     std::vector<float> fadeBuf;  // kVirtClick canali x maxFrames (slot uscente)
     std::array<float*, kVirtualChannels> fadePtr{};
+    // Riascolto delle registrazioni: direttamente sulle uscite, fuori dal mixer.
+    TakePlayer takes;
+    std::atomic<int> takeOut{0};  // uscita sinistra, -1 = nessuna
+    std::vector<float> takeL, takeR;
     ClickGenerator click;
     std::vector<float> virtBuf;                 // kVirtualChannels x maxFrames
     std::vector<int64_t> posBacking, posMulti;  // posizione delle basi per campione
@@ -436,6 +440,9 @@ void AudioEngine::prepare(unsigned sampleRate, unsigned maxFrames, unsigned nIn,
         m.backingSlot[k]->setOutputRate(sampleRate);
         m.multiSlot[k]->setOutputRate(sampleRate);
     }
+    m.takes.setOutputRate(sampleRate);
+    m.takeL.assign(m.maxFrames, 0.0f);
+    m.takeR.assign(m.maxFrames, 0.0f);
     m.fadeBuf.assign(static_cast<size_t>(kVirtualChannels) * m.maxFrames, 0.0f);
     for(unsigned v = 0; v < kVirtualChannels; ++v){
         m.fadePtr[v] = m.fadeBuf.data() + static_cast<size_t>(v) * m.maxFrames;
@@ -885,6 +892,10 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         m.follower.push(mL, frames);
     }
 
+    // 2b''. Riascolto: prima della registrazione, che in sovraincisione parte sullo
+    // stesso blocco in cui il riascolto comincia ad avanzare.
+    const bool takeRolling = m.takes.render(m.takeL.data(), m.takeR.data(), frames);
+
     // 2c. Registrazione: stessi buffer, nello stesso callback (tracce allineate).
     if(m.recorder.active()){
         RecordTaps taps;
@@ -902,7 +913,7 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         }
         taps.virtuals = m.chPtr.data() + kVirtualBase;
         taps.virtualCount = kVirtualChannels;
-        m.recorder.capture(taps, frames);
+        m.recorder.capture(taps, frames, takeRolling);
     }
 
     // 3. Uscite: Master e bus monitor sulle uscite scelte (si sommano se
@@ -935,6 +946,18 @@ void AudioEngine::process(const float* in, float* out, unsigned frames, bool inp
         if(mr >= 0 && static_cast<unsigned>(mr) < nOut){
             for(unsigned i = 0; i < frames; ++i){
                 m.outPtr[mr][i] += bR[i];
+            }
+        }
+    }
+    if(const int tl = m.takeOut.load(std::memory_order_relaxed); tl >= 0){
+        for(unsigned side = 0; side < 2; ++side){
+            const unsigned o = static_cast<unsigned>(tl) + side;
+            if(o >= nOut){
+                continue;
+            }
+            const float* x = side ? m.takeR.data() : m.takeL.data();
+            for(unsigned i = 0; i < frames; ++i){
+                m.outPtr[o][i] += x[i];
             }
         }
     }
@@ -1539,6 +1562,14 @@ void AudioEngine::setMixer(const MixerSnapshot& snapshot)
 Recorder& AudioEngine::recorder()
 {
     return m_impl->recorder;
+}
+TakePlayer& AudioEngine::takes()
+{
+    return m_impl->takes;
+}
+void AudioEngine::setTakeOutput(int left)
+{
+    m_impl->takeOut.store(left);
 }
 BackingPlayer& AudioEngine::backing()
 {

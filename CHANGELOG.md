@@ -2,6 +2,33 @@
 
 Tutte le versioni di ZOOM L-8 ADVANCED, dalla più recente.
 
+## 1.5.0 – 01/01/2027
+Riascolto e sovraincisione in **RECORDING**. Da compilare e da provare con lo L-8.
+- **Riascolto prima di salvare**: dopo lo STOP la registrazione si apre nella linea del
+  tempo e si può ascoltare; **SALVA** la sposta nella cartella di destinazione con il nome
+  scritto, **SCARTA** la elimina. Fino ad allora sta in `Recordings/Da salvare/`, già
+  completa su disco: se il programma si chiude si riapre da sola all'avvio. Un nuovo REC
+  salva da solo la registrazione in esame.
+- **Linea del tempo**: una corsia per traccia con forma d'onda, ascolto ON/OFF e volume,
+  righello, testina da trascinare e zoom. Si ascolta e si registra da qualsiasi punto.
+- **OVERDUB** come sullo L-8: REC riproduce la registrazione e ci registra sopra gli
+  ingressi scelti. Ogni sovraincisione è una traccia nuova (le altre non cambiano), parte
+  sullo stesso campione del riascolto e il ritardo di andata e ritorno viene tolto.
+  **TOGLI ULTIMA** elimina l'ultima.
+- **APRI...** riapre una registrazione già salvata.
+- `InfoSessione.json`: per ogni traccia anche `offsetFrames`, `frames`, `take`, `listen` e
+  `gainDb`. I file precedenti restano leggibili. Nuova sezione `review` in `user.json`.
+
+## 1.4.0 – 01/01/2027
+- **Schermate raggruppate**: al posto di 17 schede in fila ci sono 7 gruppi nella
+  barra in alto (*Mixer, Suono, Basi e registrazione, Musica, Brani, Live,
+  Sistema*) e sotto le sole schermate del gruppo scelto. Ogni gruppo si riapre
+  sull'ultima schermata usata; **Ctrl+1 ... Ctrl+7** passano da un gruppo all'altro.
+  Nomi delle schermate, impostazione `startScreen` e tasti di LIVE non cambiano.
+- **Aspetto in stile Windows 11**: tema scuro più neutro, controlli piatti con angoli
+  arrotondati, riquadri chiari sullo sfondo, menu più distanziati; su Windows
+  carattere Segoe UI e barra del titolo scura. Resta l'arancio dello L-8.
+
 ## 1.3.3 – 24/12/2026
 Controllo dell'intero progetto.
 - **SCHERMO 2**: il pulsante *Mostra il secondo monitor* poteva ignorare il clic
