@@ -82,8 +82,10 @@ Per creare l'installer (Visual Studio 2022, Git e Inno Setup 6.3+):
 powershell -ExecutionPolicy Bypass -File packaging\windows\crea-pacchetto.ps1
 ```
 
-GitHub Actions (*Pacchetto Windows*) fa lo stesso a ogni push e lascia
-l'installer tra gli *Artifacts*; un tag `v1.2.0` lo pubblica nelle Releases.
+GitHub Actions fa lo stesso, ma solo su richiesta: *Actions → Pacchetto Windows
+→ Run workflow*. L'installer resta tra gli *Artifacts*; scegliendo un tag (es.
+`v1.2.0`) al posto del ramo viene anche pubblicato nelle Releases. Push e tag da
+soli non avviano nulla.
 
 ## Compilazione
 

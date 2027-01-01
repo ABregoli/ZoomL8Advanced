@@ -1,12 +1,11 @@
 # Compila con Visual Studio 2022, esegue i test, crea l'installer per Windows e
 # lo prova (installa, avvia, disinstalla). L'installer si scarica dalla pagina
-# dell'esecuzione (Artifacts); con un tag v* viene pubblicato nelle Releases.
+# dell'esecuzione (Artifacts).
+# Parte SOLO a mano: Actions > Pacchetto Windows > Run workflow. Nessun push,
+# pull request o tag lo avvia. Scegliendo un tag v* in "Use workflow from",
+# l'installer viene anche pubblicato nelle Releases.
 name: Pacchetto Windows
 on:
-  push:
-    branches: ["**"]
-    tags: ["v*"]
-    paths-ignore: ["docs/**", "**.md", "packaging/linux/**"]
   workflow_dispatch:
 permissions:
   contents: read

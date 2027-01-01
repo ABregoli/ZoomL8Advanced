@@ -524,8 +524,9 @@ Da fare con il sistema reale (non si può fare senza lo L-8 e i musicisti):
 Corretti:
 - compilazione con Visual Studio, non riuscita dalla 0.22.0 alla 1.1.1 per un
   tipo sbagliato in `SdCard.cpp`: corretta con l'installer
-  ([PR 28](https://github.com/ABregoli/ZoomL8Advanced/pull/28)), che ora compila
-  ed esegue i test con Visual Studio su GitHub Actions;
+  ([PR 28](https://github.com/ABregoli/ZoomL8Advanced/pull/28)), che
+  compila ed esegue i test con Visual Studio su GitHub Actions (dal 01/01/2027
+  solo con avvio manuale);
 - `BackingPlayer` (v1.3.2): uno spostamento (`seek`/`stop`) subito dopo `load`
   poteva precedere l'avvio del thread di decodifica e la base restava ferma. Il
   thread ora parte sempre dalla generazione 0; test `testBackingSeekRightAfterLoad`;
