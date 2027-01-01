@@ -33,22 +33,46 @@ namespace zl8 {
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
-constexpr unsigned kFxBlock = 32;       // campioni fra due aggiornamenti dei parametri
-constexpr double kFxSmoothSec = 0.03;   // inseguimento dei parametri
-constexpr double kFxFadeSec = 0.02;     // dissolvenza di accensione/spegnimento
-constexpr double kMaxDelaySec = 1.6;    // delay: 1500 ms + margine
+constexpr unsigned kFxBlock = 32;      // campioni fra due aggiornamenti dei parametri
+constexpr double kFxSmoothSec = 0.03;  // inseguimento dei parametri
+constexpr double kFxFadeSec = 0.02;    // dissolvenza di accensione/spegnimento
+constexpr double kMaxDelaySec = 1.6;   // delay: 1500 ms + margine
 constexpr double kMaxPreDelaySec = 0.25;
 constexpr double kChorusBufSec = 0.06;
 
-float finiteOr(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
-float clampf(float v, float lo, float hi, float fallback) { return std::clamp(finiteOr(v, fallback), lo, hi); }
+/**
+ * @brief Restituisce il valore se è finito, altrimenti quello di riserva.
+ * @param v Valore da elaborare.
+ * @param fallback Valore di riserva.
+ * @return Il valore se è finito, altrimenti quello di riserva.
+ */
+float finiteOr(float v, float fallback)
+{
+    return std::isfinite(v) ? v : fallback;
+}
+/**
+ * @brief Restituisce il valore riportato nei limiti, o quello di riserva se non è finito.
+ * @param v Valore da elaborare.
+ * @param lo Valore minimo.
+ * @param hi Valore massimo.
+ * @param fallback Valore di riserva.
+ * @return Il valore riportato nei limiti, o quello di riserva se non è finito.
+ */
+float clampf(float v, float lo, float hi, float fallback)
+{
+    return std::clamp(finiteOr(v, fallback), lo, hi);
+}
 
 // --- Modi del corpo ---------------------------------------------------------
-struct Mode {
+/**
+ * @brief Modo di risonanza del corpo acustico.
+ */
+typedef struct Mode
+{
     float hz;
     float gain;  // ampiezza al picco
     float q;
-};
+} Mode;
 constexpr unsigned kModes = 14;
 // Frequenze tipiche dei modi di un violino (A0, CBR, B1-, B1+, modi superiori,
 // bridge hill). I valori sono un modello d'ascolto, non la misura di uno strumento.
@@ -72,21 +96,43 @@ constexpr Mode kBodyModes[static_cast<size_t>(BodyModel::Count)][kModes] = {
 };
 constexpr float kBodyDirect = 0.3f;  // parte del segnale del piezo che attraversa il "corpo"
 
-// Biquad (forma diretta trasposta II) con coefficienti già normalizzati.
-struct Bq {
+/**
+ * @brief Biquad (forma diretta trasposta II) con coefficienti già normalizzati.
+ */
+typedef struct Bq
+{
     BiquadCoeffs c;
     double z1 = 0, z2 = 0;
-    float run(float x) noexcept {
+    /**
+     * @brief Filtra un campione.
+     * @param x Campione di ingresso.
+     * @return Campione filtrato.
+     */
+    float run(float x) noexcept
+    {
         const double y = c.b0 * x + z1;
         z1 = c.b1 * x - c.a1 * y + z2;
         z2 = c.b2 * x - c.a2 * y;
         return static_cast<float>(y);
     }
-    void clear() noexcept { z1 = z2 = 0; }
-};
+    /**
+     * @brief Azzera lo stato del filtro.
+     */
+    void clear() noexcept
+    {
+        z1 = z2 = 0;
+    }
+} Bq;
 
-// Passa-banda RBJ con guadagno 1 al picco.
-BiquadCoeffs bandPass(double hz, double q, double fs) {
+/**
+ * @brief Passa-banda RBJ con guadagno 1 al picco.
+ * @param hz Frequenza in Hz.
+ * @param q Fattore Q del filtro.
+ * @param fs Frequenza di campionamento in Hz.
+ * @return Coefficienti del filtro.
+ */
+BiquadCoeffs bandPass(double hz, double q, double fs)
+{
     hz = std::clamp(hz, 10.0, 0.45 * fs);
     const double w0 = 2.0 * kPi * hz / fs;
     const double alpha = std::sin(w0) / (2.0 * q);
@@ -100,52 +146,112 @@ BiquadCoeffs bandPass(double hz, double q, double fs) {
     return c;
 }
 
-// Normalizzazione del corpo: stessa energia (su scala logaritmica delle
-// frequenze, come un segnale musicale) del segnale diretto. L'energia di un
-// passa-banda su ln(f) vale circa pi/(2Q) per guadagno al picco 1.
-float bodyNormalization(BodyModel m, float qScale) {
+/**
+ * @brief Normalizzazione del corpo: stessa energia (su scala logaritmica delle frequenze, come un segnale musicale) del segnale diretto.
+ *
+ * L'energia di un passa-banda su ln(f) vale circa pi/(2Q) per guadagno al picco 1.
+ * @param m Modello di corpo acustico.
+ * @param qScale Fattore applicato al Q dei modi.
+ * @return Fattore di normalizzazione.
+ */
+float bodyNormalization(BodyModel m, float qScale)
+{
     const double directSpan = std::log(20000.0 / 20.0);
     double p = kBodyDirect * kBodyDirect * directSpan;
-    for (const auto& md : kBodyModes[static_cast<size_t>(m)]) p += md.gain * md.gain * kPi / (2.0 * md.q * qScale);
+    for(const auto& md : kBodyModes[static_cast<size_t>(m)]){
+        p += md.gain * md.gain * kPi / (2.0 * md.q * qScale);
+    }
     return static_cast<float>(std::sqrt(directSpan / p));
 }
 
 // --- Saturazioni (funzione e primitiva per l'ADAA) ---------------------------
 constexpr double kTubeBias = 0.3;
-double logCosh(double x) {
+/**
+ * @brief Restituisce il logaritmo del coseno iperbolico.
+ * @param x Valore di ingresso.
+ * @return Il logaritmo del coseno iperbolico.
+ */
+double logCosh(double x)
+{
     const double a = std::fabs(x);
     return a + std::log1p(std::exp(-2.0 * a)) - std::log(2.0);
 }
-double shape(DriveType t, double x) {
-    switch (t) {
-    case DriveType::Tube: return std::tanh(x + kTubeBias) - std::tanh(kTubeBias);
-    case DriveType::Overdrive: return std::tanh(x);
-    default: return std::clamp(x, -1.0, 1.0);
+/**
+ * @brief Applica la curva di saturazione.
+ * @param t Tipo di saturazione.
+ * @param x Valore di ingresso.
+ * @return Valore saturato.
+ */
+double shape(DriveType t, double x)
+{
+    switch(t){
+        case DriveType::Tube: return std::tanh(x + kTubeBias) - std::tanh(kTubeBias);
+        case DriveType::Overdrive: return std::tanh(x);
+        default: return std::clamp(x, -1.0, 1.0);
     }
 }
-double shapeIntegral(DriveType t, double x) {
-    switch (t) {
-    case DriveType::Tube: return logCosh(x + kTubeBias) - std::tanh(kTubeBias) * x;
-    case DriveType::Overdrive: return logCosh(x);
-    default: {
-        const double a = std::fabs(x);
-        return a <= 1.0 ? 0.5 * x * x : a - 0.5;
-    }
+/**
+ * @brief Calcola l'integrale della curva di saturazione.
+ * @param t Tipo di saturazione.
+ * @param x Valore di ingresso.
+ * @return Valore dell'integrale.
+ */
+double shapeIntegral(DriveType t, double x)
+{
+    switch(t){
+        case DriveType::Tube: return logCosh(x + kTubeBias) - std::tanh(kTubeBias) * x;
+        case DriveType::Overdrive: return logCosh(x);
+        default:
+        {
+            const double a = std::fabs(x);
+            return a <= 1.0 ? 0.5 * x * x : a - 0.5;
+        }
     }
 }
 
-// Linea di ritardo circolare con lettura frazionaria (interpolazione lineare).
-struct DelayLine {
+/**
+ * @brief Linea di ritardo circolare con lettura frazionaria (interpolazione lineare).
+ */
+typedef struct DelayLine
+{
     std::vector<float> buf;
     size_t pos = 0;
-    void allocate(size_t n) { buf.assign(std::max<size_t>(n, 4), 0.0f); pos = 0; }
-    void clear() noexcept { std::fill(buf.begin(), buf.end(), 0.0f); }
-    void push(float x) noexcept {
-        buf[pos] = x;
-        if (++pos == buf.size()) pos = 0;
+    /**
+     * @brief Alloca la linea di ritardo.
+     * @param n Numero di campioni.
+     */
+    void allocate(size_t n)
+    {
+        buf.assign(std::max<size_t>(n, 4), 0.0f);
+        pos = 0;
     }
-    // d in campioni (>= 1): campione scritto d push fa.
-    float read(double d) const noexcept {
+    /**
+     * @brief Azzera la linea di ritardo.
+     */
+    void clear() noexcept
+    {
+        std::fill(buf.begin(), buf.end(), 0.0f);
+    }
+    /**
+     * @brief Aggiunge un campione.
+     * @param x Campione di ingresso.
+     */
+    void push(float x) noexcept
+    {
+        buf[pos] = x;
+        if(++pos == buf.size()){
+            pos = 0;
+        }
+    }
+    /**
+     * @brief Legge un campione ritardato.
+     *
+     * d in campioni (>= 1): campione scritto d push fa.
+     * @param d Ritardo in campioni.
+     * @return Campione ritardato.
+     */
+    float read(double d) const noexcept
+    {
         const size_t n = buf.size();
         d = std::clamp(d, 1.0, static_cast<double>(n - 2));
         const auto i = static_cast<size_t>(d);
@@ -153,62 +259,100 @@ struct DelayLine {
         const size_t a = (pos + n - i) % n, b = (pos + n - i - 1) % n;
         return buf[a] + (buf[b] - buf[a]) * f;
     }
-};
+} DelayLine;
 
-// Freeverb: comb con smorzamento e all-pass.
-struct Comb {
+/**
+ * @brief Freeverb: comb con smorzamento e all-pass.
+ */
+typedef struct Comb
+{
     std::vector<float> buf;
     size_t pos = 0;
     float store = 0;
-    float run(float x, float fb, float damp) noexcept {
+    /**
+     * @brief Elabora un campione con il filtro a pettine.
+     * @param x Campione di ingresso.
+     * @param fb Quantità di segnale riportata in ingresso.
+     * @param damp Smorzamento delle alte frequenze.
+     * @return Campione elaborato.
+     */
+    float run(float x, float fb, float damp) noexcept
+    {
         const float y = buf[pos];
         store = y * (1.0f - damp) + store * damp;
         buf[pos] = x + store * fb;
-        if (++pos == buf.size()) pos = 0;
+        if(++pos == buf.size()){
+            pos = 0;
+        }
         return y;
     }
-};
-struct AllPass {
+} Comb;
+/**
+ * @brief Filtro passa-tutto del riverbero.
+ */
+typedef struct AllPass
+{
     std::vector<float> buf;
     size_t pos = 0;
-    float run(float x) noexcept {
+    /**
+     * @brief Elabora un campione con il filtro passa-tutto.
+     * @param x Campione di ingresso.
+     * @return Campione elaborato.
+     */
+    float run(float x) noexcept
+    {
         const float b = buf[pos];
         buf[pos] = x + b * 0.5f;
-        if (++pos == buf.size()) pos = 0;
+        if(++pos == buf.size()){
+            pos = 0;
+        }
         return b - x;
     }
-};
+} AllPass;
 constexpr unsigned kCombTune[8] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617};
 constexpr unsigned kAllPassTune[4] = {556, 441, 341, 225};
 
-// Accensione di un blocco: rampa lineare verso 0 o 1.
-struct Fade {
+/**
+ * @brief Accensione di un blocco: rampa lineare verso 0 o 1.
+ */
+typedef struct Fade
+{
     float v = 0;
     float target = 0;
-    bool idle() const noexcept { return v == 0.0f && target == 0.0f; }
-};
-} // namespace
+    /**
+     * @brief Indica se il blocco è spento e la dissolvenza è finita.
+     * @return true se il blocco è spento e la dissolvenza è finita, altrimenti false.
+     */
+    bool idle() const noexcept
+    {
+        return v == 0.0f && target == 0.0f;
+    }
+} Fade;
+}  // namespace
 
-const char* bodyModelName(BodyModel m) {
-    switch (m) {
-    case BodyModel::Violin: return "Violino";
-    case BodyModel::DarkViolin: return "Violino scuro";
-    case BodyModel::Viola: return "Viola";
-    case BodyModel::Bright: return "Brillante";
-    default: return "?";
+const char* bodyModelName(BodyModel m)
+{
+    switch(m){
+        case BodyModel::Violin: return "Violino";
+        case BodyModel::DarkViolin: return "Violino scuro";
+        case BodyModel::Viola: return "Viola";
+        case BodyModel::Bright: return "Brillante";
+        default: return "?";
     }
 }
 
-const char* driveTypeName(DriveType t) {
-    switch (t) {
-    case DriveType::Tube: return "Valvola";
-    case DriveType::Overdrive: return "Overdrive";
-    case DriveType::Fuzz: return "Fuzz";
-    default: return "?";
+const char* driveTypeName(DriveType t)
+{
+    switch(t){
+        case DriveType::Tube: return "Valvola";
+        case DriveType::Overdrive: return "Overdrive";
+        case DriveType::Fuzz: return "Fuzz";
+        default: return "?";
     }
 }
 
-void sanitizeFx(FxSettings& fx) {
+void sanitizeFx(FxSettings& fx)
+{
     const FxSettings d;
     fx.inputDb = clampf(fx.inputDb, -12, 24, d.inputDb);
     fx.outputDb = clampf(fx.outputDb, -24, 12, d.outputDb);
@@ -219,13 +363,17 @@ void sanitizeFx(FxSettings& fx) {
     c.releaseMs = clampf(c.releaseMs, 20, 1000, d.comp.releaseMs);
     c.makeupDb = clampf(c.makeupDb, 0, 24, d.comp.makeupDb);
     auto& b = fx.body;
-    if (static_cast<unsigned>(b.model) >= static_cast<unsigned>(BodyModel::Count)) b.model = d.body.model;
+    if(static_cast<unsigned>(b.model) >= static_cast<unsigned>(BodyModel::Count)){
+        b.model = d.body.model;
+    }
     b.mix = clampf(b.mix, 0, 1, d.body.mix);
     b.size = clampf(b.size, 0.8f, 1.3f, d.body.size);
     b.resonance = clampf(b.resonance, 0, 1, d.body.resonance);
     b.piezo = clampf(b.piezo, 0, 1, d.body.piezo);
     auto& dr = fx.drive;
-    if (static_cast<unsigned>(dr.type) >= static_cast<unsigned>(DriveType::Count)) dr.type = d.drive.type;
+    if(static_cast<unsigned>(dr.type) >= static_cast<unsigned>(DriveType::Count)){
+        dr.type = d.drive.type;
+    }
     dr.amount = clampf(dr.amount, 0, 1, d.drive.amount);
     dr.tone = clampf(dr.tone, 0, 1, d.drive.tone);
     dr.mix = clampf(dr.mix, 0, 1, d.drive.mix);
@@ -251,12 +399,14 @@ void sanitizeFx(FxSettings& fx) {
     r.mix = clampf(r.mix, 0, 1, d.reverb.mix);
 }
 
-bool operator==(const FxSettings& a, const FxSettings& b) {
+bool operator==(const FxSettings& a, const FxSettings& b)
+{
     return fxSettingsToJson(a) == fxSettingsToJson(b);
 }
 
 // --- JSON -----------------------------------------------------------------------
-nlohmann::json fxSettingsToJson(const FxSettings& fx) {
+nlohmann::json fxSettingsToJson(const FxSettings& fx)
+{
     using nlohmann::json;
     return json{
         {"enabled", fx.enabled},
@@ -285,26 +435,49 @@ nlohmann::json fxSettingsToJson(const FxSettings& fx) {
 }
 
 namespace {
-// Legge un campo se ha il tipo giusto; altrimenti lascia il valore attuale.
+/**
+ * @brief Legge un campo se ha il tipo giusto; altrimenti lascia il valore attuale.
+ * @param j Oggetto JSON.
+ * @param key Nome del campo.
+ * @param v Variabile da aggiornare.
+ */
 template <class T>
-void field(const nlohmann::json& j, const char* key, T& v) {
+void field(const nlohmann::json& j, const char* key, T& v)
+{
     const auto it = j.find(key);
-    if (it == j.end()) return;
-    if constexpr (std::is_same_v<T, bool>) {
-        if (it->is_boolean()) v = it->template get<bool>();
-    } else {
-        if (it->is_number()) v = it->template get<T>();
+    if(it == j.end()){
+        return;
+    }
+    if constexpr(std::is_same_v<T, bool>){
+        if(it->is_boolean()){
+            v = it->template get<bool>();
+        }
+    }
+    else{
+        if(it->is_number()){
+            v = it->template get<T>();
+        }
     }
 }
-const nlohmann::json& sub(const nlohmann::json& j, const char* key) {
+/**
+ * @brief Restituisce l'oggetto JSON annidato, vuoto se manca.
+ * @param j Oggetto JSON.
+ * @param key Nome dell'oggetto annidato.
+ * @return L'oggetto JSON annidato, vuoto se manca.
+ */
+const nlohmann::json& sub(const nlohmann::json& j, const char* key)
+{
     static const nlohmann::json empty = nlohmann::json::object();
     const auto it = j.find(key);
     return it != j.end() && it->is_object() ? *it : empty;
 }
-} // namespace
+}  // namespace
 
-void fxSettingsFromJson(const nlohmann::json& j, FxSettings& fx) {
-    if (!j.is_object()) return;
+void fxSettingsFromJson(const nlohmann::json& j, FxSettings& fx)
+{
+    if(!j.is_object()){
+        return;
+    }
     field(j, "enabled", fx.enabled);
     field(j, "inputDb", fx.inputDb);
     field(j, "outputDb", fx.outputDb);
@@ -319,7 +492,9 @@ void fxSettingsFromJson(const nlohmann::json& j, FxSettings& fx) {
     field(b, "on", fx.body.on);
     int model = static_cast<int>(fx.body.model);
     field(b, "model", model);
-    if (model >= 0 && model < static_cast<int>(BodyModel::Count)) fx.body.model = static_cast<BodyModel>(model);
+    if(model >= 0 && model < static_cast<int>(BodyModel::Count)){
+        fx.body.model = static_cast<BodyModel>(model);
+    }
     field(b, "mix", fx.body.mix);
     field(b, "size", fx.body.size);
     field(b, "resonance", fx.body.resonance);
@@ -328,7 +503,9 @@ void fxSettingsFromJson(const nlohmann::json& j, FxSettings& fx) {
     field(d, "on", fx.drive.on);
     int type = static_cast<int>(fx.drive.type);
     field(d, "type", type);
-    if (type >= 0 && type < static_cast<int>(DriveType::Count)) fx.drive.type = static_cast<DriveType>(type);
+    if(type >= 0 && type < static_cast<int>(DriveType::Count)){
+        fx.drive.type = static_cast<DriveType>(type);
+    }
     field(d, "amount", fx.drive.amount);
     field(d, "tone", fx.drive.tone);
     field(d, "mix", fx.drive.mix);
@@ -359,34 +536,43 @@ void fxSettingsFromJson(const nlohmann::json& j, FxSettings& fx) {
     sanitizeFx(fx);
 }
 
-std::string fxPresetToJson(const FxSettings& fx, const std::string& name, const std::string& description) {
+std::string fxPresetToJson(const FxSettings& fx, const std::string& name, const std::string& description)
+{
     nlohmann::json j = {{"format", "ZoomL8Advanced.Effects"}, {"version", 1}, {"name", name},
                         {"effects", fxSettingsToJson(fx)}};
-    if (!description.empty()) j["description"] = description;
+    if(!description.empty()){
+        j["description"] = description;
+    }
     return j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
 
 namespace {
-// Testo di un campo JSON; vuoto se manca o non è un testo (json::value lancerebbe
-// un'eccezione: un file rovinato non deve chiudere il programma).
-std::string textField(const nlohmann::json& j, const char* key) {
+/**
+ * @brief Testo di un campo JSON; vuoto se manca o non è un testo (json::value lancerebbe un'eccezione: un file rovinato non deve chiudere il programma).
+ * @param j Oggetto JSON.
+ * @param key Nome del campo.
+ * @return Testo del campo, vuoto se non valido.
+ */
+std::string textField(const nlohmann::json& j, const char* key)
+{
     const auto it = j.find(key);
     return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
-} // namespace
+}  // namespace
 
-bool fxPresetFromJson(std::string_view text, FxSettings& fx, std::string& error) {
+bool fxPresetFromJson(std::string_view text, FxSettings& fx, std::string& error)
+{
     nlohmann::json j = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
-    if (j.is_discarded() || !j.is_object()) {
+    if(j.is_discarded() || !j.is_object()){
         error = "JSON non valido";
         return false;
     }
-    if (textField(j, "format") != "ZoomL8Advanced.Effects") {
+    if(textField(j, "format") != "ZoomL8Advanced.Effects"){
         error = "non è un preset di effetti";
         return false;
     }
     const auto it = j.find("effects");
-    if (it == j.end() || !it->is_object()) {
+    if(it == j.end() || !it->is_object()){
         error = "manca la sezione \"effects\"";
         return false;
     }
@@ -399,24 +585,57 @@ bool fxPresetFromJson(std::string_view text, FxSettings& fx, std::string& error)
 
 // --- Preset dell'utente ----------------------------------------------------------
 namespace {
-std::string trimmed(const std::string& s) {
+/**
+ * @brief Restituisce il testo senza spazi iniziali e finali.
+ * @param s Testo da elaborare.
+ * @return Il testo senza spazi iniziali e finali.
+ */
+std::string trimmed(const std::string& s)
+{
     const auto a = s.find_first_not_of(" \t\r\n");
-    if (a == std::string::npos) return {};
+    if(a == std::string::npos){
+        return {};
+    }
     return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
 }
-std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+/**
+ * @brief Restituisce il testo in minuscolo.
+ * @param s Testo da elaborare.
+ * @return Il testo in minuscolo.
+ */
+std::string lower(std::string s)
+{
+    for(auto& c : s){
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
     return s;
 }
-bool readText(const std::filesystem::path& f, std::string& out) {
+/**
+ * @brief Legge un file di testo.
+ * @param f Percorso del file.
+ * @param out Testo letto.
+ * @return true se la lettura riesce, altrimenti false.
+ */
+bool readText(const std::filesystem::path& f, std::string& out)
+{
     std::ifstream in(f, std::ios::binary);
-    if (!in) return false;
+    if(!in){
+        return false;
+    }
     std::ostringstream ss;
     ss << in.rdbuf();
     out = ss.str();
     return true;
 }
-bool writeAtomic(const std::filesystem::path& file, const std::string& text, std::string& error) {
+/**
+ * @brief Scrive un file con sostituzione atomica.
+ * @param file Percorso del file.
+ * @param text Contenuto da scrivere.
+ * @param error Messaggio in caso di errore.
+ * @return true se l'operazione riesce; altrimenti false e il motivo in error.
+ */
+bool writeAtomic(const std::filesystem::path& file, const std::string& text, std::string& error)
+{
     std::error_code ec;
     std::filesystem::create_directories(file.parent_path(), ec);
     auto tmp = file;
@@ -428,43 +647,51 @@ bool writeAtomic(const std::filesystem::path& file, const std::string& text, std
         out.flush();
         ok = static_cast<bool>(out);
     }
-    if (ok) {
+    if(ok){
         std::filesystem::rename(tmp, file, ec);
-        if (ec) {  // Windows: destinazione esistente bloccata o non sostituibile
+        if(ec){  // Windows: destinazione esistente bloccata o non sostituibile
             std::filesystem::remove(file, ec);
             ec.clear();
             std::filesystem::rename(tmp, file, ec);
         }
     }
-    if (!ok || ec) {
+    if(!ok || ec){
         std::filesystem::remove(tmp, ec);
         error = "impossibile scrivere " + file.string();
         return false;
     }
     return true;
 }
-} // namespace
+}  // namespace
 
-std::string FxPresetStore::fileStem(const std::string& name) {
+std::string FxPresetStore::fileStem(const std::string& name)
+{
     std::string out;
-    for (char c : trimmed(name)) {
+    for(char c : trimmed(name)){
         const unsigned char u = static_cast<unsigned char>(c);
         out += (u < 0x80 && (std::isalnum(u) || c == '-' || c == '_' || c == ' ')) ? c : '_';
     }
     return out.empty() ? std::string("preset") : out;
 }
 
-std::vector<FxUserPreset> FxPresetStore::list() const {
+std::vector<FxUserPreset> FxPresetStore::list() const
+{
     std::vector<FxUserPreset> v;
     std::error_code ec;
-    for (std::filesystem::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().extension() != ".json") continue;
+    for(std::filesystem::directory_iterator it(m_dir, ec), end; !ec && it != end; it.increment(ec)){
+        if(it->path().extension() != ".json"){
+            continue;
+        }
         std::string text, err;
         FxUserPreset p;
-        if (!readText(it->path(), text) || !fxPresetFromJson(text, p.fx, err)) continue;
+        if(!readText(it->path(), text) || !fxPresetFromJson(text, p.fx, err)){
+            continue;
+        }
         const auto j = nlohmann::json::parse(text, nullptr, false);
         p.name = trimmed(textField(j, "name"));
-        if (p.name.empty()) p.name = pathText(it->path().stem());
+        if(p.name.empty()){
+            p.name = pathText(it->path().stem());
+        }
         p.description = textField(j, "description");
         p.file = it->path();
         v.push_back(std::move(p));
@@ -473,70 +700,87 @@ std::vector<FxUserPreset> FxPresetStore::list() const {
     return v;
 }
 
-std::optional<FxUserPreset> FxPresetStore::find(const std::string& name) const {
+std::optional<FxUserPreset> FxPresetStore::find(const std::string& name) const
+{
     const auto key = lower(trimmed(name));
-    for (auto& p : list())
-        if (lower(p.name) == key) return p;
+    for(auto& p : list()){
+        if(lower(p.name) == key){
+            return p;
+        }
+    }
     return std::nullopt;
 }
 
 bool FxPresetStore::save(const std::string& rawName, const std::string& description, const FxSettings& fx,
-                         bool overwrite, std::string& error) const {
+                         bool overwrite, std::string& error) const
+{
     const auto name = trimmed(rawName);
-    if (name.empty()) {
+    if(name.empty()){
         error = "il nome è vuoto";
         return false;
     }
     std::filesystem::path file;
-    if (auto old = find(name)) {
-        if (!overwrite) {
+    if(auto old = find(name)){
+        if(!overwrite){
             error = "esiste già un preset \"" + old->name + "\"";
             return false;
         }
         file = old->file;
-    } else {
+    }
+    else{
         // Nomi diversi con lo stesso nome di file (es. accenti): numero in coda.
         const auto stem = fileStem(name);
-        file = dir_ / (stem + ".json");
+        file = m_dir / (stem + ".json");
         std::error_code ec;
-        for (int k = 2; std::filesystem::exists(file, ec); ++k) file = dir_ / (stem + " " + std::to_string(k) + ".json");
+        for(int k = 2; std::filesystem::exists(file, ec); ++k){
+            file = m_dir / (stem + " " + std::to_string(k) + ".json");
+        }
     }
     return writeAtomic(file, fxPresetToJson(fx, name, trimmed(description)), error);
 }
 
-bool FxPresetStore::rename(const std::string& oldName, const std::string& rawNew, std::string& error) const {
+bool FxPresetStore::rename(const std::string& oldName, const std::string& rawNew, std::string& error) const
+{
     const auto newName = trimmed(rawNew);
     auto p = find(oldName);
-    if (!p) {
+    if(!p){
         error = "preset \"" + oldName + "\" non trovato";
         return false;
     }
-    if (newName.empty()) {
+    if(newName.empty()){
         error = "il nome è vuoto";
         return false;
     }
-    if (auto other = find(newName); other && other->file != p->file) {
+    if(auto other = find(newName); other && other->file != p->file){
         error = "esiste già un preset \"" + other->name + "\"";
         return false;
     }
     // Nuovo file con il nuovo nome, poi via il vecchio (se il nome del file cambia).
     std::error_code ec;
-    auto file = dir_ / (fileStem(newName) + ".json");
-    if (file != p->file)
-        for (int k = 2; std::filesystem::exists(file, ec); ++k) file = dir_ / (fileStem(newName) + " " + std::to_string(k) + ".json");
-    if (!writeAtomic(file, fxPresetToJson(p->fx, newName, p->description), error)) return false;
-    if (file != p->file) std::filesystem::remove(p->file, ec);
+    auto file = m_dir / (fileStem(newName) + ".json");
+    if(file != p->file){
+        for(int k = 2; std::filesystem::exists(file, ec); ++k){
+            file = m_dir / (fileStem(newName) + " " + std::to_string(k) + ".json");
+        }
+    }
+    if(!writeAtomic(file, fxPresetToJson(p->fx, newName, p->description), error)){
+        return false;
+    }
+    if(file != p->file){
+        std::filesystem::remove(p->file, ec);
+    }
     return true;
 }
 
-bool FxPresetStore::remove(const std::string& name, std::string& error) const {
+bool FxPresetStore::remove(const std::string& name, std::string& error) const
+{
     auto p = find(name);
-    if (!p) {
+    if(!p){
         error = "preset \"" + name + "\" non trovato";
         return false;
     }
     std::error_code ec;
-    if (!std::filesystem::remove(p->file, ec) || ec) {
+    if(!std::filesystem::remove(p->file, ec) || ec){
         error = "impossibile eliminare " + p->file.string();
         return false;
     }
@@ -544,7 +788,8 @@ bool FxPresetStore::remove(const std::string& name, std::string& error) const {
 }
 
 // --- Preset pronti -------------------------------------------------------------
-const std::vector<FxPreset>& builtinFxPresets() {
+const std::vector<FxPreset>& builtinFxPresets()
+{
     static const std::vector<FxPreset> presets = [] {
         std::vector<FxPreset> v;
         auto base = [] {
@@ -619,28 +864,34 @@ const std::vector<FxPreset>& builtinFxPresets() {
             f.reverb = {true, 0.95f, 0.3f, 60, 0.45f};
             v.push_back({"Ambient", "Chorus, eco lunga e riverbero ampio, per tappeti sonori.", f});
         }
-        for (auto& p : v) sanitizeFx(p.fx);
+        for(auto& p : v){
+            sanitizeFx(p.fx);
+        }
         return v;
     }();
     return presets;
 }
 
 // --- Catena per il thread audio -------------------------------------------------
-struct FxChain::Impl {
+/**
+ * @brief Stato interno della catena di effetti.
+ */
+struct FxChain::Impl
+{
     double fs = 48000;
     float smooth = 0.05f;    // coefficiente di inseguimento per blocco
     float fadeStep = 0.01f;  // passo della dissolvenza per campione
     FxSettings target;
     // Parametri correnti (inseguono target).
     FxSettings cur;
-    bool primed = false;     // cur inizializzato al primo setTarget
+    bool primed = false;  // cur inizializzato al primo setTarget
     Fade chain, comp, body, drive, tone, chorus, delay, reverb;
     BodyModel bodyModel = BodyModel::Violin;  // modello in uso (cambia a dissolvenza finita)
     DriveType driveType = DriveType::Tube;
 
     // Compressore
     float env = 0;
-    float grMin = 0;         // riduzione minima (più negativa) del buffer
+    float grMin = 0;  // riduzione minima (più negativa) del buffer
     std::atomic<float> grShown{0};
     // Corpo
     std::array<Bq, kModes> modes{};
@@ -664,28 +915,60 @@ struct FxChain::Impl {
     std::array<Comb, 8> combs;
     std::array<AllPass, 4> allpasses;
 
+    /**
+     * @brief Ricalcola i coefficienti dei filtri.
+     */
     void updateFilters() noexcept;
+    /**
+     * @brief Avvicina i parametri ai valori richiesti.
+     */
     void smoothParams() noexcept;
+    /**
+     * @brief Azzera lo stato del modulo associato alla dissolvenza.
+     * @param f Dissolvenza del modulo.
+     */
     void clearModule(Fade& f) noexcept;
 };
 
 namespace {
-// Avanza una dissolvenza e restituisce il valore del campione.
-inline float stepFade(Fade& f, float step) noexcept {
-    if (f.v < f.target) f.v = std::min(f.target, f.v + step);
-    else if (f.v > f.target) f.v = std::max(f.target, f.v - step);
+/**
+ * @brief Avanza una dissolvenza e restituisce il valore del campione.
+ * @param f Dissolvenza del modulo.
+ * @param step Variazione per campione.
+ * @return Valore attuale della dissolvenza.
+ */
+inline float stepFade(Fade& f, float step) noexcept
+{
+    if(f.v < f.target){
+        f.v = std::min(f.target, f.v + step);
+    }
+    else if(f.v > f.target){
+        f.v = std::max(f.target, f.v - step);
+    }
     return f.v;
 }
-inline void follow(float& v, float t, float a) noexcept { v += (t - v) * a; }
-} // namespace
+/**
+ * @brief Avvicina gradualmente un valore al suo obiettivo.
+ * @param v Valore da aggiornare.
+ * @param t Valore da raggiungere.
+ * @param a Coefficiente di avvicinamento, 0..1.
+ */
+inline void follow(float& v, float t, float a) noexcept
+{
+    v += (t - v) * a;
+}
+}  // namespace
 
-FxChain::FxChain() : impl_(std::make_unique<Impl>()) {}
+FxChain::FxChain()
+    : m_impl(std::make_unique<Impl>())
+{}
 FxChain::~FxChain() = default;
 FxChain::FxChain(FxChain&&) noexcept = default;
 FxChain& FxChain::operator=(FxChain&&) noexcept = default;
 
-void FxChain::prepare(double sampleRate) {
-    auto& m = *impl_;
+void FxChain::prepare(double sampleRate)
+{
+    auto& m = *m_impl;
     m.fs = sampleRate > 0 ? sampleRate : 48000;
     m.smooth = static_cast<float>(1.0 - std::exp(-static_cast<double>(kFxBlock) / (kFxSmoothSec * m.fs)));
     m.fadeStep = static_cast<float>(1.0 / (kFxFadeSec * m.fs));
@@ -693,18 +976,22 @@ void FxChain::prepare(double sampleRate) {
     m.delayLine.allocate(static_cast<size_t>(kMaxDelaySec * m.fs) + 4);
     m.preDelay.allocate(static_cast<size_t>(kMaxPreDelaySec * m.fs) + 4);
     const double k = m.fs / 44100.0;
-    for (unsigned i = 0; i < 8; ++i) {
+    for(unsigned i = 0; i < 8; ++i){
         m.combs[i].buf.assign(std::max<size_t>(1, static_cast<size_t>(kCombTune[i] * k)), 0.0f);
         m.combs[i].pos = 0;
         m.combs[i].store = 0;
     }
-    for (unsigned i = 0; i < 4; ++i) {
+    for(unsigned i = 0; i < 4; ++i){
         m.allpasses[i].buf.assign(std::max<size_t>(1, static_cast<size_t>(kAllPassTune[i] * k)), 0.0f);
         m.allpasses[i].pos = 0;
     }
     m.dcR = static_cast<float>(std::exp(-2.0 * kPi * 10.0 / m.fs));
-    for (Fade* f : {&m.chain, &m.comp, &m.body, &m.drive, &m.tone, &m.chorus, &m.delay, &m.reverb}) f->v = 0;
-    for (Fade* f : {&m.comp, &m.body, &m.drive, &m.tone, &m.chorus, &m.delay, &m.reverb}) m.clearModule(*f);
+    for(Fade* f : {&m.chain, &m.comp, &m.body, &m.drive, &m.tone, &m.chorus, &m.delay, &m.reverb}){
+        f->v = 0;
+    }
+    for(Fade* f : {&m.comp, &m.body, &m.drive, &m.tone, &m.chorus, &m.delay, &m.reverb}){
+        m.clearModule(*f);
+    }
     m.cur = m.target;
     m.bodyModel = m.target.body.model;
     m.driveType = m.target.drive.type;
@@ -712,47 +999,55 @@ void FxChain::prepare(double sampleRate) {
     m.updateFilters();
 }
 
-void FxChain::Impl::clearModule(Fade& f) noexcept {
-    if (&f == &comp) env = 0;
-    if (&f == &body) {
-        for (auto& b : modes) b.clear();
+void FxChain::Impl::clearModule(Fade& f) noexcept
+{
+    if(&f == &comp){
+        env = 0;
+    }
+    if(&f == &body){
+        for(auto& b : modes){
+            b.clear();
+        }
         piezoMid.clear();
         piezoHigh.clear();
     }
-    if (&f == &drive) {
+    if(&f == &drive){
         drivePre.clear();
         drivePost.clear();
         adaaX1 = 0;
         dcX1 = dcY1 = 0;
     }
-    if (&f == &tone) {
+    if(&f == &tone){
         toneLow.clear();
         toneWarm.clear();
         tonePres.clear();
         toneAir.clear();
     }
-    if (&f == &chorus) {
+    if(&f == &chorus){
         chorusLine.clear();
         lfoPhase = 0;
     }
-    if (&f == &delay) {
+    if(&f == &delay){
         delayLine.clear();
         delayLp = 0;
     }
-    if (&f == &reverb) {
+    if(&f == &reverb){
         preDelay.clear();
-        for (auto& c : combs) {
+        for(auto& c : combs){
             std::fill(c.buf.begin(), c.buf.end(), 0.0f);
             c.store = 0;
         }
-        for (auto& a : allpasses) std::fill(a.buf.begin(), a.buf.end(), 0.0f);
+        for(auto& a : allpasses){
+            std::fill(a.buf.begin(), a.buf.end(), 0.0f);
+        }
     }
 }
 
-void FxChain::setTarget(const FxSettings& fx) noexcept {
-    auto& m = *impl_;
+void FxChain::setTarget(const FxSettings& fx) noexcept
+{
+    auto& m = *m_impl;
     m.target = fx;
-    if (!m.primed) {
+    if(!m.primed){
         // Primo valore: niente inseguimento dai valori predefiniti.
         m.cur = fx;
         m.bodyModel = fx.body.model;
@@ -763,14 +1058,19 @@ void FxChain::setTarget(const FxSettings& fx) noexcept {
     }
 }
 
-bool FxChain::active() const noexcept {
-    const auto& m = *impl_;
+bool FxChain::active() const noexcept
+{
+    const auto& m = *m_impl;
     return m.target.enabled || m.chain.v > 0.0f;
 }
 
-float FxChain::gainReductionDb() const noexcept { return impl_->grShown.load(std::memory_order_relaxed); }
+float FxChain::gainReductionDb() const noexcept
+{
+    return m_impl->grShown.load(std::memory_order_relaxed);
+}
 
-void FxChain::Impl::smoothParams() noexcept {
+void FxChain::Impl::smoothParams() noexcept
+{
     const float a = smooth;
     const auto& t = target;
     follow(cur.inputDb, t.inputDb, a);
@@ -805,12 +1105,14 @@ void FxChain::Impl::smoothParams() noexcept {
     follow(cur.reverb.mix, t.reverb.mix, a);
 }
 
-void FxChain::Impl::updateFilters() noexcept {
+void FxChain::Impl::updateFilters() noexcept
+{
     // Corpo: modi scalati per misura (corpo più grande = più basso) e risonanza.
-    const float qScale = 0.5f + 1.5f * cur.body.resonance;   // 0,5x .. 2x
+    const float qScale = 0.5f + 1.5f * cur.body.resonance;  // 0,5x .. 2x
     const auto& tab = kBodyModes[static_cast<size_t>(bodyModel)];
-    for (unsigned i = 0; i < kModes; ++i)
+    for(unsigned i = 0; i < kModes; ++i){
         modes[i].c = bandPass(tab[i].hz / cur.body.size, tab[i].q * qScale, fs);
+    }
     bodyNorm = bodyNormalization(bodyModel, qScale);
     // Correzione del piezo: meno nasale (1,3 kHz) e meno frizzante (sopra 7 kHz).
     piezoMid.c = designBiquad(EqType::Peak, 1300, -5.0 * cur.body.piezo, 1.2, fs);
@@ -825,8 +1127,9 @@ void FxChain::Impl::updateFilters() noexcept {
     toneAir.c = designBiquad(EqType::HighShelf, 8000, cur.tone.airDb, 0.7, fs);
 }
 
-void FxChain::process(const float* in, float* out, unsigned frames) noexcept {
-    auto& m = *impl_;
+void FxChain::process(const float* in, float* out, unsigned frames) noexcept
+{
+    auto& m = *m_impl;
     const auto& t = m.target;
     m.chain.target = t.enabled ? 1.0f : 0.0f;
     // Un blocco spento, o con modello/tipo da cambiare, si dissolve verso 0.
@@ -837,30 +1140,35 @@ void FxChain::process(const float* in, float* out, unsigned frames) noexcept {
     m.chorus.target = t.chorus.on ? 1.0f : 0.0f;
     m.delay.target = t.delay.on ? 1.0f : 0.0f;
     m.reverb.target = t.reverb.on ? 1.0f : 0.0f;
-    if (m.chain.idle()) {
-        if (in != out) std::memcpy(out, in, sizeof(float) * frames);
+    if(m.chain.idle()){
+        if(in != out){
+            std::memcpy(out, in, sizeof(float) * frames);
+        }
         m.grShown.store(0.0f, std::memory_order_relaxed);
         return;
     }
     m.grMin = 0;
     const float fs = static_cast<float>(m.fs);
-    for (unsigned b0 = 0; b0 < frames; b0 += kFxBlock) {
+    for(unsigned b0 = 0; b0 < frames; b0 += kFxBlock){
         const unsigned n = std::min(kFxBlock, frames - b0);
         m.smoothParams();
         // Cambio di modello o di tipo: avviene a blocco spento (dissolvenza finita).
-        if (m.body.v == 0.0f && m.bodyModel != t.body.model) {
+        if(m.body.v == 0.0f && m.bodyModel != t.body.model){
             m.bodyModel = t.body.model;
             m.clearModule(m.body);
             m.body.target = t.body.on ? 1.0f : 0.0f;
         }
-        if (m.drive.v == 0.0f && m.driveType != t.drive.type) {
+        if(m.drive.v == 0.0f && m.driveType != t.drive.type){
             m.driveType = t.drive.type;
             m.clearModule(m.drive);
             m.drive.target = t.drive.on ? 1.0f : 0.0f;
         }
         // Blocco che riparte da spento: niente code o stati vecchi.
-        for (Fade* f : {&m.comp, &m.body, &m.drive, &m.tone, &m.chorus, &m.delay, &m.reverb})
-            if (f->v == 0.0f && f->target > 0.0f) m.clearModule(*f);
+        for(Fade* f : {&m.comp, &m.body, &m.drive, &m.tone, &m.chorus, &m.delay, &m.reverb}){
+            if(f->v == 0.0f && f->target > 0.0f){
+                m.clearModule(*f);
+            }
+        }
         m.updateFilters();
         const auto& c = m.cur;
         const float inG = dbToGain(c.inputDb), outG = dbToGain(c.outputDb);
@@ -885,41 +1193,51 @@ void FxChain::process(const float* in, float* out, unsigned frames) noexcept {
         const double rvPre = std::max(1.0, c.reverb.preDelayMs * 0.001 * m.fs);
         const float step = m.fadeStep;
 
-        for (unsigned i = b0; i < b0 + n; ++i) {
+        for(unsigned i = b0; i < b0 + n; ++i){
             const float dry = in[i];
             float x = dry * inG;
             // 1. Compressore (rivelatore di picco, ginocchio morbido di 6 dB)
-            if (!m.comp.idle()) {
+            if(!m.comp.idle()){
                 const float g = stepFade(m.comp, step);
                 const float a = std::fabs(x);
                 m.env += (a > m.env ? attA : relA) * (a - m.env);
                 const float lvl = 20.0f * std::log10(m.env + 1e-9f);
                 const float over = lvl - c.comp.thresholdDb;
                 float gr = 0.0f;
-                if (2.0f * over > knee) gr = slope * over;
-                else if (2.0f * over > -knee) gr = slope * (over + knee / 2) * (over + knee / 2) / (2 * knee);
+                if(2.0f * over > knee){
+                    gr = slope * over;
+                }
+                else if(2.0f * over > -knee){
+                    gr = slope * (over + knee / 2) * (over + knee / 2) / (2 * knee);
+                }
                 m.grMin = std::min(m.grMin, gr * g);
                 const float y = x * dbToGain(gr + c.comp.makeupDb);
                 x += g * (y - x);
             }
             // 2. Corpo acustico
-            if (!m.body.idle()) {
+            if(!m.body.idle()){
                 const float g = stepFade(m.body, step);
                 const float p = m.piezoHigh.run(m.piezoMid.run(x));
                 float res = kBodyDirect * p;
                 const auto& tab = kBodyModes[static_cast<size_t>(m.bodyModel)];
-                for (unsigned k = 0; k < kModes; ++k) res += tab[k].gain * m.modes[k].run(p);
+                for(unsigned k = 0; k < kModes; ++k){
+                    res += tab[k].gain * m.modes[k].run(p);
+                }
                 const float wet = p + c.body.mix * (res * m.bodyNorm - p);
                 x += g * (wet - x);
             }
             // 3. Drive (ADAA del primo ordine)
-            if (!m.drive.idle()) {
+            if(!m.drive.idle()){
                 const float g = stepFade(m.drive, step);
                 const double u = m.drivePre.run(x) * driveG;
                 const double du = u - m.adaaX1;
                 double s;
-                if (std::fabs(du) > 1e-5) s = (shapeIntegral(m.driveType, u) - shapeIntegral(m.driveType, m.adaaX1)) / du;
-                else s = shape(m.driveType, 0.5 * (u + m.adaaX1));
+                if(std::fabs(du) > 1e-5){
+                    s = (shapeIntegral(m.driveType, u) - shapeIntegral(m.driveType, m.adaaX1)) / du;
+                }
+                else{
+                    s = shape(m.driveType, 0.5 * (u + m.adaaX1));
+                }
                 m.adaaX1 = u;
                 // La curva asimmetrica crea una componente continua: tolta qui.
                 const float sv = static_cast<float>(s);
@@ -931,25 +1249,27 @@ void FxChain::process(const float* in, float* out, unsigned frames) noexcept {
                 x += g * (wet - x);
             }
             // 4. Tono
-            if (!m.tone.idle()) {
+            if(!m.tone.idle()){
                 const float g = stepFade(m.tone, step);
                 const float y = m.toneAir.run(m.tonePres.run(m.toneWarm.run(m.toneLow.run(x))));
                 x += g * (y - x);
             }
             // 5. Chorus
-            if (!m.chorus.idle()) {
+            if(!m.chorus.idle()){
                 const float g = stepFade(m.chorus, step);
                 m.chorusLine.push(x);
                 const double s1 = std::sin(m.lfoPhase);
                 const float v1 = m.chorusLine.read(chBase + chDepth * s1);
                 const float v2 = m.chorusLine.read(chBase - chDepth * s1);
                 m.lfoPhase += lfoStep;
-                if (m.lfoPhase > 2.0 * kPi) m.lfoPhase -= 2.0 * kPi;
+                if(m.lfoPhase > 2.0 * kPi){
+                    m.lfoPhase -= 2.0 * kPi;
+                }
                 const float wet = x + c.chorus.mix * (0.5f * (v1 + v2) - x);
                 x += g * (wet - x);
             }
             // 6. Delay (tempo inseguito: il cambio dà una breve variazione di intonazione, come un'eco a nastro)
-            if (!m.delay.idle()) {
+            if(!m.delay.idle()){
                 const float g = stepFade(m.delay, step);
                 m.delaySamples += (delayTarget - m.delaySamples) * 0.0005f;
                 const float d = m.delayLine.read(m.delaySamples);
@@ -959,13 +1279,17 @@ void FxChain::process(const float* in, float* out, unsigned frames) noexcept {
                 x += g * (wet - x);
             }
             // 7. Riverbero
-            if (!m.reverb.idle()) {
+            if(!m.reverb.idle()){
                 const float g = stepFade(m.reverb, step);
                 m.preDelay.push(x);
                 const float rin = m.preDelay.read(rvPre) * 0.015f;
                 float acc = 0;
-                for (auto& cb : m.combs) acc += cb.run(rin, rvFb, rvDamp);
-                for (auto& ap : m.allpasses) acc = ap.run(acc);
+                for(auto& cb : m.combs){
+                    acc += cb.run(rin, rvFb, rvDamp);
+                }
+                for(auto& ap : m.allpasses){
+                    acc = ap.run(acc);
+                }
                 const float wet = x * (1.0f - 0.5f * c.reverb.mix) + c.reverb.mix * 3.0f * acc;
                 x += g * (wet - x);
             }
@@ -973,18 +1297,22 @@ void FxChain::process(const float* in, float* out, unsigned frames) noexcept {
             // Catena: dissolvenza fra diretto ed elaborato.
             const float gc = stepFade(m.chain, step);
             float y = dry + gc * (x - dry);
-            if (!std::isfinite(y)) y = 0.0f;
+            if(!std::isfinite(y)){
+                y = 0.0f;
+            }
             out[i] = y;
         }
     }
     // Catena spenta del tutto: stato azzerato per la prossima accensione.
-    if (m.chain.idle()) {
-        for (Fade* f : {&m.comp, &m.body, &m.drive, &m.tone, &m.chorus, &m.delay, &m.reverb}) {
-            if (f->v > 0.0f) m.clearModule(*f);
+    if(m.chain.idle()){
+        for(Fade* f : {&m.comp, &m.body, &m.drive, &m.tone, &m.chorus, &m.delay, &m.reverb}){
+            if(f->v > 0.0f){
+                m.clearModule(*f);
+            }
             f->v = 0;
         }
     }
     m.grShown.store(m.grMin, std::memory_order_relaxed);
 }
 
-} // namespace zl8
+}  // namespace zl8

@@ -21,19 +21,23 @@ extern int g_failures;
 extern int g_checks;
 
 #define CHECK(cond)                                                                 \
-    do {                                                                            \
+    do{                                                                            \
         ++g_checks;                                                                 \
-        if (!(cond)) {                                                              \
+        if(!(cond)){                                                               \
             ++g_failures;                                                           \
             std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << "  " #cond "\n"; \
         }                                                                           \
-    } while (0)
+    } while(0)
 
 using nlohmann::json;
 using zl8::RemoteCommand;
 using T = zl8::RemoteCommand::Type;
 
-void testRemoteCommands() {
+/**
+ * @brief Verifica l'interpretazione dei comandi remoti.
+ */
+void testRemoteCommands()
+{
     RemoteCommand c;
     std::string err;
     CHECK(zl8::parseRemoteCommand(json::parse(R"({"t":"fader","s":3,"pos":0.76})"), c, err));
@@ -84,12 +88,18 @@ void testRemoteCommands() {
     CHECK(zl8::remotePageHtml().rfind("</html>") != std::string_view::npos);
 }
 
-void testRemoteServerHttp() {
+/**
+ * @brief Verifica pagine, PIN e comandi del server HTTP.
+ */
+void testRemoteServerHttp()
+{
     zl8::RemoteServer srv;
     std::string err;
     CHECK(srv.start("127.0.0.1", 0, "2468", err));
     CHECK(srv.running() && srv.port() > 0);
-    if (!srv.running()) return;
+    if(!srv.running()){
+        return;
+    }
     srv.publishState(R"({"hello":1})");
 
     httplib::Client cli("127.0.0.1", static_cast<int>(srv.port()));
@@ -117,7 +127,7 @@ void testRemoteServerHttp() {
     CHECK(res && res->status == 200);
     auto cmds = srv.takeCommands();
     CHECK(cmds.size() == 3);
-    if (cmds.size() == 3) {
+    if(cmds.size() == 3){
         CHECK(cmds[0].type == T::Mute && cmds[0].strip == 2 && cmds[0].on);
         CHECK(cmds[1].type == T::Fader && cmds[1].value == -6.0f);
         CHECK(cmds[2].type == T::Live && cmds[2].action == 3);
@@ -142,7 +152,9 @@ void testRemoteServerHttp() {
     CHECK(srv.recentClients(10.0).empty());
 
     // Troppi PIN errati: l'indirizzo resta bloccato anche con il PIN giusto.
-    for (int i = 0; i < zl8::RemoteServer::kMaxPinFailures; ++i) cli.Get("/api/state", httplib::Headers{{"X-ZL8-PIN", "1111"}});
+    for(int i = 0; i < zl8::RemoteServer::kMaxPinFailures; ++i){
+        cli.Get("/api/state", httplib::Headers{{"X-ZL8-PIN", "1111"}});
+    }
     st = cli.Get("/api/state", ok);
     CHECK(st && st->status == 429);
 
@@ -189,7 +201,9 @@ void testRemoteServerHttp() {
         return x ? x->status : -1;
     };
     CHECK(ask("127.0.0.2", "13579") == 200);
-    for (int i = 0; i < zl8::RemoteServer::kMaxTotalPinFailures; ++i) CHECK(ask("127.0.1." + std::to_string(i + 1), "00000") == 401);
+    for(int i = 0; i < zl8::RemoteServer::kMaxTotalPinFailures; ++i){
+        CHECK(ask("127.0.1." + std::to_string(i + 1), "00000") == 401);
+    }
     CHECK(ask("127.0.2.1", "13579") == 429);
     CHECK(ask("127.0.0.2", "13579") == 200);
     srv.stop();

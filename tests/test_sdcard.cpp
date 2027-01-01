@@ -15,47 +15,85 @@ extern int g_failures;
 extern int g_checks;
 
 #define CHECK(cond)                                                                 \
-    do {                                                                            \
+    do{                                                                            \
         ++g_checks;                                                                 \
-        if (!(cond)) {                                                              \
+        if(!(cond)){                                                               \
             ++g_failures;                                                           \
             std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << "  " #cond "\n"; \
         }                                                                           \
-    } while (0)
+    } while(0)
 
 namespace {
 namespace fs = std::filesystem;
 using namespace zl8;
 
-void put16(std::string& s, unsigned v) {
+/**
+ * @brief Aggiunge un intero a 16 bit in formato little endian.
+ * @param s Testo binario a cui aggiungere il valore.
+ * @param v Valore da aggiungere.
+ */
+void put16(std::string& s, unsigned v)
+{
     s += static_cast<char>(v & 0xFF);
     s += static_cast<char>((v >> 8) & 0xFF);
 }
-void put32(std::string& s, uint32_t v) {
-    for (int i = 0; i < 4; ++i) s += static_cast<char>((v >> (8 * i)) & 0xFF);
+/**
+ * @brief Aggiunge un intero a 32 bit in formato little endian.
+ * @param s Testo binario a cui aggiungere il valore.
+ * @param v Valore da aggiungere.
+ */
+void put32(std::string& s, uint32_t v)
+{
+    for(int i = 0; i < 4; ++i){
+        s += static_cast<char>((v >> (8 * i)) & 0xFF);
+    }
 }
 
-struct WavSpec {
+/**
+ * @brief Caratteristiche di un file WAV di prova.
+ */
+typedef struct WavSpec
+{
     unsigned channels = 1, rate = 48000, bits = 24;
     uint64_t frames = 4800;
     bool extensible = false, floatFmt = false;
-    std::string extraChunk;       // chunk prima di fmt (es. "bext" con misura dispari)
-    bool zeroDataSize = false;    // registrazione mai chiusa
-    uint64_t declaredExtra = 0;   // dati dichiarati in più di quelli scritti
-    WavSpec(unsigned c, unsigned r, unsigned b, uint64_t f) : channels(c), rate(r), bits(b), frames(f) {}
-};
+    std::string extraChunk;      // chunk prima di fmt (es. "bext" con misura dispari)
+    bool zeroDataSize = false;   // registrazione mai chiusa
+    uint64_t declaredExtra = 0;  // dati dichiarati in più di quelli scritti
+    /**
+     * @brief Crea un oggetto WavSpec.
+     * @param c Indice del canale.
+     * @param r Frequenza di campionamento in Hz.
+     * @param b Bit per campione.
+     * @param f Numero di campioni.
+     */
+    WavSpec(unsigned c, unsigned r, unsigned b, uint64_t f)
+        : channels(c),
+          rate(r),
+          bits(b),
+          frames(f)
+    {}
+} WavSpec;
 
-std::string makeWav(const WavSpec& w) {
+/**
+ * @brief Restituisce il contenuto di un file WAV di prova.
+ * @param w Caratteristiche del file.
+ * @return Il contenuto di un file WAV di prova.
+ */
+std::string makeWav(const WavSpec& w)
+{
     const unsigned ba = w.channels * w.bits / 8;
     const uint64_t dataBytes = w.frames * ba;
     std::string s = "RIFF";
     put32(s, 0);
     s += "WAVE";
-    if (!w.extraChunk.empty()) {
+    if(!w.extraChunk.empty()){
         s += "bext";
         put32(s, static_cast<uint32_t>(w.extraChunk.size()));
         s += w.extraChunk;
-        if (w.extraChunk.size() & 1) s += '\0';
+        if(w.extraChunk.size() & 1){
+            s += '\0';
+        }
     }
     s += "fmt ";
     put32(s, w.extensible ? 40 : 16);
@@ -65,7 +103,7 @@ std::string makeWav(const WavSpec& w) {
     put32(s, w.rate * ba);
     put16(s, ba);
     put16(s, w.bits);
-    if (w.extensible) {
+    if(w.extensible){
         put16(s, 22);
         put16(s, w.bits);
         put32(s, 0);
@@ -78,17 +116,35 @@ std::string makeWav(const WavSpec& w) {
     return s;
 }
 
-void writeFile(const fs::path& p, const std::string& data) {
+/**
+ * @brief Scrive un file.
+ * @param p Percorso del file.
+ * @param data Contenuto del file.
+ */
+void writeFile(const fs::path& p, const std::string& data)
+{
     fs::create_directories(p.parent_path());
     std::ofstream(p, std::ios::binary | std::ios::trunc) << data;
 }
 
-std::string readAll(const fs::path& p) {
+/**
+ * @brief Restituisce il contenuto di un file.
+ * @param p Percorso del file.
+ * @return Il contenuto di un file.
+ */
+std::string readAll(const fs::path& p)
+{
     std::ifstream in(p, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
-fs::path tempDir(const char* name) {
+/**
+ * @brief Crea una cartella temporanea vuota.
+ * @param name Nome da usare.
+ * @return Percorso della cartella.
+ */
+fs::path tempDir(const char* name)
+{
     auto d = fs::temp_directory_path() / (std::string("zl8_sd_") + name + "_" +
                                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::remove_all(d);
@@ -96,19 +152,33 @@ fs::path tempDir(const char* name) {
     return d;
 }
 
-// Progetto come lo scrive lo L-8: 6 tracce mono, 2 stereo, MASTER, ZDT.
-void makeProject(const fs::path& dir, uint64_t frames, bool withPart = false) {
-    for (int t = 1; t <= 8; ++t) {
+/**
+ * @brief Crea un progetto come lo scrive lo L-8.
+ *
+ * Progetto come lo scrive lo L-8: 6 tracce mono, 2 stereo, MASTER, ZDT.
+ * @param dir Cartella da creare.
+ * @param frames Campioni per traccia.
+ * @param withPart true per aggiungere un file di continuazione.
+ */
+void makeProject(const fs::path& dir, uint64_t frames, bool withPart = false)
+{
+    for(int t = 1; t <= 8; ++t){
         char name[32];
         std::snprintf(name, sizeof name, t <= 6 ? "TRACK%02d.WAV" : "TRACK%02d_ST.WAV", t);
         writeFile(dir / name, makeWav(WavSpec(t <= 6 ? 1u : 2u, 48000, 24, frames)));
     }
     writeFile(dir / "MASTER.WAV", makeWav(WavSpec(2, 48000, 24, frames)));
     writeFile(dir / "L8PRJDATA.ZDT", std::string(64, 'z'));
-    if (withPart) writeFile(dir / "TRACK01_01.WAV", makeWav(WavSpec(1, 48000, 24, frames)));
+    if(withPart){
+        writeFile(dir / "TRACK01_01.WAV", makeWav(WavSpec(1, 48000, 24, frames)));
+    }
 }
 
-void testWavHeaders() {
+/**
+ * @brief Verifica la lettura delle intestazioni WAV.
+ */
+void testWavHeaders()
+{
     const auto d = tempDir("wav");
     WavHeader h;
     std::string err;
@@ -153,20 +223,24 @@ void testWavHeaders() {
     fs::remove_all(d);
 }
 
-void testNamesAndScan() {
+/**
+ * @brief Verifica i nomi dei file e la lettura della scheda.
+ */
+void testNamesAndScan()
+{
     CHECK(sdProjectDateText("190314_184820") == "14/03/2019 18:48");
     CHECK(sdProjectDateText("261220_090501") == "20/12/2026 09:05");
     CHECK(sdProjectDateText("CONCERTO").empty());
-    CHECK(sdProjectDateText("191314_184820").empty());   // mese 13
+    CHECK(sdProjectDateText("191314_184820").empty());  // mese 13
     CHECK(sdProjectDateText("190314-184820").empty());
     CHECK(sdFormatDuration(65) == "1:05" && sdFormatDuration(3725) == "1:02:05");
     CHECK(sdFormatBytes(1536) == "2 KB" && sdFormatBytes(5u * 1024 * 1024) == "5.0 MB");
 
     const auto card = tempDir("card");
     CHECK(!sdLooksLikeL8(card));
-    makeProject(card / "PROJECT" / "190314_184820", 4800, true);   // 0,1 s (+ parte)
-    makeProject(card / "PROJECT" / "261220_210000", 96000);        // 2 s, il più recente
-    makeProject(card / "PROJECT" / "PROVE", 48000);                // rinominato
+    makeProject(card / "PROJECT" / "190314_184820", 4800, true);  // 0,1 s (+ parte)
+    makeProject(card / "PROJECT" / "261220_210000", 96000);       // 2 s, il più recente
+    makeProject(card / "PROJECT" / "PROVE", 48000);               // rinominato
     fs::create_directories(card / "PROJECT" / "vuota");
     writeFile(card / "PROJECT" / "PROVE" / "._TRACK01.WAV", "metadati macOS");
     writeFile(card / "SOUND_PAD" / "P1_1220_001.WAV", makeWav(WavSpec(2, 48000, 16, 24000)));
@@ -177,7 +251,7 @@ void testNamesAndScan() {
     auto c = scanSdCard(card);
     CHECK(c.l8);
     CHECK(c.projects.size() == 5);  // 3 progetti + cartella vuota + SOUND PAD
-    if (c.projects.size() == 5) {
+    if(c.projects.size() == 5){
         CHECK(c.projects[0].name == "261220_210000");
         CHECK(c.projects[1].name == "190314_184820");
         CHECK(c.projects[4].soundPad && c.projects[4].name == "SOUND PAD");
@@ -186,7 +260,7 @@ void testNamesAndScan() {
         CHECK(p.hasProjectData && p.dateText == "20/12/2026 21:00");
         CHECK(p.files.size() == 9);
         CHECK(std::abs(p.seconds - 2.0) < 1e-9 && p.sampleRate == 48000 && p.bits == 24);
-        if (p.files.size() == 9) {
+        if(p.files.size() == 9){
             CHECK(p.files[0].label() == "CH1" && p.files[0].track == 1 && p.files[0].wav.channels == 1);
             CHECK(p.files[6].label() == "CH7 ST" && p.files[6].wav.channels == 2);
             CHECK(p.files[7].label() == "CH8 ST");
@@ -195,7 +269,7 @@ void testNamesAndScan() {
         // Parte _01: subito dopo la traccia 1, durate sommate.
         const auto& q = c.projects[1];
         CHECK(q.files.size() == 10);
-        if (q.files.size() == 10) {
+        if(q.files.size() == 10){
             CHECK(q.files[1].track == 1 && q.files[1].part == 1 && q.files[1].label() == "CH1 (parte 2)");
             CHECK(std::abs(q.seconds - 0.2) < 1e-9);
         }
@@ -233,7 +307,9 @@ void testNamesAndScan() {
     CHECK(oc.l8 && oc.projects.size() == 2);
     auto labels = [](const SdProject& p) {
         std::string t;
-        for (const auto& f : p.files) t += f.label() + ";";
+        for(const auto& f : p.files){
+            t += f.label() + ";";
+        }
         return t;
     };
     CHECK(labels(oc.projects[0]) == "CH1;CH1 (parte 2);CH3 ST;");
@@ -246,7 +322,11 @@ void testNamesAndScan() {
     fs::remove_all(card);
 }
 
-void testCopy() {
+/**
+ * @brief Verifica la copia dei progetti.
+ */
+void testCopy()
+{
     const auto card = tempDir("copy_src");
     const auto pc = tempDir("copy_dst");
     makeProject(card / "PROJECT" / "261220_210000", 48000);
@@ -255,7 +335,9 @@ void testCopy() {
     writeFile(card / "SOUND_PAD" / "L8PADSETTING.ZST", "pad");
     auto c = scanSdCard(card);
     CHECK(c.projects.size() == 2);
-    if (c.projects.size() != 2) return;
+    if(c.projects.size() != 2){
+        return;
+    }
 
     auto plan = sdCopyPlan(c.projects[0], pc);
     CHECK(plan.size() == 11);  // 9 WAV + ZDT + SUB/nota.txt
@@ -271,10 +353,14 @@ void testCopy() {
     auto pg = job.progress();
     CHECK(pg.finished && !pg.running && pg.error.empty() && pg.done == pg.total && pg.files == 13 && pg.skipped == 0);
     bool same = true;
-    for (const auto& it : plan) same = same && readAll(it.from) == readAll(it.to);
+    for(const auto& it : plan){
+        same = same && readAll(it.from) == readAll(it.to);
+    }
     CHECK(same);
     bool parts = false;
-    for (const auto& e : fs::recursive_directory_iterator(pc)) parts = parts || e.path().extension() == ".part";
+    for(const auto& e : fs::recursive_directory_iterator(pc)){
+        parts = parts || e.path().extension() == ".part";
+    }
     CHECK(!parts);
 
     // La copia si rilegge come una scheda.
@@ -300,14 +386,16 @@ void testCopy() {
     writeFile(big / "PROJECT" / "P" / "TRACK01.WAV", makeWav(WavSpec(1, 48000, 24, 48000 * 120)));  // ~17 MB
     auto bc = scanSdCard(big);
     CHECK(bc.projects.size() == 1);
-    if (bc.projects.size() == 1) {
+    if(bc.projects.size() == 1){
         CHECK(job.start(sdCopyPlan(bc.projects[0], pc)));
         job.cancel();
         job.wait();
         pg = job.progress();
         CHECK(!pg.running && (pg.cancelled || pg.finished) && pg.error.empty());
         parts = false;
-        for (const auto& e : fs::recursive_directory_iterator(pc)) parts = parts || e.path().extension() == ".part";
+        for(const auto& e : fs::recursive_directory_iterator(pc)){
+            parts = parts || e.path().extension() == ".part";
+        }
         CHECK(!parts);
     }
     // Sorgente sparita: errore leggibile.
@@ -321,9 +409,13 @@ void testCopy() {
     fs::remove_all(card);
     fs::remove_all(pc);
 }
-} // namespace
+}  // namespace
 
-void testSdCard() {
+/**
+ * @brief Esegue tutti i test della scheda SD.
+ */
+void testSdCard()
+{
     testWavHeaders();
     testNamesAndScan();
     testCopy();

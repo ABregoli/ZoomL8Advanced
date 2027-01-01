@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 5,
   "configurePresets": [
     {
       "name": "windows-msvc",
@@ -15,7 +15,7 @@
     },
     {
       "name": "linux-release",
-      "displayName": "Linux x64 Release (Ninja)",
+      "displayName": "Linux x64 Release (Ninja, da terminale Linux)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/linux",
       "cacheVariables": {
@@ -25,6 +25,76 @@
         "type": "equals",
         "lhs": "${hostSystemName}",
         "rhs": "Linux"
+      }
+    },
+    {
+      "name": "vs-linux-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}-build/${presetName}",
+      "cacheVariables": {
+        "ZL8_FLTK_DIR": ""
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "vendor": {
+        "microsoft.com/VisualStudioSettings/CMake/1.0": {
+          "hostOS": [ "Linux" ],
+          "intelliSenseMode": "linux-gcc-x64"
+        },
+        "microsoft.com/VisualStudioRemoteSettings/CMake/1.0": {
+          "sourceDir": "$env{HOME}/.vs/$ms{projectDirName}",
+          "copySourcesOptions": {
+            "exclusionList": [
+              ".vs",
+              ".git",
+              "out",
+              "build",
+              "x64",
+              "Debug",
+              "Release",
+              "RelWithDebInfo",
+              "MinSizeRel",
+              "CMakeFiles",
+              "CMakeCache.txt",
+              "CTestTestfile.cmake",
+              "cmake_install.cmake",
+              "_deps",
+              "generated",
+              "Testing",
+              "Recordings",
+              "ZoomL8Local.cmake",
+              "zl8_audiofile.dir",
+              "zl8_core.dir",
+              "zl8_diag.dir",
+              "zl8_kissfft.dir",
+              "zl8_qrcodegen.dir",
+              "zl8_rtaudio.dir",
+              "zl8_scorexml.dir",
+              "zl8_tests.dir",
+              "ZoomL8Advanced.dir"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "vs-linux-debug",
+      "displayName": "Linux x64 Debug (da Visual Studio 2022)",
+      "inherits": "vs-linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "vs-linux-release",
+      "displayName": "Linux x64 Release (da Visual Studio 2022)",
+      "inherits": "vs-linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
       }
     }
   ],
@@ -42,6 +112,14 @@
     {
       "name": "linux-release",
       "configurePreset": "linux-release"
+    },
+    {
+      "name": "vs-linux-debug",
+      "configurePreset": "vs-linux-debug"
+    },
+    {
+      "name": "vs-linux-release",
+      "configurePreset": "vs-linux-release"
     }
   ],
   "testPresets": [
@@ -53,6 +131,14 @@
     {
       "name": "linux-release",
       "configurePreset": "linux-release"
+    },
+    {
+      "name": "vs-linux-debug",
+      "configurePreset": "vs-linux-debug"
+    },
+    {
+      "name": "vs-linux-release",
+      "configurePreset": "vs-linux-release"
     }
   ]
 }

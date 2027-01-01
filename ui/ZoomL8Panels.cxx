@@ -16,70 +16,70 @@ SettingsPanelUI::SettingsPanelUI(int X, int Y, int W, int H, const char *L) :
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { api = new Fl_Choice(150, 52, 410, 28, "API audio");
-    api->down_box(FL_BORDER_BOX);
-  } // Fl_Choice* api
-  { inDev = new Fl_Choice(150, 88, 410, 28, "Ingresso");
-    inDev->down_box(FL_BORDER_BOX);
-  } // Fl_Choice* inDev
-  { outDev = new Fl_Choice(150, 124, 410, 28, "Uscita");
-    outDev->down_box(FL_BORDER_BOX);
-  } // Fl_Choice* outDev
-  { model = new Fl_Choice(150, 160, 300, 28, "Mixer");
-    model->tooltip("Modello del mixer: nomi dei canali, ritorno USB e protezione dagli anelli aud"
+  { m_api = new Fl_Choice(150, 52, 410, 28, "API audio");
+    m_api->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* m_api
+  { m_inDev = new Fl_Choice(150, 88, 410, 28, "Ingresso");
+    m_inDev->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* m_inDev
+  { m_outDev = new Fl_Choice(150, 124, 410, 28, "Uscita");
+    m_outDev->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* m_outDev
+  { m_model = new Fl_Choice(150, 160, 300, 28, "Mixer");
+    m_model->tooltip("Modello del mixer: nomi dei canali, ritorno USB e protezione dagli anelli aud"
 "io. In DEMO sceglie il mixer simulato. Vale dal prossimo Avvia.");
-    model->down_box(FL_BORDER_BOX);
-  } // Fl_Choice* model
-  { models = new Fl_Button(460, 160, 100, 28, "Modelli...");
-    models->tooltip("Elenco dei mixer e delle interfacce conosciute");
-  } // Fl_Button* models
-  { rate = new Fl_Choice(150, 196, 150, 28, "Frequenza");
-    rate->down_box(FL_BORDER_BOX);
-  } // Fl_Choice* rate
-  { buffer = new Fl_Choice(410, 196, 150, 28, "Buffer");
-    buffer->down_box(FL_BORDER_BOX);
-  } // Fl_Choice* buffer
-  { demo = new Fl_Check_Button(150, 232, 410, 28, "Modalit\303\240 DEMO (sorgenti virtuali, senza mixer)");
-    demo->down_box(FL_DOWN_BOX);
-  } // Fl_Check_Button* demo
-  { refresh = new Fl_Button(150, 272, 130, 32, "Aggiorna elenco");
-  } // Fl_Button* refresh
-  { start = new Fl_Button(290, 272, 80, 32, "Avvia");
-  } // Fl_Button* start
-  { stop = new Fl_Button(380, 272, 80, 32, "Ferma");
-  } // Fl_Button* stop
-  { save = new Fl_Button(470, 272, 90, 32, "Salva");
-    save->tooltip("Salva le impostazioni in config/user.json");
-  } // Fl_Button* save
+    m_model->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* m_model
+  { m_models = new Fl_Button(460, 160, 100, 28, "Modelli...");
+    m_models->tooltip("Elenco dei mixer e delle interfacce conosciute");
+  } // Fl_Button* m_models
+  { m_rate = new Fl_Choice(150, 196, 150, 28, "Frequenza");
+    m_rate->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* m_rate
+  { m_buffer = new Fl_Choice(410, 196, 150, 28, "Buffer");
+    m_buffer->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* m_buffer
+  { m_demo = new Fl_Check_Button(150, 232, 410, 28, "Modalit\303\240 DEMO (sorgenti virtuali, senza mixer)");
+    m_demo->down_box(FL_DOWN_BOX);
+  } // Fl_Check_Button* m_demo
+  { m_refresh = new Fl_Button(150, 272, 130, 32, "Aggiorna elenco");
+  } // Fl_Button* m_refresh
+  { m_start = new Fl_Button(290, 272, 80, 32, "Avvia");
+  } // Fl_Button* m_start
+  { m_stop = new Fl_Button(380, 272, 80, 32, "Ferma");
+  } // Fl_Button* m_stop
+  { m_save = new Fl_Button(470, 272, 90, 32, "Salva");
+    m_save->tooltip("Salva le impostazioni in config/user.json");
+  } // Fl_Button* m_save
   { Fl_Box* o = new Fl_Box(0, 322, 560, 24, "TONO DI PROVA (1 kHz, -20 dBFS)");
     o->labelfont(1);
     o->labelsize(15);
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { toneOut = new Fl_Choice(150, 354, 280, 28, "Uscita");
-    toneOut->down_box(FL_BORDER_BOX);
-  } // Fl_Choice* toneOut
-  { toneBtn = new Fl_Light_Button(440, 354, 120, 28, "Tono ON/OFF");
-    toneBtn->selection_color((Fl_Color)-259908096);
-  } // Fl_Light_Button* toneBtn
+  { m_toneOut = new Fl_Choice(150, 354, 280, 28, "Uscita");
+    m_toneOut->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* m_toneOut
+  { m_toneBtn = new Fl_Light_Button(440, 354, 120, 28, "Tono ON/OFF");
+    m_toneBtn->selection_color((Fl_Color)-259908096);
+  } // Fl_Light_Button* m_toneBtn
   { Fl_Box* o = new Fl_Box(0, 400, 560, 24, "MISURA DI LATENZA (andata e ritorno)");
     o->labelfont(1);
     o->labelsize(15);
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { latOut = new Fl_Choice(150, 432, 410, 28, "Impulso su");
-    latOut->down_box(FL_BORDER_BOX);
-  } // Fl_Choice* latOut
-  { latIn = new Fl_Choice(150, 468, 410, 28, "Ascolta su");
-    latIn->down_box(FL_BORDER_BOX);
-  } // Fl_Choice* latIn
-  { latBtn = new Fl_Button(150, 504, 130, 32, "Misura");
-  } // Fl_Button* latBtn
-  { latResult = new Fl_Box(290, 504, 270, 32);
-    latResult->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
-  } // Fl_Box* latResult
+  { m_latOut = new Fl_Choice(150, 432, 410, 28, "Impulso su");
+    m_latOut->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* m_latOut
+  { m_latIn = new Fl_Choice(150, 468, 410, 28, "Ascolta su");
+    m_latIn->down_box(FL_BORDER_BOX);
+  } // Fl_Choice* m_latIn
+  { m_latBtn = new Fl_Button(150, 504, 130, 32, "Misura");
+  } // Fl_Button* m_latBtn
+  { m_latResult = new Fl_Box(290, 504, 270, 32);
+    m_latResult->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
+  } // Fl_Box* m_latResult
   { Fl_Box* o = new Fl_Box(0, 542, 560, 54, "Mixer Zoom: impulso su USB1, ascolto su MASTER L (L-8: USB1 > CH7 L).\nSul mi"
 "xer: ingresso USB attivo sul canale di ritorno, il suo fader e MASTER alzati.");
     o->labelsize(12);
@@ -92,17 +92,17 @@ SettingsPanelUI::SettingsPanelUI(int X, int Y, int W, int H, const char *L) :
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { engineInfo = new Fl_Box(0, 630, 560, 120);
-    engineInfo->labelfont(4);
-    engineInfo->labelsize(13);
-    engineInfo->align(Fl_Align(FL_ALIGN_TOP_LEFT|FL_ALIGN_INSIDE));
-  } // Fl_Box* engineInfo
+  { m_engineInfo = new Fl_Box(0, 630, 560, 120);
+    m_engineInfo->labelfont(4);
+    m_engineInfo->labelsize(13);
+    m_engineInfo->align(Fl_Align(FL_ALIGN_TOP_LEFT|FL_ALIGN_INSIDE));
+  } // Fl_Box* m_engineInfo
   end();
   position(X, Y);
 }
 // RECORDING, colonna sinistra: trasporto, sessione, formato e tracce.
 
-Fl_Menu_Item RecordingPanelUI::menu_recFormat[] = {
+Fl_Menu_Item RecordingPanelUI::menu_m_recFormat[] = {
  {"16 bit PCM", 0,  0, 0, 0, (uchar)FL_NORMAL_LABEL, 0, 14, 0},
  {"24 bit PCM", 0,  0, 0, 0, (uchar)FL_NORMAL_LABEL, 0, 14, 0},
  {"32 bit PCM", 0,  0, 0, 0, (uchar)FL_NORMAL_LABEL, 0, 14, 0},
@@ -119,98 +119,98 @@ RecordingPanelUI::RecordingPanelUI(int X, int Y, int W, int H, const char *L) :
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { LitButton* o = recBtn = new LitButton(0, 42, 130, 56, "@circle  REC");
-    recBtn->tooltip("Avvia la registrazione di tutte le tracce scelte, sincronizzate sullo stesso "
+  { LitButton* o = m_recBtn = new LitButton(0, 42, 130, 56, "@circle  REC");
+    m_recBtn->tooltip("Avvia la registrazione di tutte le tracce scelte, sincronizzate sullo stesso "
 "campione");
-    recBtn->box(FL_UP_BOX);
-    recBtn->color(FL_BACKGROUND_COLOR);
-    recBtn->selection_color(FL_BACKGROUND_COLOR);
-    recBtn->labeltype(FL_NORMAL_LABEL);
-    recBtn->labelfont(1);
-    recBtn->labelsize(18);
-    recBtn->labelcolor(FL_FOREGROUND_COLOR);
-    recBtn->align(Fl_Align(FL_ALIGN_CENTER));
-    recBtn->when(FL_WHEN_RELEASE);
+    m_recBtn->box(FL_UP_BOX);
+    m_recBtn->color(FL_BACKGROUND_COLOR);
+    m_recBtn->selection_color(FL_BACKGROUND_COLOR);
+    m_recBtn->labeltype(FL_NORMAL_LABEL);
+    m_recBtn->labelfont(1);
+    m_recBtn->labelsize(18);
+    m_recBtn->labelcolor(FL_FOREGROUND_COLOR);
+    m_recBtn->align(Fl_Align(FL_ALIGN_CENTER));
+    m_recBtn->when(FL_WHEN_RELEASE);
     o->litColor(fl_rgb_color(225, 40, 40));
-  } // LitButton* recBtn
-  { LitButton* o = recPause = new LitButton(140, 42, 110, 56, "@||  PAUSA");
-    recPause->tooltip("Sospende tutte le tracce insieme; alla ripresa continuano negli stessi file");
-    recPause->box(FL_UP_BOX);
-    recPause->color(FL_BACKGROUND_COLOR);
-    recPause->selection_color(FL_BACKGROUND_COLOR);
-    recPause->labeltype(FL_NORMAL_LABEL);
-    recPause->labelfont(1);
-    recPause->labelsize(16);
-    recPause->labelcolor(FL_FOREGROUND_COLOR);
-    recPause->align(Fl_Align(FL_ALIGN_CENTER));
-    recPause->when(FL_WHEN_RELEASE);
+  } // LitButton* m_recBtn
+  { LitButton* o = m_recPause = new LitButton(140, 42, 110, 56, "@||  PAUSA");
+    m_recPause->tooltip("Sospende tutte le tracce insieme; alla ripresa continuano negli stessi file");
+    m_recPause->box(FL_UP_BOX);
+    m_recPause->color(FL_BACKGROUND_COLOR);
+    m_recPause->selection_color(FL_BACKGROUND_COLOR);
+    m_recPause->labeltype(FL_NORMAL_LABEL);
+    m_recPause->labelfont(1);
+    m_recPause->labelsize(16);
+    m_recPause->labelcolor(FL_FOREGROUND_COLOR);
+    m_recPause->align(Fl_Align(FL_ALIGN_CENTER));
+    m_recPause->when(FL_WHEN_RELEASE);
     o->litColor(fl_rgb_color(240, 200, 40));
-  } // LitButton* recPause
-  { recStop = new Fl_Button(260, 42, 110, 56, "@square  STOP");
-    recStop->labelfont(1);
-    recStop->labelsize(16);
-  } // Fl_Button* recStop
-  { recTime = new Fl_Box(380, 42, 220, 56, "00:00:00");
-    recTime->box(FL_FLAT_BOX);
-    recTime->color((Fl_Color)303174656);
-    recTime->labelfont(5);
-    recTime->labelsize(34);
-    recTime->labelcolor((Fl_Color)-336860416);
-  } // Fl_Box* recTime
+  } // LitButton* m_recPause
+  { m_recStop = new Fl_Button(260, 42, 110, 56, "@square  STOP");
+    m_recStop->labelfont(1);
+    m_recStop->labelsize(16);
+  } // Fl_Button* m_recStop
+  { m_recTime = new Fl_Box(380, 42, 220, 56, "00:00:00");
+    m_recTime->box(FL_FLAT_BOX);
+    m_recTime->color((Fl_Color)303174656);
+    m_recTime->labelfont(5);
+    m_recTime->labelsize(34);
+    m_recTime->labelcolor((Fl_Color)-336860416);
+  } // Fl_Box* m_recTime
   { Fl_Box* o = new Fl_Box(0, 112, 600, 24, "SESSIONE");
     o->labelfont(1);
     o->labelsize(15);
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { recName = new Fl_Input(130, 142, 470, 30, "Nome");
-    recName->tooltip("Nome della cartella della sessione. Se esiste gi\303\240 si aggiunge _2, _3.."
+  { m_recName = new Fl_Input(130, 142, 470, 30, "Nome");
+    m_recName->tooltip("Nome della cartella della sessione. Se esiste gi\303\240 si aggiunge _2, _3.."
 ".");
-  } // Fl_Input* recName
-  { newName = new Fl_Button(130, 176, 150, 26, "Nome con data/ora");
-    newName->labelsize(12);
-  } // Fl_Button* newName
+  } // Fl_Input* m_recName
+  { m_newName = new Fl_Button(130, 176, 150, 26, "Nome con data/ora");
+    m_newName->labelsize(12);
+  } // Fl_Button* m_newName
   { Fl_Box* o = new Fl_Box(0, 210, 125, 30, "Cartella");
     o->align(Fl_Align(FL_ALIGN_RIGHT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { recFolder = new Fl_Box(130, 210, 470, 30);
-    recFolder->box(FL_DOWN_BOX);
-    recFolder->labelsize(12);
-    recFolder->align(Fl_Align(68|FL_ALIGN_INSIDE));
-  } // Fl_Box* recFolder
-  { recFolderBtn = new Fl_Button(130, 244, 150, 26, "Cambia cartella...");
-    recFolderBtn->labelsize(12);
-  } // Fl_Button* recFolderBtn
+  { m_recFolder = new Fl_Box(130, 210, 470, 30);
+    m_recFolder->box(FL_DOWN_BOX);
+    m_recFolder->labelsize(12);
+    m_recFolder->align(Fl_Align(68|FL_ALIGN_INSIDE));
+  } // Fl_Box* m_recFolder
+  { m_recFolderBtn = new Fl_Button(130, 244, 150, 26, "Cambia cartella...");
+    m_recFolderBtn->labelsize(12);
+  } // Fl_Button* m_recFolderBtn
   { Fl_Box* o = new Fl_Box(0, 284, 600, 24, "FORMATO E TRACCE");
     o->labelfont(1);
     o->labelsize(15);
     o->labelcolor((Fl_Color)-259908096);
     o->align(Fl_Align(FL_ALIGN_LEFT|FL_ALIGN_INSIDE));
   } // Fl_Box* o
-  { recFormat = new Fl_Choice(130, 314, 200, 30, "Formato WAV");
-    recFormat->down_box(FL_BORDER_BOX);
-    recFormat->menu(menu_recFormat);
-  } // Fl_Choice* recFormat
-  { recInputs = new Fl_Check_Button(130, 352, 470, 26, "Ingressi (una traccia mono per ingresso)");
-    recInputs->down_box(FL_DOWN_BOX);
-  } // Fl_Check_Button* recInputs
-  { recMaster = new Fl_Check_Button(130, 380, 470, 26, "Mix Master del programma (stereo, dopo il fader, prima del limiter)");
-    recMaster->down_box(FL_DOWN_BOX);
-  } // Fl_Check_Button* recMaster
-  { recMonitors = new Fl_Check_Button(130, 408, 470, 26, "Mix monitor 1-4 (stereo, dopo EQ e fader)");
-    recMonitors->down_box(FL_DOWN_BOX);
-  } // Fl_Check_Button* recMonitors
-  { recBacking = new Fl_Check_Button(130, 436, 470, 26, "Basi caricate (base stereo e ogni traccia della multitraccia)");
-    recBacking->down_box(FL_DOWN_BOX);
-  } // Fl_Check_Button* recBacking
-  { recClick = new Fl_Check_Button(130, 464, 470, 26, "Click (mono)");
-    recClick->down_box(FL_DOWN_BOX);
-  } // Fl_Check_Button* recClick
-  { recInfoBox = new Fl_Box(0, 500, 600, 120);
-    recInfoBox->labelfont(4);
-    recInfoBox->labelsize(13);
-    recInfoBox->align(Fl_Align(FL_ALIGN_TOP_LEFT|FL_ALIGN_INSIDE));
-  } // Fl_Box* recInfoBox
+  { m_recFormat = new Fl_Choice(130, 314, 200, 30, "Formato WAV");
+    m_recFormat->down_box(FL_BORDER_BOX);
+    m_recFormat->menu(menu_m_recFormat);
+  } // Fl_Choice* m_recFormat
+  { m_recInputs = new Fl_Check_Button(130, 352, 470, 26, "Ingressi (una traccia mono per ingresso)");
+    m_recInputs->down_box(FL_DOWN_BOX);
+  } // Fl_Check_Button* m_recInputs
+  { m_recMaster = new Fl_Check_Button(130, 380, 470, 26, "Mix Master del programma (stereo, dopo il fader, prima del limiter)");
+    m_recMaster->down_box(FL_DOWN_BOX);
+  } // Fl_Check_Button* m_recMaster
+  { m_recMonitors = new Fl_Check_Button(130, 408, 470, 26, "Mix monitor 1-4 (stereo, dopo EQ e fader)");
+    m_recMonitors->down_box(FL_DOWN_BOX);
+  } // Fl_Check_Button* m_recMonitors
+  { m_recBacking = new Fl_Check_Button(130, 436, 470, 26, "Basi caricate (base stereo e ogni traccia della multitraccia)");
+    m_recBacking->down_box(FL_DOWN_BOX);
+  } // Fl_Check_Button* m_recBacking
+  { m_recClick = new Fl_Check_Button(130, 464, 470, 26, "Click (mono)");
+    m_recClick->down_box(FL_DOWN_BOX);
+  } // Fl_Check_Button* m_recClick
+  { m_recInfoBox = new Fl_Box(0, 500, 600, 120);
+    m_recInfoBox->labelfont(4);
+    m_recInfoBox->labelsize(13);
+    m_recInfoBox->align(Fl_Align(FL_ALIGN_TOP_LEFT|FL_ALIGN_INSIDE));
+  } // Fl_Box* m_recInfoBox
   end();
   position(X, Y);
 }

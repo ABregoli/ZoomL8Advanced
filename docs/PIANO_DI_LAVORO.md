@@ -475,7 +475,7 @@ CMake aggiornato, istruzioni, test e documentazione.
   di costruzione (`captureState`/`restoreState`: valori, voci di menu e liste,
   etichette, colori, attivo/visibile, `adoptState` dei widget personalizzati),
   in due passaggi attorno a strisce e pannelli ricostruiti dal modello.
-  Effetti da primo avvio protetti da `rebuilding_` (server remoto, archivi,
+  Effetti da primo avvio protetti da `m_rebuilding` (server remoto, archivi,
   cartelle). Altezza delle schede fissa, testo delle schede adattato alla
   larghezza, SETTINGS/BACKING TRACK/SCENES/LIVE sistemate sotto 1100 px,
   posizione e misura in `config/finestra.json`. Verificate le 13 schermate a
